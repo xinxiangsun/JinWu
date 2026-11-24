@@ -35,6 +35,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from .plotstyle import PALETTE, SERIES_COLORS, apply_style, format_log_axis, paper_figsize, save_figure
+from .utils import needs_sci
 
 """在运行期尝试导入实际数据类；若失败，则使用哑类以便 isinstance 不抛错。"""
 try:  # runtime import; avoids typing.Any isinstance crash
@@ -279,13 +280,7 @@ def _place_lightcurve_fit_labels(
 
     # 内部 mathtext 格式化（不含外层 $...$，用单反斜杠）
     def _fmt(name_math_inner: str, val: float, lo: float | None, up: float | None) -> str:
-        def _needs_sci(x: float) -> bool:
-            ax = abs(x)
-            if ax == 0 or not np.isfinite(ax):
-                return False
-            e = int(np.floor(np.log10(ax)))
-            return (e <= -3) or (e >= 4)
-        use_sci = _needs_sci(val)
+        use_sci = needs_sci(val)
         if (lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo>0 or up>0)):
             if use_sci:
                 e = int(np.floor(np.log10(abs(val)))) if val != 0 else 0

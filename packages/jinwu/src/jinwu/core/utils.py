@@ -13,6 +13,15 @@ import shutil
 from pathlib import Path
 
 
+def needs_sci(x: float) -> bool:
+    """Return True when a label value is better shown with scientific notation."""
+    ax = abs(x)
+    if ax == 0 or not np.isfinite(ax):
+        return False
+    exponent = int(np.floor(np.log10(ax)))
+    return exponent <= -3 or exponent >= 4
+
+
 def _require_xspec():
     """延迟检查 PyXspec 可导入 / Require an importable PyXspec module lazily.
 

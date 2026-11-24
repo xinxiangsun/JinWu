@@ -32,6 +32,7 @@ from astropy.modeling.fitting import LMLSQFitter, TRFLSQFitter
 
 from jinwu.core.data import LightcurveData
 from jinwu.core.config import FitConfig, get_fit_settings
+from jinwu.core.utils import needs_sci
 
 if TYPE_CHECKING:
     from jinwu.core.datasets import LightcurveDataset
@@ -1315,14 +1316,7 @@ class LightcurveFitter:
 
             def _format_math(name_math: str, val: float, lo: float | None, up: float | None) -> str:
                 # 统一指数：当需要科学计数法时，将值与误差共同提取 10^e
-                def _needs_sci(x: float) -> bool:
-                    ax = abs(x)
-                    if ax == 0 or not np.isfinite(ax):
-                        return False
-                    e = int(np.floor(np.log10(ax)))
-                    return (e <= -3) or (e >= 4)
-
-                use_sci = _needs_sci(val)
+                use_sci = needs_sci(val)
                 if (lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo>0 or up>0)):
                     if use_sci:
                         if val == 0:
