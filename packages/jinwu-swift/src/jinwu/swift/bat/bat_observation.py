@@ -18,7 +18,6 @@ from astropy.coordinates import SkyCoord, get_sun, get_body
 import astropy.units as u
 from pathlib import Path
 import logging
-import os
 import numpy as np
 import matplotlib.pyplot as plt
 from matplotlib.lines import Line2D
@@ -44,7 +43,7 @@ try:
     from gdt.missions.swift.time import Time as SwiftTime
     from gdt.core.data_primitives import Gti
     from gdt.core.plot.sky import EquatorialPlot
-    from gdt.core.plot.plot import SkyCircle, SkyPoints
+    from gdt.core.plot.plot import SkyPoints
     HAS_GDT_SWIFT = True
 except ImportError:
     HAS_GDT_SWIFT = False
@@ -57,14 +56,6 @@ try:
     HAS_LIGO_SKYMAP = True
 except ImportError:
     HAS_LIGO_SKYMAP = False
-
-# Optional: healpy for healpix operations
-try:
-    import healpy as hp
-    HAS_HEALPY = True
-except ImportError:
-    HAS_HEALPY = False
-
 
 __all__ = ['BATObservation']
 
@@ -862,8 +853,7 @@ class BATObservation:
         
         # Plot FOV using astropy coordinates
         if show_fov:
-            from astropy.visualization.wcsaxes import SphericalCircle
-            # Note: ligo.skymap uses different coordinate handling
+                        # Note: ligo.skymap uses different coordinate handling
             # For now, fall back to basic plotting
             fov_configs = [
                 ('partial_10', 'lightyellow', 0.2),

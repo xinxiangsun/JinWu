@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, List, Optional, Literal, Union, cast
 
 import numpy as np
 
-from jinwu.core.base import LightcurveDataBase, PhaBase, RegionArea
+from jinwu.core.base import LightcurveDataBase, PhaBase
 from jinwu.core.ops import rebin_lightcurve
 
 if TYPE_CHECKING:

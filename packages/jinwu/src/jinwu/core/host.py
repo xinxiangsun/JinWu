@@ -6,7 +6,7 @@ using multi-catalog cross-matching (NED, GLADE+, PanSTARRS, Gaia).
 """
 
 from pathlib import Path
-from typing import Optional, Tuple, Dict, List
+from typing import Optional, Tuple, List
 import numpy as np
 import warnings
 

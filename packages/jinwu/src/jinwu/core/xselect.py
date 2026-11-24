@@ -1116,7 +1116,6 @@ def _get_mdb_tree(use_cache: bool = True):
     # fallback: try to locate via package import path
     try:
         import importlib.resources as _ir
-        import io
         # attempt to read resource if installed as package
         with _ir.open_text('jinwu.data', 'xselect.mdb') as f:
             lines = f.readlines()

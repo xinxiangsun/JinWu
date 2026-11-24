@@ -40,13 +40,6 @@ try:
 except Exception:
     _HAVE_SHAPELY = False
 
-try:
-    from matplotlib.path import Path as MplPath
-    _HAVE_MPL = True
-except Exception:
-    _HAVE_MPL = False
-
-
 def _parse_ds9_region_shape(line: str) -> Optional[Dict[str, Any]]:
     """解析 DS9 region 文件中的一行，返回 shape dict 或 None（注释/空行）。
 
@@ -253,15 +246,6 @@ def parse_ds9_region_file(path: str | Path) -> List[Dict[str, Any]]:
                     r = parse_ds9_region_line(f'{coordsys};{line}')
                 shapes.append(r)
     return shapes
-
-
-def _points_in_polygon_mpl(xs: np.ndarray, ys: np.ndarray, poly: List[Tuple[float, float]]) -> np.ndarray:
-    pts = np.vstack([xs, ys]).T
-    if not _HAVE_MPL:
-        # fallback to ray-casting implementation
-        return _points_in_polygon_numpy(xs, ys, poly)
-    path = MplPath(np.array(poly))
-    return path.contains_points(pts)
 
 
 if _HAVE_NUMBA:

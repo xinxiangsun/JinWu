@@ -15,13 +15,9 @@ import os
 from .response import contgbmrsp
 from gdt.core.data_primitives import Gti
 from glob import glob
-import shutil
 import matplotlib.pyplot as plt
 from gdt.core.plot.sky import EquatorialPlot
-from gdt.core.plot.plot import SkyCircle, SkyPoints
-from gdt.core import data_path
-from gdt.missions.fermi.gbm.localization import GbmHealPix
-import numpy as np
+from gdt.core.plot.plot import SkyPoints
 from gdt.missions.fermi.plot import FermiEarthPlot
 from gdt.missions.fermi.gbm.saa import GbmSaa
 

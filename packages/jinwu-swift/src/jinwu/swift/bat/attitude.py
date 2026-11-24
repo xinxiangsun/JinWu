@@ -372,32 +372,23 @@ class Attitude:
         t = self._query_time_in_coverage(met_time)
         return (self._roll_interp(t) % 360.0) * u.deg
 
+    def _bool_at(self, values, met_time):
+        """Return the boolean sample nearest to a MET time, or None if absent."""
+        if values is None:
+            return None
+        t = self._query_time_in_coverage(met_time)
+        idx = int(np.argmin(np.abs(self.time.value - t)))
+        if hasattr(values, 'value'):
+            return bool(values.value[idx])
+        return bool(values[idx])
+
     def in_saa_at(self, met_time):
         """Check if in SAA at a specific time."""
-        if self.in_saa is None:
-            return None
-        
-        t = self._query_time_in_coverage(met_time)
-        
-        # Find nearest time index
-        idx = np.argmin(np.abs(self.time.value - t))
-        
-        if hasattr(self.in_saa, 'value'):
-            return bool(self.in_saa.value[idx])
-        return bool(self.in_saa[idx])
+        return self._bool_at(self.in_saa, met_time)
 
     def is_settled_at(self, met_time):
         """Check if settled at a specific time."""
-        if self.is_settled is None:
-            return None
-        
-        t = self._query_time_in_coverage(met_time)
-        
-        idx = np.argmin(np.abs(self.time.value - t))
-        
-        if hasattr(self.is_settled, 'value'):
-            return bool(self.is_settled.value[idx])
-        return bool(self.is_settled[idx])
+        return self._bool_at(self.is_settled, met_time)
 
     # ==================== Plotting ====================
     

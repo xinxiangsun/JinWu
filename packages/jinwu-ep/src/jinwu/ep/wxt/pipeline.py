@@ -7,7 +7,6 @@ from importlib.resources import files as resource_files
 import json
 import logging
 import math
-import os
 from pathlib import Path
 import re
 import shutil
@@ -34,7 +33,6 @@ from ...core.pipeline import (
 from ...core.utils import li_ma_snr
 from ...core.products import (
     FluxCurveResult,
-    NetLightcurve,
     build_flux_curve,
     build_artifact_index,
     build_net_lightcurve,
@@ -641,19 +639,6 @@ def _combined_region_geometry(
         in_map_area_pixels=float(image_mask.sum()),
         skipped_degenerate_exclusions=skipped_degenerate_exclusions,
     )
-
-
-def _combined_region_mask(
-    region_paths: Sequence[Path],
-    wcs: WCS,
-    header: fits.Header,
-    shape: tuple[int, int],
-    *,
-    mode: str,
-) -> np.ndarray:
-    return _combined_region_geometry(
-        region_paths, wcs, header, shape, mode=mode
-    ).mask
 
 
 def _physical_region_to_image(text: str, header: fits.Header) -> str:

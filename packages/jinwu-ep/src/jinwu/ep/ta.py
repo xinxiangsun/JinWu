@@ -21,6 +21,8 @@ from .wxt import WXTPointingInput, WXTPointingPipeline, WXTPointingResult
 
 __all__ = ["TAInput", "TAPipeline", "TAResult", "combine_ta_flux_rows", "save_ta_flux_curve"]
 
+TA_FLUX_BAND_KEV = (0.5, 4.0)
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class TAInput:
@@ -67,7 +69,7 @@ def combine_ta_flux_rows(rows: Sequence[Mapping[str, Any]], *, trigger_time_utc:
         row = dict(source)
         band = np.asarray(row.get("flux_band_keV", (np.nan, np.nan)))
         if (row.get("flux_frame") != "observer" or row.get("flux_kind") != "unabsorbed"
-                or band.shape != (2,) or not np.allclose(band, (0.5, 4.0))):
+                or band.shape != (2,) or not np.allclose(band, TA_FLUX_BAND_KEV)):
             raise ValueError("TA requires observer-frame unabsorbed 0.5--4 keV flux")
         if row.get("flux_unit", "erg cm^-2 s^-1") != "erg cm^-2 s^-1":
             raise ValueError("TA flux_unit must be erg cm^-2 s^-1")
@@ -131,7 +133,7 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
         table[key].unit = "s"
     for key in ("flux", "error_minus", "error_plus"):
         table[key].unit = "erg cm-2 s-1"
-    table.meta.update(flux_band_keV=[0.5, 4.0], flux_frame="observer", flux_kind="unabsorbed",
+    table.meta.update(flux_band_keV=list(TA_FLUX_BAND_KEV), flux_frame="observer", flux_kind="unabsorbed",
                       time_reference="seconds_since_t0")
     for extension, format_name in (("ecsv", "ascii.ecsv"), ("csv", "ascii.csv")):
         path = output / f"flux_rows.{extension}"
@@ -238,7 +240,7 @@ class TAPipeline:
             emin=band[0], emax=band[1], selection_metric=cfg.selection_metric,
             stat_method=cfg.statistic, abundance=cfg.abundance,
             cross_section=cfg.cross_section, apec_root=cfg.apec_root, galactic_nh_1e22=galactic[0],
-            redshift=redshift, flux_band_keV=(0.5, 4.0), shared_absorption_only=True,
+            redshift=redshift, flux_band_keV=TA_FLUX_BAND_KEV, shared_absorption_only=True,
             calculate_errors=cfg.calculate_errors, error_delta_stat=cfg.error_delta_stat,
             srcname=self.input.target_id, instname="WXT_all_bins",
             plot_formats=self.wxt_config.plotting.formats if self.wxt_config.plotting.enabled else ())

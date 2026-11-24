@@ -26,16 +26,14 @@ for multiple missions, and utilities for safe, precise UTC/MET conversions.
 """
 
 from astropy.time import Time, TimeDelta
-from astropy.time.formats import TimeFromEpoch, TimeUnix, TimeNumeric
+from astropy.time.formats import TimeFromEpoch, TimeNumeric
 from astropy.time.core import ScaleValueError
 import erfa
 import numpy as np
 import re
 from pathlib import Path
-from astropy.io import fits
 from typing import Tuple, List, Dict, Optional, Union, cast
 import matplotlib.pyplot as plt
-import matplotlib.patches as mpatches
 from matplotlib.dates import AutoDateLocator, DateFormatter
 import astropy.units as u
 
@@ -170,25 +168,6 @@ def _apply_utcf(met_seconds, _in_leap_recurse: bool = False):
         out[i] = u
     return out.reshape(met_array.shape)
 
-
-def _leap_seconds_from_elapsed(elapsed_seconds):
-    """Compute leap seconds accrued since the Swift epoch (DEPRECATED path)."""
-    sec_array = _to_float_array(elapsed_seconds)
-    scalar_input = getattr(sec_array, 'ndim', 0) == 0
-    flat = np.atleast_1d(sec_array).astype(np.float64, copy=False).ravel()
-    leaps = np.full_like(flat, np.nan, dtype=np.float64)
-    mask = np.isfinite(flat)
-    if np.any(mask):
-        times = SWIFT_EPOCH_UTC + TimeDelta(flat[mask], format='sec')
-        tai = times.tai
-        utc = times.utc
-        tai_jd = tai.jd1 + tai.jd2  # type: ignore[attr-defined]
-        utc_jd = utc.jd1 + utc.jd2  # type: ignore[attr-defined]
-        diffs = (tai_jd - utc_jd) * erfa.DAYSEC
-        leaps[mask] = diffs - SWIFT_EPOCH_LEAP
-    if scalar_input:
-        return float(leaps[0])
-    return leaps.reshape(sec_array.shape)
 
 
 # 方法：闰秒换算采用 ERFA/astropy.time 口径：TAI−UTC（erfa.dat，等价 SOFA iauDat）在
@@ -1178,7 +1157,7 @@ def plot_time_intervals(
     if n_axes == 0:
         raise ValueError("At least one time axis must be shown")
 
-    figsize = paper_figsize((14, 6)) if figsize is None else tuple(figsize)
+    figsize = paper_figsize((14, 6), figsize)
     fig, axes = plt.subplots(n_axes, 1, figsize=figsize, sharex=False)
     narrow = fig.get_figwidth() < 7
     if n_axes == 1:

@@ -2542,7 +2542,6 @@ def _core_survey_gaussian_profile(
     folded through the same response and exposure, then converted to rate.
     """
     from jinwu.core.upperlimit import (
-        CountTemplateModel,
         GaussianNetRateObservation,
         UpperLimitObservation,
         XspecCountPredictor,

@@ -453,7 +453,7 @@ def plot_net_lightcurve(
     from .plotstyle import PALETTE, apply_style, paper_figsize, save_figure
 
     apply_style()
-    figsize = paper_figsize((10, 7)) if figsize is None else tuple(figsize)
+    figsize = paper_figsize((10, 7), figsize)
     fig, (top, bottom) = plt.subplots(2, 1, figsize=figsize, sharex=True)
     mission_time = curve.time + curve.timezero
     if timezero is None:
@@ -695,7 +695,7 @@ def save_flux_curve(
     from .plotstyle import PALETTE, apply_style, paper_figsize, save_figure
 
     apply_style()
-    figsize = paper_figsize((10, 8)) if figsize is None else tuple(figsize)
+    figsize = paper_figsize((10, 8), figsize)
     fig, (science_ax, quicklook_ax) = plt.subplots(
         2, 1, figsize=figsize, sharex=True,
     )

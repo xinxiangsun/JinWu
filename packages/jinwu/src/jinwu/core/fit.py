@@ -1231,7 +1231,7 @@ class LightcurveFitter:
 
         if ax is None:
             default_size = (10, 8) if show_residuals else (10, 6)
-            size = paper_figsize(default_size) if figsize is None else tuple(figsize)
+            size = paper_figsize(default_size, figsize)
             if show_residuals:
                 fig, (ax1, ax2) = plt.subplots(2, 1, figsize=size, sharex=True,
                                                gridspec_kw={'height_ratios': [3, 1]})
