@@ -1572,29 +1572,20 @@ class _ProfileLikelihood:
         return float(total)
 
 
-def estimate_upper_limit(
+def _prepare_profile_context(
     observations: UpperLimitObservation | Sequence[UpperLimitObservation],
     *,
     model: CountTemplateModel | str | Any,
     instrument_config: InstrumentConfig,
     interval: tuple[float, float],
-    energy_band: tuple[float, float] | None = None,
-    sensitivity_adapter: DetectionSensitivityAdapter | None = None,
-    output_dir: str | Path | None = None,
-    seed: int = 42,
-    plots: bool = True,
-) -> ResponseAwareUpperLimitResult:
-    """Estimate instrument-configured observed bounds and sensitivities.
-
-    The model shape is fixed.  Each observation must either contain
-    ``unit_source_counts`` or the supplied :class:`CountTemplateModel` must
-    fold the model through that observation's response.  No ``method``
-    argument is accepted: the strategy is selected by
-    ``instrument_config.upper_limit``.
-    """
+    energy_band: tuple[float, float] | None,
+    label: str,
+    disabled_reason: str,
+) -> tuple[Any, Any, tuple[float, float], tuple[float, float], list[UpperLimitObservation], list[Any], list[str]]:
+    """Validate policy/observations and prepare the shared profile context."""
     policy = instrument_config.upper_limit
     if not policy.enabled or policy.strategy == "unsupported":
-        reason = policy.unavailable_reason or "Upper-limit calculation is disabled."
+        reason = policy.unavailable_reason or disabled_reason
         raise NotImplementedError(f"{instrument_config.name}: {reason}")
     strategy = _UPPER_LIMIT_STRATEGIES.get(policy.strategy)
     if strategy is None:
@@ -1616,13 +1607,12 @@ def estimate_upper_limit(
         else list(observations)
     )
     if not raw_observations:
-        raise ValueError("At least one upper-limit observation is required")
+        raise ValueError(f"At least one {label.lower()} observation is required")
     names = [str(item.name) for item in raw_observations]
     if any(not name.strip() for name in names) or len(set(names)) != len(names):
-        raise ValueError("Upper-limit observation names must be non-empty and unique")
+        raise ValueError(f"{label} observation names must be non-empty and unique")
     _validate_combination_count(policy, len(raw_observations))
 
-    model_info = _model_information(model)
     warnings_list: list[str] = []
     prepared = [
         _prepare_observation(
@@ -1635,6 +1625,40 @@ def estimate_upper_limit(
         )
         for observation in raw_observations
     ]
+    return policy, strategy, interval_checked, band_checked, raw_observations, prepared, warnings_list
+
+
+def estimate_upper_limit(
+    observations: UpperLimitObservation | Sequence[UpperLimitObservation],
+    *,
+    model: CountTemplateModel | str | Any,
+    instrument_config: InstrumentConfig,
+    interval: tuple[float, float],
+    energy_band: tuple[float, float] | None = None,
+    sensitivity_adapter: DetectionSensitivityAdapter | None = None,
+    output_dir: str | Path | None = None,
+    seed: int = 42,
+    plots: bool = True,
+) -> ResponseAwareUpperLimitResult:
+    """Estimate instrument-configured observed bounds and sensitivities.
+
+    The model shape is fixed.  Each observation must either contain
+    ``unit_source_counts`` or the supplied :class:`CountTemplateModel` must
+    fold the model through that observation's response.  No ``method``
+    argument is accepted: the strategy is selected by
+    ``instrument_config.upper_limit``.
+    """
+    policy, strategy, interval_checked, band_checked, raw_observations, prepared, warnings_list = _prepare_profile_context(
+        observations,
+        model=model,
+        instrument_config=instrument_config,
+        interval=interval,
+        energy_band=energy_band,
+        label="Upper-limit",
+        disabled_reason="Upper-limit calculation is disabled.",
+    )
+
+    model_info = _model_information(model)
     likelihood = _ProfileLikelihood(prepared, policy.background_likelihood)
     aperture_totals = None
     if policy.observed_method == "rapid_xmm":
@@ -1938,46 +1962,15 @@ def profile_source_amplitude(
     Gaussian-model background likelihood, so a pipeline cannot accidentally
     classify an event with one statistical contract and limit it with another.
     """
-    policy = instrument_config.upper_limit
-    if not policy.enabled or policy.strategy == "unsupported":
-        reason = policy.unavailable_reason or "Profile likelihood is disabled."
-        raise NotImplementedError(f"{instrument_config.name}: {reason}")
-    strategy = _UPPER_LIMIT_STRATEGIES.get(policy.strategy)
-    if strategy is None:
-        raise NotImplementedError(f"No upper-limit engine for strategy {policy.strategy!r}")
-    if policy.background_likelihood not in strategy.supported_likelihoods:
-        raise ValueError(
-            f"Strategy {policy.strategy} does not support "
-            f"{policy.background_likelihood}"
-        )
-    _validate_instrument_policy(instrument_config, policy)
-    interval_checked = _validate_interval(interval)
-    band_checked = _validate_energy_band(
-        instrument_config.energy_range_keV if energy_band is None else energy_band
+    policy, _strategy, interval_checked, band_checked, _raw_observations, prepared, warnings_list = _prepare_profile_context(
+        observations,
+        model=model,
+        instrument_config=instrument_config,
+        interval=interval,
+        energy_band=energy_band,
+        label="Profile",
+        disabled_reason="Profile likelihood is disabled.",
     )
-    raw_observations = (
-        [observations]
-        if isinstance(observations, UpperLimitObservation)
-        else list(observations)
-    )
-    if not raw_observations:
-        raise ValueError("At least one profile observation is required")
-    names = [str(item.name) for item in raw_observations]
-    if any(not name.strip() for name in names) or len(set(names)) != len(names):
-        raise ValueError("Profile observation names must be non-empty and unique")
-    _validate_combination_count(policy, len(raw_observations))
-    warnings_list: list[str] = []
-    prepared = [
-        _prepare_observation(
-            observation,
-            model=model,
-            interval=interval_checked,
-            energy_band=band_checked,
-            policy=policy,
-            warnings_list=warnings_list,
-        )
-        for observation in raw_observations
-    ]
     state = _ProfileLikelihood(prepared, policy.background_likelihood).fit()
     model_info = _model_information(model)
     # 方法：单侧渐近显著度 Z = sqrt(TS)：TS = 2*(lnL_max - lnL(A=0)) 为 A=0 边界处的似然比，
