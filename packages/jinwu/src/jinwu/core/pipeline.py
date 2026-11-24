@@ -31,6 +31,7 @@ __all__ = [
     "StageResult",
     "pipeline",
     "register_pipeline",
+    "module_source_path",
 ]
 
 
@@ -242,6 +243,14 @@ def _file_fingerprint(path: Path) -> str:
     from .products import sha256_file
 
     return sha256_file(path)
+
+
+def module_source_path(module: Any) -> Path:
+    """Return the loaded source file for a module or raise a clear error."""
+    path = inspect.getsourcefile(module)
+    if not path:
+        raise RuntimeError(f"Cannot locate module source: {module!r}")
+    return Path(path)
 
 
 def _output_fingerprints(outputs: Mapping[str, str]) -> dict[str, str]:

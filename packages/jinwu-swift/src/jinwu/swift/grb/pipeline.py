@@ -27,7 +27,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import csv
 import io
-import inspect
 import json as _json
 import logging
 import os
@@ -52,6 +51,7 @@ from ...core.pipeline import (
     PipelineStage,
     PipelineStatus,
     StageResult,
+    module_source_path,
     register_pipeline,
 )
 from ...core.products import safe_filename_token, write_json
@@ -907,22 +907,15 @@ class SwiftGRBPipeline(InstrumentPipeline[SwiftGRBInput, SwiftGRBResult]):
         from ...core import fit, galactic, pipeline as core_pipeline, products, spectrum_prep, utils, xselect
         from ...ftools import grppha_hsp
 
-        def _src(module) -> Path:
-            # getsourcefile 失败时显式报错：退化成 Path("") 会让指纹静默失效（AUD-01）
-            path = inspect.getsourcefile(module)
-            if not path:
-                raise RuntimeError(f"无法定位模块源文件: {module!r}")
-            return Path(path)
-
         core = {
-            "pipeline.py": _src(core_pipeline),
-            "galactic.py": _src(galactic),
-            "products.py": _src(products),
-            "spectrum_prep.py": _src(spectrum_prep),
-            "utils.py": _src(utils),
-            "xselect.py": _src(xselect),
-            "fit.py": _src(fit),
-            "grppha_hsp.py": _src(grppha_hsp),
+            "pipeline.py": module_source_path(core_pipeline),
+            "galactic.py": module_source_path(galactic),
+            "products.py": module_source_path(products),
+            "spectrum_prep.py": module_source_path(spectrum_prep),
+            "utils.py": module_source_path(utils),
+            "xselect.py": module_source_path(xselect),
+            "fit.py": module_source_path(fit),
+            "grppha_hsp.py": module_source_path(grppha_hsp),
         }
         dependencies: dict[str, tuple[Path, ...]] = {
             "catalog": (core["pipeline.py"],),

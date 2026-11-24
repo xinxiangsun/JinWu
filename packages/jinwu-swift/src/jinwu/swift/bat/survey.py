@@ -48,6 +48,7 @@ from ...core.pipeline import (
     StageResult,
     _file_fingerprint,
     _fingerprint,
+    module_source_path,
     register_pipeline,
 )
 from ...core.products import safe_filename_token, write_json
@@ -155,6 +156,17 @@ def _decode(value: Any) -> Any:
         except Exception:
             pass
     return value
+
+
+def _is_textual_time(value: Any) -> bool:
+    """Return True for non-numeric decoded header values."""
+    decoded = _decode(value)
+    if isinstance(decoded, str):
+        try:
+            float(decoded.strip())
+        except (TypeError, ValueError):
+            return True
+    return False
 
 
 def _float(value: Any) -> float | None:
@@ -1018,14 +1030,9 @@ def _native_control_vector(
     return rates, noise, total_rate
 
 
-def _unavailable_bat_sensitivity(
-    *,
-    reason: str,
-    amplitude_unit: str = "xspec_powerlaw_norm_ph_cm2_s_keV_at_1keV",
-    flux_unit: str | None = "erg / (s cm2)",
-    policy: Any | None = None,
-) -> Any:
-    from jinwu.core.upperlimit import DetectionSensitivity, OneSidedLevel
+def _sensitivity_policy(policy: Any | None) -> tuple[Any, float, float]:
+    """Return the shared (level, false-alarm probability, power) policy view."""
+    from jinwu.core.upperlimit import OneSidedLevel
 
     sigma = float(
         getattr(
@@ -1040,6 +1047,19 @@ def _unavailable_bat_sensitivity(
     alpha = getattr(policy, "detection_false_alarm_probability", None)
     alpha = (1.0 - level.confidence) if alpha is None else float(alpha)
     target_power = float(getattr(policy, "detection_power", 0.90))
+    return level, alpha, target_power
+
+
+def _unavailable_bat_sensitivity(
+    *,
+    reason: str,
+    amplitude_unit: str = "xspec_powerlaw_norm_ph_cm2_s_keV_at_1keV",
+    flux_unit: str | None = "erg / (s cm2)",
+    policy: Any | None = None,
+) -> Any:
+    from jinwu.core.upperlimit import DetectionSensitivity
+
+    _level, alpha, target_power = _sensitivity_policy(policy)
 
     return DetectionSensitivity(
         amplitude=None,
@@ -1174,20 +1194,7 @@ def _bat_sensitivity_for_profile(
     *,
     policy: Any | None = None,
 ) -> Any:
-    from jinwu.core.upperlimit import OneSidedLevel
-
-    sigma = float(
-        getattr(
-            policy,
-            "upper_confidence_sigma",
-            getattr(policy, "default_sigma", 3.0),
-        )
-        if policy is not None
-        else 3.0
-    )
-    level = OneSidedLevel.from_sigma(sigma)
-    false_alarm_probability = getattr(policy, "detection_false_alarm_probability", None)
-    target_power = float(getattr(policy, "detection_power", 0.90))
+    level, false_alarm_probability, target_power = _sensitivity_policy(policy)
     result_modes = tuple(getattr(policy, "result_modes", ()) or ())
     if result_modes and "detection_sensitivity" not in result_modes:
         return _unavailable_bat_sensitivity(
@@ -1261,15 +1268,6 @@ def _canonical_rate_row(
     # absolute start has been normalized.
     timezero = _float(header.get("TIMEZERO")) or 0.0
     unit_scale = _timeunit_scale(header.get("TIMEUNIT", "s"))
-
-    def _is_textual_time(value: Any) -> bool:
-        decoded = _decode(value)
-        if isinstance(decoded, str):
-            try:
-                float(decoded.strip())
-            except (TypeError, ValueError):
-                return True
-        return False
 
     numeric_start = time_start is not None and not _is_textual_time(raw_start)
     numeric_stop = time_stop is not None and not _is_textual_time(raw_stop)
@@ -2398,15 +2396,6 @@ def _pha_time_interval(path: Path) -> tuple[float, float] | None:
     exposure = _scalar_value(header.get("EXPOSURE"))
     timezero = _float(header.get("TIMEZERO")) or 0.0
     unit_scale = _timeunit_scale(header.get("TIMEUNIT", "s"))
-
-    def _is_textual_time(value: Any) -> bool:
-        decoded = _decode(value)
-        if isinstance(decoded, str):
-            try:
-                float(decoded.strip())
-            except (TypeError, ValueError):
-                return True
-        return False
 
     if start is not None and not _is_textual_time(raw_start):
         start = start * unit_scale + timezero * unit_scale
@@ -4901,18 +4890,11 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
         from ...core import config as config_module
         from ...core import fit as fit_module, products as products_module
 
-        def _src(module) -> Path:
-            # getsourcefile 失败时显式报错：退化成 Path("") 会让指纹静默失效（AUD-01）
-            path = inspect.getsourcefile(module)
-            if not path:
-                raise RuntimeError(f"无法定位模块源文件: {module!r}")
-            return Path(path)
-
         return (
             Path(__file__).resolve(),
-            _src(config_module),
-            _src(fit_module),
-            _src(products_module),
+            module_source_path(config_module),
+            module_source_path(fit_module),
+            module_source_path(products_module),
         )
 
     def stage_input_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:

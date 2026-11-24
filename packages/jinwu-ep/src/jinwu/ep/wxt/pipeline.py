@@ -28,6 +28,7 @@ from ...core.pipeline import (
     PipelineStage,
     PipelineStatus,
     StageResult,
+    module_source_path,
     register_pipeline,
 )
 from ...core.utils import li_ma_snr
@@ -1456,8 +1457,6 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         - fit 经 ``_fit_one`` 使用 fit/spectrum_prep，method 为 ``"bxa"`` 时
           再经 bxa_fit。
         """
-        import inspect
-
         from ...core import (
             bxa_fit,
             config as _config,
@@ -1477,31 +1476,25 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             pipeline as _core_pipeline,
         )
 
-        def _src(module) -> Path:
-            path = inspect.getsourcefile(module)
-            if not path:
-                raise RuntimeError(f"无法定位模块源文件: {module!r}")
-            return Path(path)
-
         core = {
-            "config.py": _src(_config),
-            "data.py": _src(_data),
-            "fit.py": _src(_fit),
-            "galactic.py": _src(_galactic),
-            "instruments.py": _src(_instruments),
-            "io.py": _src(_io),
-            "ops.py": _src(_ops),
-            "pipeline.py": _src(_core_pipeline),
-            "plot.py": _src(_plot),
-            "products.py": _src(_products),
-            "spectrum_prep.py": _src(_spectrum_prep),
-            "time.py": _src(_time),
-            "timescale.py": _src(_timescale),
-            "utils.py": _src(_utils),
-            "xselect.py": _src(_xselect),
+            "config.py": module_source_path(_config),
+            "data.py": module_source_path(_data),
+            "fit.py": module_source_path(_fit),
+            "galactic.py": module_source_path(_galactic),
+            "instruments.py": module_source_path(_instruments),
+            "io.py": module_source_path(_io),
+            "ops.py": module_source_path(_ops),
+            "pipeline.py": module_source_path(_core_pipeline),
+            "plot.py": module_source_path(_plot),
+            "products.py": module_source_path(_products),
+            "spectrum_prep.py": module_source_path(_spectrum_prep),
+            "time.py": module_source_path(_time),
+            "timescale.py": module_source_path(_timescale),
+            "utils.py": module_source_path(_utils),
+            "xselect.py": module_source_path(_xselect),
         }
         # bxa_fit 单独定位：模块本身可安全导入（bxa/ultranest 在函数内惰性导入）
-        core["bxa_fit.py"] = _src(bxa_fit)
+        core["bxa_fit.py"] = module_source_path(bxa_fit)
 
         dependencies = {
             "discover": (core["instruments.py"],),

@@ -1280,14 +1280,6 @@ def render_observation_summary(payload: Mapping[str, Any]) -> str:
     intervals = payload.get("fit_intervals") or {}
     model_comparisons = payload.get("model_comparisons") or {}
 
-    def duration_text(key: str) -> str:
-        value = duration.get(key)
-        if value is None:
-            return "N/A"
-        error = np.asarray(duration.get(f"{key}_err", []), dtype=float).reshape(-1)
-        if error.size >= 2 and np.all(np.isfinite(error[:2])):
-            return f"{float(value):.4g} (-{abs(error[0]):.3g}/+{abs(error[1]):.3g}) s"
-        return f"{float(value):.4g} s"
     target_id = str(payload.get("target_id") or "未命名暂现源")
     candidate_id = str(payload.get("candidate_id") or target_id)
     detector = payload.get("detector", "N/A")
@@ -1307,8 +1299,8 @@ def render_observation_summary(payload: Mapping[str, Any]) -> str:
                 f"MET {t0.get('mission_time_s', 'N/A')} s；T0 来源：{t0.get('source', 'N/A')}）。"
             ),
             (
-                f"自动时标分析得到 T100={duration_text('t100')}，"
-                f"T90={duration_text('t90')}，T50={duration_text('t50')}。"
+                f"自动时标分析得到 T100={_wechat_duration_text(duration, 't100')}，"
+                f"T90={_wechat_duration_text(duration, 't90')}，T50={_wechat_duration_text(duration, 't50')}。"
             ),
             (
                 f"T90 内 N_on={counts.get('n_on', 'N/A')}，N_off={counts.get('n_off', 'N/A')}，"

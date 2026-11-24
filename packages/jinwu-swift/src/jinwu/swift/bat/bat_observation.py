@@ -176,10 +176,7 @@ class BATObservation:
                              "必须设置 UTC 起始时间、RA 和 DEC。")
         # Support both string and Time object for utc_start
         # 支持字符串和 Time 对象作为 utc_start
-        if isinstance(self._utc_TSTART, Time):
-            self.srctime = Time(self._utc_TSTART, scale='utc', precision=9)
-        else:
-            self.srctime = Time(self._utc_TSTART, scale='utc', precision=9)
+        self.srctime = Time(self._utc_TSTART, scale='utc', precision=9)
         self.coord = SkyCoord(self._ra, self._dec, frame='icrs', unit='deg')
         self.isot = self.srctime.isot
 
