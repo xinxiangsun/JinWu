@@ -46,12 +46,10 @@ except Exception:  # pragma: no cover
     LightcurveData = _Dummy  # type: ignore
 
 try:
-    from .io import readfits, guess_ogip_kind  # type: ignore
+    from .io import readfits  # type: ignore
 except Exception:  # 允许在未安装上游模块时静态检查通过
     def readfits(path: Union[str, Path], kind: Optional[str] = None) -> Any:  # type: ignore
         return path
-    def guess_ogip_kind(path: Union[str, Path]) -> str:  # type: ignore
-        return "unknown"
 
 PathLike = Union[str, Path]
 

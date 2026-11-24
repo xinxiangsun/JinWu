@@ -18,10 +18,11 @@ from ..core.spectrum_prep import prepare_spectra
 from ..core.time import Time
 from .fxt import FXTInput, FXTPipeline, FXTResult
 from .wxt import WXTPointingInput, WXTPointingPipeline, WXTPointingResult
+from .constants import EP_FLUX_BAND_KEV
 
 __all__ = ["TAInput", "TAPipeline", "TAResult", "combine_ta_flux_rows", "save_ta_flux_curve"]
 
-TA_FLUX_BAND_KEV = (0.5, 4.0)
+TA_FLUX_BAND_KEV = EP_FLUX_BAND_KEV
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)

@@ -22,6 +22,7 @@ from ...core.config import InstrumentConfig
 from ...core.galactic import resolve_galactic_absorption
 from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, scan
 from ...core.time import mission_time_format, time_from_mission_seconds
+from ..constants import EP_FLUX_BAND_KEV
 from ...core.pipeline import (
     InstrumentPipeline,
     PipelineInput,
@@ -2626,7 +2627,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             apec_root=self.config.fitting.apec_root,
             galactic_nh_1e22=galactic_nh_1e22,
             redshift=self.input.redshift,
-            flux_band_keV=self.config.flux_curve.energy_range_keV or (0.5, 4.0),
+            flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
             calculate_errors=self.config.fitting.calculate_errors,
             error_delta_stat=self.config.fitting.error_delta_stat,
             srcname=self.input.target_id,
@@ -2692,7 +2693,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             candidate_keys=self.config.fitting.candidate_keys,
             selection_metric=self.config.fitting.selection_metric,
             galactic_nh_1e22=galactic_nh_1e22, redshift=self.input.redshift,
-            flux_band_keV=self.config.flux_curve.energy_range_keV or (0.5, 4.0),
+            flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
             shared_absorption_only=True, stat_method=self.config.fitting.statistic,
             abundance=self.config.fitting.abundance, cross_section=self.config.fitting.cross_section,
             apec_root=self.config.fitting.apec_root,

@@ -38,6 +38,8 @@ from jinwu.core.upperlimit import (
 )
 from jinwu.core.xselect import extract_products_with_xselect
 
+from ..constants import EP_FLUX_BAND_KEV
+
 __all__ = ["FXTInput", "FXTPipeline", "FXTResult"]
 
 
@@ -178,7 +180,7 @@ class FXTPipeline:
         galactic_nh_1e22: float | None = None,
         candidate_keys: Sequence[str] | None = None,
         fit_energy_range: tuple[float, float] = (0.5, 10.0),
-        flux_band_keV: tuple[float, float] = (0.5, 4.0),
+        flux_band_keV: tuple[float, float] = EP_FLUX_BAND_KEV,
         upper_limit_shape: Mapping[str, float] | None = None,
         upper_limit_sigma: float = 3.0, selection_metric: str = "aic",
         fit_options: Mapping[str, Any] | None = None,
