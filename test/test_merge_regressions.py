@@ -39,7 +39,7 @@ def test_prepare_spectrum_replaces_stale_ancillary_link(tmp_path):
     staged.symlink_to(old_source)
 
     result = _stage_ancillary_file(
-        staged_dir, current_source, name="response.rmf", overwrite=False
+        staged_dir, current_source, name="response.rmf"
     )
 
     assert result == staged
@@ -559,7 +559,7 @@ def test_galactic_absorption_is_shared_across_model_groups():
     from jinwu.core.fit import _link_default_prepared_model_groups
     ref = SimpleNamespace(componentNames=['TBabs'], TBabs=SimpleNamespace(nH=SimpleNamespace(index=1, frozen=False)))
     second = SimpleNamespace(componentNames=['TBabs'], TBabs=SimpleNamespace(nH=SimpleNamespace(index=4, frozen=False)))
-    _link_default_prepared_model_groups([ref, second], 'tbabs*powerlaw')
+    _link_default_prepared_model_groups([ref, second])
     assert second.TBabs.nH.link is ref.TBabs.nH
 
 

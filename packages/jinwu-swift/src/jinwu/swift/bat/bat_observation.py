@@ -710,14 +710,14 @@ class BATObservation:
             Whether to display the figure.
         """
         if projection == 'equatorial':
-            self._skymap_equatorial(show_fov, show_sun_moon, save, show)
+            self._skymap_equatorial(show_sun_moon, save, show)
         elif projection == 'ligo' and HAS_LIGO_SKYMAP:
             self._skymap_ligo(show_fov, show_sun_moon, figsize, save, show)
         else:
             self._skymap_projection(projection, show_fov, show_sun_moon, 
                                    figsize, save, show)
 
-    def _skymap_equatorial(self, show_fov, show_sun_moon, save, show):
+    def _skymap_equatorial(self, show_sun_moon, save, show):
         """Sky map using gdt EquatorialPlot (similar to GBMObservation).
         使用 gdt EquatorialPlot 的天图（类似 GBMObservation）。
         """
@@ -978,9 +978,9 @@ class BATObservation:
         except ImportError:
             warnings.warn("Earth map requires gdt-fermi package for plotting")
             # Fallback: simple scatter plot of lat/lon
-            self._earthmap_simple(tstart_offset, tstop_offset, save, show)
+            self._earthmap_simple(save, show)
 
-    def _earthmap_simple(self, tstart_offset, tstop_offset, save, show):
+    def _earthmap_simple(self, save, show):
         """Simple Earth map fallback without gdt-fermi.
         不使用 gdt-fermi 的简单地球图。
         """

@@ -158,7 +158,7 @@ def _unify_soft_bounds(parameter, low=None, high=None) -> tuple[float, float]:
     return bottom, top
 
 
-def _build_transformation(priors, model, parameter, spec, bottom, top):
+def _build_transformation(priors, model, parameter, spec, bottom):
     """Dispatch to the appropriate ``bxa.xspec.priors.create_*_prior_for``."""
     kind = spec.kind
     if kind == "uniform":
@@ -245,7 +245,7 @@ def resolve_priors(
                 bottom, top = _unify_soft_bounds(parameter, spec.low, spec.high)
                 transformations.append(
                     _build_transformation(
-                        priors, group_model, parameter, spec, bottom, top
+                        priors, group_model, parameter, spec, bottom
                     )
                 )
     if not transformations:
@@ -542,7 +542,7 @@ def fit_prepared_bxa(
                 intrinsic_nh_mode=intrinsic_nh_mode,
             )
             _freeze_prepared_parameters(group_model, frozen_parameters)
-        _link_default_prepared_model_groups(group_models, model_name)
+        _link_default_prepared_model_groups(group_models)
 
         # Maximum-likelihood warm start so nested sampling begins near the peak.
         perform_text = _capture_xspec_log(

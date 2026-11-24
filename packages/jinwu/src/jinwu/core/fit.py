@@ -2451,7 +2451,7 @@ def _link_parameter(parameter, reference) -> None:
         parameter.link = str(getattr(reference, "index", reference))
 
 
-def _link_default_prepared_model_groups(models, model_name: str, *, shared_absorption_only=False) -> None:
+def _link_default_prepared_model_groups(models, *, shared_absorption_only=False) -> None:
     if len(models) <= 1:
         return
     reference = models[0]
@@ -2935,7 +2935,7 @@ def fit_prepared(
             )
             _freeze_prepared_parameters(group_model, frozen_parameters)
         if joint_normalization == "independent":
-            _link_default_prepared_model_groups(group_models, model_name, shared_absorption_only=shared_absorption_only)
+            _link_default_prepared_model_groups(group_models, shared_absorption_only=shared_absorption_only)
         else:
             reference = group_models[0]
             if joint_normalization == "cross_calibration":
