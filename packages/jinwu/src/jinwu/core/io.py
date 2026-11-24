@@ -8,7 +8,7 @@ from astropy.io import fits
 
 from .base import ChannelBand, EnergyBand, FitsHeaderDump, HduHeader, OgipMeta, RegionArea
 from .data import ArfData, EventData, LightcurveData, PhaData, RmfData
-from .ogip import ValidationReport
+from .ogip import ValidationReport, _read_gti_table
 
 
 def band_from_arf_bins(arf_path: str | Path, bin_lo: int = 81, bin_hi: int = 780) -> EnergyBand:
@@ -245,38 +245,11 @@ def _extract_gti(hdul: fits.HDUList) -> Optional[list[tuple[float, float]]]:
     匹配 GTI 扩展名，START/STOP 优先于 TSTART/TSTOP；返回 float 起止
     元组列表。无合适扩展返回 None；数值转换失败也返回 None。不排序、
     合并、校验区间或施加 TIMEZERO，结果保留表内时间参考与单位。
+    空 GTI 扩展会被跳过，继续寻找后续有效表。
     Match GTI name and prefer START/STOP over TSTART/TSTOP. Return float boundary
-    tuples or None for absent/unparseable data. No sorting, merging, interval
-    validation or TIMEZERO shift; preserve table time reference/unit."""
-    if hdul is None:
-        return None
-    for hdu in hdul:
-        hdr = getattr(hdu, 'header', {})
-        name = (hdr.get('EXTNAME') or '').upper() if hdr else ''
-        if name == 'GTI' or getattr(hdu, 'name', '').upper() == 'GTI':
-            data = getattr(hdu, 'data', None)
-            if data is None:
-                continue
-            cols = getattr(data, 'columns', None)
-            colnames = [n.upper() for n in (cols.names if cols is not None else [])]
-            start_col = None
-            stop_col = None
-            for n in ['START', 'TSTART']:
-                if n in colnames:
-                    start_col = n
-                    break
-            for n in ['STOP', 'TSTOP']:
-                if n in colnames:
-                    stop_col = n
-                    break
-            if start_col and stop_col:
-                arr_start = data[start_col]
-                arr_stop = data[stop_col]
-                try:
-                    return [(float(s), float(e)) for s, e in zip(arr_start, arr_stop)]
-                except (TypeError, ValueError):
-                    return None
-    return None
+    tuples or None for absent/unparseable data. Empty GTI extensions are skipped
+    to keep scanning. No sorting, merging, interval validation or TIMEZERO shift."""
+    return _read_gti_table(hdul, continue_on_empty=True)
 
 
 def _load_regions(hdul: fits.HDUList) -> Optional[RegionArea]:
