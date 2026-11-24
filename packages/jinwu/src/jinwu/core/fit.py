@@ -32,7 +32,7 @@ from astropy.modeling.fitting import LMLSQFitter, TRFLSQFitter
 
 from jinwu.core.data import LightcurveData
 from jinwu.core.config import FitConfig, get_fit_settings
-from jinwu.core.utils import needs_sci
+from jinwu.core.utils import format_math_label
 
 if TYPE_CHECKING:
     from jinwu.core.datasets import LightcurveDataset
@@ -1316,29 +1316,7 @@ class LightcurveFitter:
 
             def _format_math(name_math: str, val: float, lo: float | None, up: float | None) -> str:
                 # 统一指数：当需要科学计数法时，将值与误差共同提取 10^e
-                use_sci = needs_sci(val)
-                if (lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo>0 or up>0)):
-                    if use_sci:
-                        if val == 0:
-                            e = 0
-                        else:
-                            e = int(np.floor(np.log10(abs(val))))
-                        scale = 10.0 ** e
-                        m = val / scale
-                        um = up / scale
-                        lm = lo / scale
-                        return f"${name_math} = {m:.3g}^{{+{um:.2g}}}_{{-{lm:.2g}}} \\times 10^{{{e}}}$"
-                    else:
-                        return f"${name_math} = {val:.3g}^{{+{up:.2g}}}_{{-{lo:.2g}}}$"
-                else:
-                    if use_sci:
-                        if val == 0:
-                            return f"${name_math} = 0$"
-                        e = int(np.floor(np.log10(abs(val))))
-                        scale = 10.0 ** e
-                        m = val / scale
-                        return f"${name_math} = {m:.3g} \\times 10^{{{e}}}$"
-                    return f"${name_math} = {val:.3g}$"
+                return format_math_label(name_math, val, lo, up)
 
             vals = np.asarray(result.params)
             names = list(result.param_names)

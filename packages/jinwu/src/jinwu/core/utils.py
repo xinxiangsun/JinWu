@@ -22,6 +22,23 @@ def needs_sci(x: float) -> bool:
     return exponent <= -3 or exponent >= 4
 
 
+def format_math_label(name_math: str, val: float, lo: float | None, up: float | None) -> str:
+    """Format a Matplotlib mathtext value with optional asymmetric errors."""
+    use_sci = needs_sci(val)
+    if lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo > 0 or up > 0):
+        if use_sci:
+            exponent = int(np.floor(np.log10(abs(val)))) if val != 0 else 0
+            scale = 10.0 ** exponent
+            value, upper, lower = val / scale, up / scale, lo / scale
+            return f"${name_math} = {value:.3g}^{{+{upper:.2g}}}_{{-{lower:.2g}}} \\times 10^{{{exponent}}}$"
+        return f"${name_math} = {val:.3g}^{{+{up:.2g}}}_{{-{lo:.2g}}}$"
+    if use_sci and val != 0:
+        exponent = int(np.floor(np.log10(abs(val))))
+        value = val / (10.0 ** exponent)
+        return f"${name_math} = {value:.3g} \\times 10^{{{exponent}}}$"
+    return f"${name_math} = {val:.3g}$"
+
+
 def _require_xspec():
     """延迟检查 PyXspec 可导入 / Require an importable PyXspec module lazily.
 

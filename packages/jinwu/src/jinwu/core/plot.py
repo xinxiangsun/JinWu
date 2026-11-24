@@ -35,7 +35,7 @@ from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
 from .plotstyle import PALETTE, SERIES_COLORS, apply_style, format_log_axis, paper_figsize, save_figure
-from .utils import needs_sci
+from .utils import format_math_label
 
 """在运行期尝试导入实际数据类；若失败，则使用哑类以便 isinstance 不抛错。"""
 try:  # runtime import; avoids typing.Any isinstance crash
@@ -280,21 +280,7 @@ def _place_lightcurve_fit_labels(
 
     # 内部 mathtext 格式化（不含外层 $...$，用单反斜杠）
     def _fmt(name_math_inner: str, val: float, lo: float | None, up: float | None) -> str:
-        use_sci = needs_sci(val)
-        if (lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo>0 or up>0)):
-            if use_sci:
-                e = int(np.floor(np.log10(abs(val)))) if val != 0 else 0
-                scale = 10.0 ** e
-                m, um, lm = val/scale, up/scale, lo/scale
-                return f"${name_math_inner} = {m:.3g}^{{+{um:.2g}}}_{{-{lm:.2g}}} \\times 10^{{{e}}}$"
-            else:
-                return f"${name_math_inner} = {val:.3g}^{{+{up:.2g}}}_{{-{lo:.2g}}}$"
-        else:
-            if use_sci and val != 0:
-                e = int(np.floor(np.log10(abs(val))))
-                m = val / (10.0**e)
-                return f"${name_math_inner} = {m:.3g} \\times 10^{{{e}}}$"
-            return f"${name_math_inner} = {val:.3g}$"
+        return format_math_label(name_math_inner, val, lo, up)
 
     def _alpha_label(idx_name, subscript: str | None = None):
         # 构造 mathtext：单反斜杠在最终字符串中
