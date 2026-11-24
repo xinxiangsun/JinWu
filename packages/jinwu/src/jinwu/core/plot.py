@@ -1755,6 +1755,30 @@ def _same_length_mask(*arrays: np.ndarray) -> np.ndarray:
     return np.ones(size, dtype=bool)
 
 
+def _finite_xy_mask(item: dict[str, np.ndarray], *, include_model: bool = False, positive_y: bool = False) -> tuple[np.ndarray, int]:
+    """Return a finite, positive-x plot mask for one XSPEC plot item."""
+    model = item.get("model", np.asarray([], dtype=float)) if include_model else None
+    arrays = [item["x"], item["y"], item["xerr"], item["yerr"]]
+    if model is not None:
+        arrays.append(model)
+    mask = _same_length_mask(*arrays)
+    size = mask.size
+    if size == 0:
+        return mask, size
+    mask &= (
+        np.isfinite(item["x"][:size])
+        & np.isfinite(item["y"][:size])
+        & np.isfinite(item["xerr"][:size])
+        & np.isfinite(item["yerr"][:size])
+        & (item["x"][:size] > 0)
+    )
+    if model is not None:
+        mask &= np.isfinite(model[:size])
+        if positive_y:
+            mask &= (item["y"][:size] > 0) & (model[:size] > 0)
+    return mask, size
+
+
 #: plottype 支持的面板令牌 -> (XSPEC/绘图命令, Y 轴标签, 是否含模型曲线)
 _PLOT_PANELS: dict[str, tuple[str, str, bool]] = {
     "ldata": ("ldata", r"|data| [ct s$^{-1}$ keV$^{-1}$]", True),
@@ -1922,21 +1946,8 @@ def plotfit(
             x_errs = item["xerr"]
             y_errs = item["yerr"]
             model_y = item.get("model", np.asarray([], dtype=float))
-            mask = _same_length_mask(x_vals, y_vals, x_errs, y_errs, model_y)
-            size = mask.size
-            if size == 0:
-                continue
-            mask &= (
-                np.isfinite(x_vals[:size])
-                & np.isfinite(y_vals[:size])
-                & np.isfinite(x_errs[:size])
-                & np.isfinite(y_errs[:size])
-                & np.isfinite(model_y[:size])
-                & (x_vals[:size] > 0)
-            )
-            if positive_y:
-                mask &= (y_vals[:size] > 0) & (model_y[:size] > 0)
-            if not np.any(mask):
+            mask, size = _finite_xy_mask(item, include_model=True, positive_y=positive_y)
+            if size == 0 or not np.any(mask):
                 continue
             ax.errorbar(
                 x_vals[:size][mask],
@@ -1964,18 +1975,8 @@ def plotfit(
             y_vals = item["y"]
             x_errs = item["xerr"]
             y_errs = item["yerr"]
-            mask = _same_length_mask(x_vals, y_vals, x_errs, y_errs)
-            size = mask.size
-            if size == 0:
-                continue
-            mask &= (
-                np.isfinite(x_vals[:size])
-                & np.isfinite(y_vals[:size])
-                & np.isfinite(x_errs[:size])
-                & np.isfinite(y_errs[:size])
-                & (x_vals[:size] > 0)
-            )
-            if not np.any(mask):
+            mask, size = _finite_xy_mask(item)
+            if size == 0 or not np.any(mask):
                 continue
             ax.errorbar(
                 x_vals[:size][mask],
