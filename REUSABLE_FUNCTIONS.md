@@ -167,3 +167,5 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `model_fit_options` | `packages/jinwu-ep/src/jinwu/ep/fit_kwargs.py` | 从 EP FitConfig/PlotConfig 生成共享 `fit_xray_models` 关键字，保留 TA 非致命绘图与 FXT 用户覆盖语义 | 是 |
 | `EventData._clear_source` / `_current_time_bounds` / `_current_pi_bounds` | `packages/jinwu/src/jinwu/core/data.py` | 统一 clear_region/time/energy 的原始事件来源与当前时间/PI 边界推断 | 是 |
 | `xselect._clear_source` / `_infer_time_bounds` / `_infer_pi_bounds` | `packages/jinwu/src/jinwu/core/xselect.py` | 统一模块级 clear_region/time/energy 的路径解析与可选当前筛选边界保留 | 是 |
+| `_k_config_kwargs` / `_k_for_config` | `packages/jinwu/src/jinwu/lf/lcfake.py` | 将 `XspecConfig` 显式映射为 XSPEC factory 参数，并统一单配置 `K` 查询，供 NPZ 模拟与红移光变共用 | 是 |
+| `_flux_on_target_grid` | `packages/jinwu/src/jinwu/lf/lcfake.py` | 统一 NPZ 模板读取、输入背景扣除、`K_ref→flux`、红移时间伸缩/线性重采样及 `K_tgt` 准备；采样与目标背景策略由公共入口保留 | 是 |
