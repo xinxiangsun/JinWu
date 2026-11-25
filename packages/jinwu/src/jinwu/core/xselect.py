@@ -812,6 +812,22 @@ def extract_spectrum_with_xselect(
     return result.spectrum
 
 
+def _masked_event_columns(ev: EventData, mask: np.ndarray, *, integer_pi: bool = False) -> dict[str, Any]:
+    """Return the masked column payload shared by EventData filters."""
+    def column(name: str, dtype: Any = None):
+        values = getattr(ev, name, None)
+        return None if values is None else np.asarray(values, dtype=dtype)[mask]
+
+    return {
+        "time": np.asarray(ev.time, dtype=float)[mask],
+        "pi": column("pi", int if integer_pi else None),
+        "channel": column("channel", int if integer_pi else None),
+        "x": column("x"),
+        "y": column("y"),
+        "energy": column("energy"),
+    }
+
+
 def _new_event_like(ev: EventData, **updates: Any) -> EventData:
     payload: dict[str, Any] = {
         'path': ev.path,
@@ -1157,21 +1173,9 @@ def select_events(path: str | Path | EventData, *, tmin: Optional[float] = None,
     # optional ftselect-like expression filtering (applies after energy filter)
     if expr is not None and str(expr).strip() != '':
         mask = exprmod.expression_to_mask(ev2, expr)
-        t = np.asarray(ev2.time, dtype=float)
-        new_time = t[mask]
-        new_pi = None if ev2.pi is None else np.asarray(ev2.pi, dtype=int)[mask]
-        new_ch = None if ev2.channel is None else np.asarray(ev2.channel, dtype=int)[mask]
-        new_x = None if ev2.x is None else np.asarray(ev2.x)[mask]
-        new_y = None if ev2.y is None else np.asarray(ev2.y)[mask]
-        new_energy = None if ev2.energy is None else np.asarray(ev2.energy)[mask]
         ev2 = _new_event_like(
             ev2,
-            time=new_time,
-            pi=new_pi,
-            channel=new_ch,
-            x=new_x,
-            y=new_y,
-            energy=new_energy,
+            **_masked_event_columns(ev2, mask, integer_pi=True),
             raw_columns=None,
         )
 
@@ -1341,21 +1345,9 @@ def filter_time(ev: EventData, *, tmin: Optional[float] = None, tmax: Optional[f
     if tmax_f is not None:
         mask &= (t <= tmax_f)
     
-    new_time = t[mask]
-    new_pi = None if ev.pi is None else np.asarray(ev.pi)[mask]
-    new_ch = None if ev.channel is None else np.asarray(ev.channel)[mask]
-    new_x = None if ev.x is None else np.asarray(ev.x)[mask]
-    new_y = None if ev.y is None else np.asarray(ev.y)[mask]
-    new_energy = None if ev.energy is None else np.asarray(ev.energy)[mask]
-    
     return _new_event_like(
         ev,
-        time=new_time,
-        pi=new_pi,
-        channel=new_ch,
-        x=new_x,
-        y=new_y,
-        energy=new_energy,
+        **_masked_event_columns(ev, mask),
         raw_columns=None,
     )
 
@@ -1377,20 +1369,9 @@ def filter_energy(ev: EventData, *, pi_min: Optional[int] = None, pi_max: Option
         mask &= (arr >= int(pi_min))
     if pi_max is not None:
         mask &= (arr <= int(pi_max))
-    new_time = np.asarray(ev.time, dtype=float)[mask]
-    new_pi = None if ev.pi is None else np.asarray(ev.pi, dtype=int)[mask]
-    new_ch = None if ev.channel is None else np.asarray(ev.channel, dtype=int)[mask]
-    new_x = None if ev.x is None else np.asarray(ev.x)[mask]
-    new_y = None if ev.y is None else np.asarray(ev.y)[mask]
-    new_energy = None if ev.energy is None else np.asarray(ev.energy)[mask]
     return _new_event_like(
         ev,
-        time=new_time,
-        pi=new_pi,
-        channel=new_ch,
-        x=new_x,
-        y=new_y,
-        energy=new_energy,
+        **_masked_event_columns(ev, mask, integer_pi=True),
         raw_columns=None,
     )
 
@@ -1441,26 +1422,14 @@ def trim_events_to_gti(ev: EventData, *, tol: float = 1e-9) -> EventData:
     for s, e in zip(ms, me):
         mask |= (t >= float(s)) & (t <= float(e))
 
-    new_time = t[mask]
-    new_pi = None if ev.pi is None else np.asarray(ev.pi)[mask]
-    new_ch = None if ev.channel is None else np.asarray(ev.channel)[mask]
-    new_x = None if ev.x is None else np.asarray(ev.x)[mask]
-    new_y = None if ev.y is None else np.asarray(ev.y)[mask]
-    new_energy = None if ev.energy is None else np.asarray(ev.energy)[mask]
-
     return _new_event_like(
         ev,
-        time=new_time,
-        pi=new_pi,
-        channel=new_ch,
-        x=new_x,
-        y=new_y,
+        **_masked_event_columns(ev, mask),
         gti_start=ms,
         gti_stop=me,
         gti_start_obj=gti_start_obj_new,
         gti_stop_obj=gti_stop_obj_new,
         gti=[(float(s), float(e)) for s, e in zip(ms, me)],
-        energy=new_energy,
         raw_columns=None,
     )
 
@@ -1719,22 +1688,9 @@ def filter_region(ev_or_path: EventData | str | Path, region: dict) -> EventData
         raise ValueError(f'Unsupported region type: {typ}')
 
     # apply mask to build new EventData
-    t = np.asarray(ev.time, dtype=float)
-    new_time = t[mask]
-    new_pi = None if ev.pi is None else np.asarray(ev.pi)[mask]
-    new_ch = None if ev.channel is None else np.asarray(ev.channel)[mask]
-    new_x = None if ev.x is None else np.asarray(ev.x)[mask]
-    new_y = None if ev.y is None else np.asarray(ev.y)[mask]
-    new_energy = None if ev.energy is None else np.asarray(ev.energy)[mask]
-
     return _new_event_like(
         ev,
-        time=new_time,
-        pi=new_pi,
-        channel=new_ch,
-        x=new_x,
-        y=new_y,
-        energy=new_energy,
+        **_masked_event_columns(ev, mask),
         raw_columns=None,
     )
 
