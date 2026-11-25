@@ -175,3 +175,6 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `inverse_gnomonic` | `packages/jinwu/src/jinwu/ftools/teldef_helpers.py` | 将弧度切平面坐标反投影为弧度 RA/Dec；可传入预计算 `sin_dec0/cos_dec0`，供 Teldef 直接路径与 `Det2Sky` 缓存路径共用 | 是 |
 | `PipelineInput.resolve_path` | `packages/jinwu/src/jinwu/core/pipeline.py` | 将绝对路径原样解析，否则相对输入根目录解析；供 source-analysis 与 GECAM 输入依赖复用 | 是 |
 | `_attach_magnitude_error` | `packages/jinwu/src/jinwu/core/units.py` | 将星等误差按一阶相对误差 `flux * ln(10)/2.5 * error` 附到通量 `Quantity.error`，供 fnu/flam/band flux 共用 | 是 |
+| `jsonable` | `packages/jinwu/src/jinwu/core/products.py` | 全库统一 JSON 规范化（dataclass/Path/Enum/set/ndarray/NaN→None）；`stringify_unknown=True` 仅用于必须保证任意对象可序列化的 BXA 结果 | 是 |
+| `_derived_pha` | `packages/jinwu/src/jinwu/ftools/grppha.py` | 复制物理分组/重采样路径保留的 PHA 元数据（path/exposure/backscal/areascal/header/meta/headers_dump/columns），rate、响应文件与通道键保持默认 | 是 |
+| `validate_selection` / `validate_time_bin` | `packages/jinwu-gecam/src/jinwu/gecam/backend.py` | 统一 GECAM 时间范围、时间 bin、能段与 gain 校验，返回规范化 Quantity 数组；供事件光变、谱生成与 pipeline 输入校验复用 | 是 |
