@@ -169,3 +169,6 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `xselect._clear_source` / `_infer_time_bounds` / `_infer_pi_bounds` | `packages/jinwu/src/jinwu/core/xselect.py` | 统一模块级 clear_region/time/energy 的路径解析与可选当前筛选边界保留 | 是 |
 | `_k_config_kwargs` / `_k_for_config` | `packages/jinwu/src/jinwu/lf/lcfake.py` | 将 `XspecConfig` 显式映射为 XSPEC factory 参数，并统一单配置 `K` 查询，供 NPZ 模拟与红移光变共用 | 是 |
 | `_flux_on_target_grid` | `packages/jinwu/src/jinwu/lf/lcfake.py` | 统一 NPZ 模板读取、输入背景扣除、`K_ref→flux`、红移时间伸缩/线性重采样及 `K_tgt` 准备；采样与目标背景策略由公共入口保留 | 是 |
+| `estimate_exposure_from_eventdata` | `packages/jinwu/src/jinwu/core/gti.py` | 从合并 GTI、`OgipMeta` TSTART/TSTOP 或事件跨度估算曝光，可选 `tmin/tmax` 裁剪；供 xselect 与 fextract 共用 | 是 |
+| `positive_scalar_or_none` | `packages/jinwu/src/jinwu/core/utils.py` | 将任意标量/数组规整为正有限中位数，否则返回 `None`；供 alpha 与 txx 计算共用 | 是 |
+| `load_skymap_with_table` | `packages/jinwu/src/jinwu/core/skymap.py` | 解析本地路径或二进制流中的 HEALPix FITS，返回 `SkyMapData` 与原始表副本；GW 层仅保留 URL 获取与 `SkyMap` 包装 | 是 |
