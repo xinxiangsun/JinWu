@@ -28,7 +28,7 @@ from scipy.optimize import brentq, minimize, minimize_scalar
 from scipy.special import gammaincc, gammainccinv, xlogy
 
 from jinwu.core.config import InstrumentConfig, UpperLimitConfig
-from jinwu.core.products import sha256_file
+from jinwu.core.products import jsonable as _json_safe, sha256_file
 from jinwu.core.fit import (
     XspecChainResult,
     _require_xspec,
@@ -2887,20 +2887,6 @@ def _result_to_json(result: ResponseAwareUpperLimitResult) -> dict[str, Any]:
         "artifacts": dict(result.artifacts),
         "status": result.status,
     }
-
-
-def _json_safe(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _json_safe(item) for key, item in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_json_safe(item) for item in value]
-    if isinstance(value, np.ndarray):
-        return value.tolist()
-    if isinstance(value, np.generic):
-        return value.item()
-    if isinstance(value, Path):
-        return str(value)
-    return value
 
 
 def _render_summary(result: ResponseAwareUpperLimitResult) -> str:

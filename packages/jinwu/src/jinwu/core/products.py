@@ -63,31 +63,52 @@ def safe_filename_token(value: Any) -> str:
     return token or "unnamed"
 
 
-def jsonable(value: Any) -> Any:
+def jsonable(value: Any, *, stringify_unknown: bool = False) -> Any:
     """递归转为 JSON 安全结构（dataclass/Path/Enum/set/ndarray/NaN→None）。
 
     这是全库唯一的序列化规范化实现：core.pipeline 与各 instrument
-    pipeline 的落盘 payload 都应经由它（或 :func:`write_json`）。
+    pipeline 的落盘 payload 都应经由它（或 :func:`write_json`）。默认保留
+    未知对象原样以暴露序列化错误；``stringify_unknown=True`` 时改为
+    ``str(value)``，供必须保证任意对象可序列化的调用点（BXA 结果）使用。
     """
     if is_dataclass(value):
-        return jsonable(asdict(value))
+        return jsonable(asdict(value), stringify_unknown=stringify_unknown)
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, Enum):
         return value.value
     if isinstance(value, Mapping):
-        return {str(key): jsonable(item) for key, item in value.items()}
+        return {
+            str(key): jsonable(item, stringify_unknown=stringify_unknown)
+            for key, item in value.items()
+        }
     if isinstance(value, (tuple, list, set, frozenset)):
-        return [jsonable(item) for item in value]
+        return [
+            jsonable(item, stringify_unknown=stringify_unknown) for item in value
+        ]
     if isinstance(value, np.ndarray):
-        return jsonable(value.tolist())
+        return jsonable(value.tolist(), stringify_unknown=stringify_unknown)
     if isinstance(value, np.generic):
-        return jsonable(value.item())
+        # Extended-precision floats keep their numpy type after ``item()``;
+        # float() also matches the conversion the absorption serializer used.
+        item = float(value) if isinstance(value, np.floating) else value.item()
+        if isinstance(item, np.generic):
+            return str(item) if stringify_unknown else item
+        return jsonable(item, stringify_unknown=stringify_unknown)
     if hasattr(value, "tolist"):
-        return jsonable(value.tolist())
+        try:
+            return jsonable(value.tolist(), stringify_unknown=stringify_unknown)
+        except Exception:
+            # BXA payloads must never fail ``json.dumps``; other callers keep
+            # the error so broken ``tolist`` implementations stay visible.
+            if stringify_unknown:
+                return str(value)
+            raise
     if isinstance(value, float) and not math.isfinite(value):
         return None
-    return value
+    if isinstance(value, (str, bool, int, float)) or value is None:
+        return value
+    return str(value) if stringify_unknown else value
 
 
 def write_json(path: str | Path, payload: Any) -> Path:
