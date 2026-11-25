@@ -664,10 +664,16 @@ def save_flux_curve(
     dpi: int = 300,
     title: str = "Flux curve",
     figsize: tuple[float, float] | None = None,
+    xlabel: str = "Mission time [s]",
+    ylabel: str = "Unabsorbed flux\n[erg cm$^{-2}$ s$^{-1}$]",
+    xlog: bool = False,
 ) -> dict[str, Path]:
     """Save machine-readable points and science/quicklook plots.
 
     ``figsize`` defaults to the active :func:`paper_style` canvas, else (10, 8).
+    Non-detection science points are drawn as upper-limit arrows. A quicklook
+    panel is added only when quicklook points exist; ``xlabel``/``ylabel`` and
+    ``xlog`` control the shared axis labels and logarithmic time axis.
     """
 
     import matplotlib.pyplot as plt
@@ -717,23 +723,41 @@ def save_flux_curve(
 
     apply_style()
     figsize = paper_figsize((10, 8), figsize)
-    fig, (science_ax, quicklook_ax) = plt.subplots(
-        2, 1, figsize=figsize, sharex=True,
-    )
-    science = result.science_points or result.aggregate_points
-    if science:
-        x = np.asarray([point.time for point in science])
-        y = np.asarray([point.flux for point in science])
-        lo = np.asarray([np.nan if point.error_low is None else point.error_low for point in science])
-        hi = np.asarray([np.nan if point.error_high is None else point.error_high for point in science])
-        science_ax.errorbar(
-            x, y, xerr=[point.time_error for point in science], yerr=(lo, hi),
-            fmt="o", color=PALETTE["data"], markersize=3.5,
-        )
-        science_ax.set_yscale("log")
-    science_ax.set_ylabel("Unabsorbed flux\n[erg cm$^{-2}$ s$^{-1}$]")
     quick = result.quicklook_points
     if quick:
+        fig, (science_ax, quicklook_ax) = plt.subplots(
+            2, 1, figsize=figsize, sharex=True,
+        )
+    else:
+        fig, science_ax = plt.subplots(figsize=figsize)
+        quicklook_ax = None
+    science = result.science_points or result.aggregate_points
+    if science:
+        detections = [point for point in science if point.is_detection]
+        limits = [point for point in science if not point.is_detection]
+        if detections:
+            x = np.asarray([point.time for point in detections])
+            y = np.asarray([point.flux for point in detections])
+            lo = np.asarray([np.nan if point.error_low is None else point.error_low
+                             for point in detections])
+            hi = np.asarray([np.nan if point.error_high is None else point.error_high
+                             for point in detections])
+            science_ax.errorbar(
+                x, y, xerr=[point.time_error for point in detections], yerr=(lo, hi),
+                fmt="o", color=PALETTE["data"], markersize=3.5,
+            )
+        if limits:
+            science_ax.errorbar(
+                [point.time for point in limits], [point.flux for point in limits],
+                xerr=[point.time_error for point in limits],
+                yerr=[0.25 * point.flux for point in limits], uplims=True,
+                fmt="v", color=PALETTE["data"], markersize=3.5,
+            )
+        science_ax.set_yscale("log")
+        if xlog:
+            science_ax.set_xscale("log")
+    science_ax.set_ylabel(ylabel)
+    if quicklook_ax is not None:
         quicklook_ax.errorbar(
             [point.time for point in quick], [point.flux for point in quick],
             xerr=[point.time_error for point in quick],
@@ -741,8 +765,10 @@ def save_flux_curve(
             color=PALETTE["background"],
         )
         quicklook_ax.axhline(0.0, color="0.5", lw=1)
-    quicklook_ax.set_ylabel("Fixed-shape quicklook flux")
-    quicklook_ax.set_xlabel("Mission time [s]")
+        quicklook_ax.set_ylabel("Fixed-shape quicklook flux")
+        quicklook_ax.set_xlabel(xlabel)
+    else:
+        science_ax.set_xlabel(xlabel)
     fig.suptitle(title)
     plot_outputs = save_figure(fig, base, formats=formats, dpi=dpi)
     outputs.update({f"plot_{extension}": path for extension, path in plot_outputs.items()})

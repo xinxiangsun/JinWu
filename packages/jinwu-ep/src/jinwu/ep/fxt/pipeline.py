@@ -478,9 +478,19 @@ class FXTPipeline:
                     result.warnings.append(f"{obsid}/{segment}: {epoch['error']}")
                 write_json(destination / "epoch.json", epoch)
         if result.flux_rows:
-            products = save_flux_curve(FluxCurveResult(tuple(flux_points)), output / "flux_curve", formats=())
-            result.products.update({key: str(path) for key, path in products.items()})
-            result.products.update(self._plot_flux(result.flux_rows, output))
+            products = save_flux_curve(
+                FluxCurveResult(tuple(flux_points)), output / "flux_curve",
+                formats=("png", "pdf"), dpi=200, figsize=(7, 4.5),
+                title=f"{self.input.target_id} — FXT",
+                xlabel="Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]",
+                ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"
+                        "[erg cm$^{-2}$ s$^{-1}$]"),
+                xlog=all(row["t_start"] > 0 for row in result.flux_rows),
+            )
+            result.products.update({
+                f"flux_plot_{key[5:]}" if key.startswith("plot_") else key: str(path)
+                for key, path in products.items()
+            })
             # Common TA fields are preserved without Flattening tuple/list metadata.
             write_json(output / "flux_rows.json", result.flux_rows)
             result.products["flux_rows"] = str(output / "flux_rows.json")
@@ -551,29 +561,3 @@ class FXTPipeline:
             products[f"plot_{path.suffix[1:]}"] = path
         for key, path in products.items():
             result.products[f"{row['obsid']}:{row['segment']}:{row['module']}:epoch_count_{key}"] = str(path)
-
-    def _plot_flux(self, rows, output):
-        import matplotlib.pyplot as plt
-        fig, ax = plt.subplots(figsize=(7, 4.5))
-        for row in rows:
-            x, y = row["t_center"], row["flux"]
-            xerr = (row["t_stop"] - row["t_start"]) / 2
-            if row["is_upper_limit"]:
-                ax.errorbar(x, y, xerr=xerr, yerr=0.25 * y, uplims=True, fmt="v", color="tab:blue")
-            else:
-                errors = None if row["error_minus"] is None or row["error_plus"] is None else np.asarray([[row["error_minus"]], [row["error_plus"]]])
-                ax.errorbar(x, y, xerr=xerr, yerr=errors, fmt="o", color="tab:blue")
-        if all(row["t_start"] > 0 for row in rows):
-            ax.set_xscale("log")
-        ax.set_yscale("log")
-        ax.set_xlabel("Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]")
-        ax.set_ylabel(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n[erg cm$^{{-2}}$ s$^{{-1}}$]")
-        ax.set_title(f"{self.input.target_id} — FXT")
-        fig.tight_layout()
-        products = {}
-        for extension in ("png", "pdf"):
-            path = output / f"flux_curve.{extension}"
-            fig.savefig(path, dpi=200)
-            products[f"flux_plot_{extension}"] = str(path)
-        plt.close(fig)
-        return products
