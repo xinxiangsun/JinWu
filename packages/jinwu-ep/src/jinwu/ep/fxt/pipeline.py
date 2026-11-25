@@ -43,6 +43,12 @@ from ..fit_kwargs import model_fit_options
 
 __all__ = ["FXTInput", "FXTPipeline", "FXTResult"]
 
+#: Conservative fit band used when no calibrated band is supplied. The FXT
+#: preset's 0.3--10 keV ``spectrum.fit_energy_range_keV`` is a nominal
+#: calibration envelope, not a fit decision for arbitrary L2/L3 products.
+_FXT_CONSERVATIVE_FIT_BAND_KEV = (0.5, 10.0)
+_FXT_PRESET_FIT_BAND_KEV = FXT().spectrum.fit_energy_range_keV or ()
+
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class FXTInput(PipelineInput):
@@ -168,10 +174,14 @@ def _count_observation(spectrum: PreparedSpectrum, band: tuple[float, float]):
 class FXTPipeline:
     """Fit local FXT epochs and return common-band measurements for TA.
 
-    Default candidates are PL with zero/free additional absorption. Galactic NH
-    is resolved through UKSSDC unless explicitly supplied (XSPEC 1e22 cm^-2).
-    The conservative default fit band is 0.5--10 keV; a calibrated 0.3-keV lower
-    bound can be explicitly supplied. Each epoch has its own NH/shape/flux.
+    Explicit constructor arguments take precedence. When omitted, candidates,
+    model class, absorption mode, selection metric, fit/flux bands and upper-limit
+    sigma come from the instrument config; a configured candidate set still wins
+    over model class/absorption mode. Galactic NH is resolved through UKSSDC
+    unless explicitly supplied (XSPEC 1e22 cm^-2). The conservative default fit
+    band is 0.5--10 keV: the preset's 0.3--10 keV is a nominal calibration
+    envelope, so a non-default configured band or explicit ``fit_energy_range``
+    is required to fit below 0.5 keV. Each epoch has its own NH/shape/flux.
     Non-detections require an explicit fixed ``upper_limit_shape`` (Gamma and
     additional NH); no spectrum from another epoch is silently inherited.
     """
@@ -180,29 +190,50 @@ class FXTPipeline:
         self, input_data: FXTInput, *, config: InstrumentConfig | None = None,
         galactic_nh_1e22: float | None = None,
         candidate_keys: Sequence[str] | None = None,
-        fit_energy_range: tuple[float, float] = (0.5, 10.0),
-        flux_band_keV: tuple[float, float] = EP_FLUX_BAND_KEV,
+        fit_energy_range: tuple[float, float] | None = None,
+        flux_band_keV: tuple[float, float] | None = None,
         upper_limit_shape: Mapping[str, float] | None = None,
-        upper_limit_sigma: float = 3.0, selection_metric: str = "aic",
+        upper_limit_sigma: float | None = None, selection_metric: str | None = None,
         fit_options: Mapping[str, Any] | None = None,
         xselect_env: Mapping[str, str] | None = None,
     ):
         self.input = input_data
         self.config = config or FXT()
-        self.galactic_nh = galactic_nh_1e22
-        self.candidates = tuple(candidate_keys or ("powerlaw_nh0", "powerlaw_free_nh"))
-        self.fit_band = tuple(map(float, fit_energy_range))
-        self.flux_band = tuple(map(float, flux_band_keV))
-        self.ul_shape = None if upper_limit_shape is None else dict(upper_limit_shape)
-        self.ul_sigma = float(upper_limit_sigma)
-        self.metric = selection_metric
         cfg = self.config.fitting
+        self.galactic_nh = galactic_nh_1e22
+        effective_candidates = candidate_keys if candidate_keys is not None else cfg.candidate_keys
+        if effective_candidates:
+            self.candidates = tuple(effective_candidates)
+        elif cfg.model_class != "auto" or cfg.absorption_mode != "auto":
+            # No configured candidate list: let model_class/absorption_mode select.
+            self.candidates = None
+        else:
+            self.candidates = ("powerlaw_nh0", "powerlaw_free_nh")
+        band = (fit_energy_range if fit_energy_range is not None
+                else self.config.spectrum.fit_energy_range_keV)
+        if fit_energy_range is None and (
+            band is None or tuple(map(float, band)) == tuple(map(float, _FXT_PRESET_FIT_BAND_KEV))
+        ):
+            band = _FXT_CONSERVATIVE_FIT_BAND_KEV
+        self.fit_band = tuple(map(float, band))
+        band = (flux_band_keV if flux_band_keV is not None
+                else self.config.flux_curve.energy_range_keV)
+        self.flux_band = tuple(map(float, band or EP_FLUX_BAND_KEV))
+        self.ul_shape = None if upper_limit_shape is None else dict(upper_limit_shape)
+        self.ul_sigma = float(
+            upper_limit_sigma if upper_limit_sigma is not None else self.config.upper_limit.default_sigma
+        )
+        self.metric = selection_metric if selection_metric is not None else cfg.selection_metric
         if cfg.method != "mle":
             raise NotImplementedError("FXT model comparison currently requires method='mle'")
         self.fit_options = {
             **model_fit_options(self.config, plots=True),
+            "model_class": str(cfg.model_class),
+            "absorption_mode": str(cfg.absorption_mode),
             **(fit_options or {}),
         }
+        self.model_class = self.fit_options["model_class"]
+        self.absorption_mode = self.fit_options["absorption_mode"]
         self.xselect_env = dict(xselect_env or {})
         for band in (self.fit_band, self.flux_band):
             if not np.all(np.isfinite(band)) or len(band) != 2 or not 0 < band[0] < band[1]:
