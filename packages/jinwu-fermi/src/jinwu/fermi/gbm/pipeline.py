@@ -1160,22 +1160,6 @@ def _background_channel_count(phaii: Any, fitter: Any) -> int:
     return 1
 
 
-def _background_holdout_score(
-    phaii: Any,
-    ranges: tuple[tuple[float, float], ...],
-    *,
-    order: int,
-) -> float | None:
-    """Return the mean held-out Poisson deviance for one order.
-
-    The public helper keeps its historical scalar return value.  The
-    selection stage uses the detailed helper as well so model-set
-    qualification can account for score uncertainty.
-    """
-    statistics = _background_holdout_statistics(phaii, ranges, order=order)
-    return None if statistics is None else statistics[0]
-
-
 def _background_holdout_statistics(
     phaii: Any,
     ranges: tuple[tuple[float, float], ...],
