@@ -3495,7 +3495,7 @@ def _candidate_is_well_constrained(
 
 def _xray_shape_diagnostics(spec: XRayModelSpec, result: Mapping[str, Any]) -> dict[str, Any]:
     """Keep unresolved curvature/mixtures explicit instead of a classification."""
-    constrained, problems = _candidate_is_well_constrained(spec, result)
+    _, problems = _candidate_is_well_constrained(spec, result)
     states = []
     groups = result.get("per_group") or [{"group_index": 1, "parameters": result.get("parameters") or {}}]
     thermal = []
@@ -3519,7 +3519,7 @@ def _xray_shape_diagnostics(spec: XRayModelSpec, result: Mapping[str, Any]) -> d
         states.append("shape_parameters_not_constrained")
     if spec.family in {"bbpl", "double_apec"} and any("norm" in problem for problem in problems):
         states.append("components_not_separately_constrained")
-    return {"status": "constrained" if constrained and not states else "requires_review",
+    return {"status": "constrained" if not problems and not states else "requires_review",
             "states": list(dict.fromkeys(states)), "problems": problems,
             **({"thermal_components": thermal} if thermal else {})}
 
