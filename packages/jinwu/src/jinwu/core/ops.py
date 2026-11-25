@@ -89,6 +89,24 @@ def _effective_exposure_from_lc(lc: 'LightcurveData', width: np.ndarray) -> np.n
     return np.where(np.isfinite(expo_arr) & (expo_arr > 0), expo_arr, width)
 
 
+def _lc_to_counts(lc: 'LightcurveData') -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return time, bin edges, counts, errors and effective exposure."""
+    t = np.asarray(lc.time, dtype=float)
+    vals = np.asarray(lc.value, dtype=float)
+    errs = np.asarray(lc.error, dtype=float) if lc.error is not None else None
+    left, right, width = _infer_bin_geometry(lc)
+    eff_width = _effective_exposure_from_lc(lc, width)
+    if lc.is_rate:
+        counts = vals * eff_width
+        errors = errs * eff_width if errs is not None else None
+    else:
+        counts = vals.copy()
+        errors = errs.copy() if errs is not None else None
+    if errors is None:
+        errors = np.sqrt(np.maximum(counts, 0.0))
+    return t, left, right, counts, errors, np.asarray(eff_width, dtype=float)
+
+
 def _infer_binning_kind(width: np.ndarray) -> Literal['uniform', 'variable', 'unknown']:
     if width.size == 0:
         return 'unknown'
@@ -1340,23 +1358,6 @@ class BayesianBlocksBinner:
 
         lc_cls = type(lc_src)
 
-        # 统一到 counts 域
-        def lc_to_counts(lc: 'LightcurveData'):
-            t = np.asarray(lc.time, dtype=float)
-            vals = np.asarray(lc.value, dtype=float)
-            errs = np.asarray(lc.error, dtype=float) if lc.error is not None else None
-            left, right, width = _infer_bin_geometry(lc)
-            eff_width = _effective_exposure_from_lc(lc, width)
-            if lc.is_rate:
-                c = vals * eff_width
-                e = (errs * eff_width) if errs is not None else None
-            else:
-                c = vals.copy()
-                e = errs.copy() if errs is not None else None
-            if e is None:
-                e = np.sqrt(np.maximum(c, 0.0))
-            return t, left, right, c, e, np.asarray(eff_width, dtype=float)
-
         def _project_by_overlap(
             src_left: np.ndarray,
             src_right: np.ndarray,
@@ -1391,8 +1392,8 @@ class BayesianBlocksBinner:
                 out[i] = acc
             return out
 
-        t_s, l_s, r_s, c_s, e_s, expo_s = lc_to_counts(lc_src)
-        t_b, l_b, r_b, c_b, e_b, expo_b = lc_to_counts(lc_bkg)
+        t_s, l_s, r_s, c_s, e_s, expo_s = _lc_to_counts(lc_src)
+        t_b, l_b, r_b, c_b, e_b, expo_b = _lc_to_counts(lc_bkg)
         if t_s.size == 0:
             empty_cols = _ensure_lc_columns(getattr(lc_src, 'columns', ()), is_rate=lc_src.is_rate)
             return lc_cls(
@@ -1826,22 +1827,6 @@ def autobin(
     """
 
     lc_cls = type(lc_src)
-
-    def _lc_to_counts(lc: 'LightcurveData'):
-        t = np.asarray(lc.time, dtype=float)
-        vals = np.asarray(lc.value, dtype=float)
-        errs = np.asarray(lc.error, dtype=float) if lc.error is not None else None
-        left, right, width = _infer_bin_geometry(lc)
-        eff_width = _effective_exposure_from_lc(lc, width)
-        if lc.is_rate:
-            counts = vals * eff_width
-            err_counts = (errs * eff_width) if errs is not None else None
-        else:
-            counts = vals.copy()
-            err_counts = errs.copy() if errs is not None else None
-        if err_counts is None:
-            err_counts = np.sqrt(np.maximum(counts, 0.0))
-        return t, left, right, counts, err_counts, eff_width
 
     def _project_by_overlap(
         src_left: np.ndarray,
