@@ -1938,6 +1938,27 @@ def _tte_gti_coverage(
     }
 
 
+def _coverage_blockers(
+    *,
+    has_tte: bool,
+    has_cspec: bool,
+    coverage: Mapping[str, Any],
+) -> list[str]:
+    """Return the reasons a detector's downloaded coverage is unusable."""
+    blockers: list[str] = []
+    if not has_tte:
+        blockers.append("tte_missing")
+    if not has_cspec:
+        blockers.append("cspec_missing")
+    if coverage.get("error"):
+        blockers.append("coverage_error")
+    if coverage.get("background_window_error"):
+        blockers.append("background_window_error")
+    if coverage.get("missing_intervals_met"):
+        blockers.append("missing_intervals_met")
+    return blockers
+
+
 def background_windows(
     seg: tuple[float, float],
     coverage: tuple[float, float],
@@ -3235,9 +3256,13 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                 except (OSError, ValueError, KeyError, IndexError) as exc:
                     coverage[det] = {"required_intervals_met": required,
                                      "error": f"{type(exc).__name__}: {exc}"}
-            missing = [det for det in detectors if not tte[det] or not cspec[det]
-                       or coverage[det].get("error") or coverage[det].get("background_window_error")
-                       or coverage[det]["missing_intervals_met"]]
+            missing = [
+                det for det in detectors
+                if _coverage_blockers(
+                    has_tte=bool(tte[det]), has_cspec=bool(cspec[det]),
+                    coverage=coverage[det],
+                )
+            ]
             return tte, cspec, coverage, missing
 
         tte, cspec, coverage, missing = scan()
