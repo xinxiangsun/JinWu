@@ -486,6 +486,7 @@ class FXTPipeline:
                 ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"
                         "[erg cm$^{-2}$ s$^{-1}$]"),
                 xlog=all(row["t_start"] > 0 for row in result.flux_rows),
+                upper_limits=True, single_panel_without_quicklook=True,
             )
             result.products.update({
                 f"flux_plot_{key[5:]}" if key.startswith("plot_") else key: str(path)

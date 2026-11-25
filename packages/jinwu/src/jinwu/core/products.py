@@ -667,13 +667,17 @@ def save_flux_curve(
     xlabel: str = "Mission time [s]",
     ylabel: str = "Unabsorbed flux\n[erg cm$^{-2}$ s$^{-1}$]",
     xlog: bool = False,
+    upper_limits: bool = False,
+    single_panel_without_quicklook: bool = False,
 ) -> dict[str, Path]:
     """Save machine-readable points and science/quicklook plots.
 
     ``figsize`` defaults to the active :func:`paper_style` canvas, else (10, 8).
-    Non-detection science points are drawn as upper-limit arrows. A quicklook
-    panel is added only when quicklook points exist; ``xlabel``/``ylabel`` and
-    ``xlog`` control the shared axis labels and logarithmic time axis.
+    ``upper_limits`` draws non-detection science points as upper-limit arrows;
+    otherwise all science points stay in one ``fmt='o'`` series. The quicklook
+    panel is omitted only when ``single_panel_without_quicklook`` is true and
+    there are no quicklook points. ``xlabel``/``ylabel`` and ``xlog`` control
+    the axis labels and logarithmic time axis.
     """
 
     import matplotlib.pyplot as plt
@@ -724,7 +728,7 @@ def save_flux_curve(
     apply_style()
     figsize = paper_figsize((10, 8), figsize)
     quick = result.quicklook_points
-    if quick:
+    if quick or not single_panel_without_quicklook:
         fig, (science_ax, quicklook_ax) = plt.subplots(
             2, 1, figsize=figsize, sharex=True,
         )
@@ -733,38 +737,51 @@ def save_flux_curve(
         quicklook_ax = None
     science = result.science_points or result.aggregate_points
     if science:
-        detections = [point for point in science if point.is_detection]
-        limits = [point for point in science if not point.is_detection]
-        if detections:
-            x = np.asarray([point.time for point in detections])
-            y = np.asarray([point.flux for point in detections])
+        if upper_limits:
+            detections = [point for point in science if point.is_detection]
+            limits = [point for point in science if not point.is_detection]
+            if detections:
+                x = np.asarray([point.time for point in detections])
+                y = np.asarray([point.flux for point in detections])
+                lo = np.asarray([np.nan if point.error_low is None else point.error_low
+                                 for point in detections])
+                hi = np.asarray([np.nan if point.error_high is None else point.error_high
+                                 for point in detections])
+                science_ax.errorbar(
+                    x, y, xerr=[point.time_error for point in detections], yerr=(lo, hi),
+                    fmt="o", color=PALETTE["data"], markersize=3.5,
+                )
+            if limits:
+                science_ax.errorbar(
+                    [point.time for point in limits], [point.flux for point in limits],
+                    xerr=[point.time_error for point in limits],
+                    yerr=[0.25 * point.flux for point in limits], uplims=True,
+                    fmt="v", color=PALETTE["data"], markersize=3.5,
+                )
+        else:
+            x = np.asarray([point.time for point in science])
+            y = np.asarray([point.flux for point in science])
             lo = np.asarray([np.nan if point.error_low is None else point.error_low
-                             for point in detections])
+                             for point in science])
             hi = np.asarray([np.nan if point.error_high is None else point.error_high
-                             for point in detections])
+                             for point in science])
             science_ax.errorbar(
-                x, y, xerr=[point.time_error for point in detections], yerr=(lo, hi),
+                x, y, xerr=[point.time_error for point in science], yerr=(lo, hi),
                 fmt="o", color=PALETTE["data"], markersize=3.5,
-            )
-        if limits:
-            science_ax.errorbar(
-                [point.time for point in limits], [point.flux for point in limits],
-                xerr=[point.time_error for point in limits],
-                yerr=[0.25 * point.flux for point in limits], uplims=True,
-                fmt="v", color=PALETTE["data"], markersize=3.5,
             )
         science_ax.set_yscale("log")
         if xlog:
             science_ax.set_xscale("log")
     science_ax.set_ylabel(ylabel)
     if quicklook_ax is not None:
-        quicklook_ax.errorbar(
-            [point.time for point in quick], [point.flux for point in quick],
-            xerr=[point.time_error for point in quick],
-            yerr=[point.error_high for point in quick], fmt=".",
-            color=PALETTE["background"],
-        )
-        quicklook_ax.axhline(0.0, color="0.5", lw=1)
+        if quick:
+            quicklook_ax.errorbar(
+                [point.time for point in quick], [point.flux for point in quick],
+                xerr=[point.time_error for point in quick],
+                yerr=[point.error_high for point in quick], fmt=".",
+                color=PALETTE["background"],
+            )
+            quicklook_ax.axhline(0.0, color="0.5", lw=1)
         quicklook_ax.set_ylabel("Fixed-shape quicklook flux")
         quicklook_ax.set_xlabel(xlabel)
     else:
