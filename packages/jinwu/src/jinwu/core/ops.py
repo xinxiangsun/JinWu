@@ -37,7 +37,7 @@ from .base import LightcurveDataBase, EventDataBase
 from ..ftools import xselect_mdb
 from pathlib import Path as _Path
 import warnings
-from .utils import li_ma_snr
+from .utils import li_ma_snr, positive_scalar_or_none as _alpha_scalar_or_none
 from astropy.stats import bayesian_blocks
 
 
@@ -1600,22 +1600,6 @@ class BayesianBlocksBinner:
             columns=out_cols,
             ratio=getattr(lc_src, 'ratio', None),
         )
-
-
-def _alpha_scalar_or_none(v: object) -> Optional[float]:
-    """将任意标量/数组输入规整为正有限标量；不可用则返回 None。"""
-    if v is None:
-        return None
-    try:
-        arr = np.asarray(v, dtype=float).reshape(-1)
-    except Exception:
-        return None
-    if arr.size == 0:
-        return None
-    val = float(np.nanmedian(arr))
-    if (not np.isfinite(val)) or val <= 0.0:
-        return None
-    return val
 
 
 def _resolve_alpha_for_src_bkg(

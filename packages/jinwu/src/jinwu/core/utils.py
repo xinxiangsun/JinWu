@@ -6,11 +6,27 @@ LastEditTime: 2025-09-25 20:34:19
 FilePath: /research/jinwu/src/jinwu/core/utils.py
 '''
 import numpy as np
-from typing import Union
+from typing import Optional, Union
 import os
 import gzip
 import shutil
 from pathlib import Path
+
+
+def positive_scalar_or_none(v: object) -> Optional[float]:
+    """Return the finite positive median of a scalar/array, else ``None``."""
+    if v is None:
+        return None
+    try:
+        arr = np.asarray(v, dtype=float).reshape(-1)
+    except Exception:
+        return None
+    if arr.size == 0:
+        return None
+    val = float(np.nanmedian(arr))
+    if (not np.isfinite(val)) or val <= 0.0:
+        return None
+    return val
 
 
 def needs_sci(x: float) -> bool:
