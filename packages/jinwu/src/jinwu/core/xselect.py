@@ -1457,6 +1457,52 @@ def _read_column_from_evt(path: str | Path, colname: str):
         return None
     return None
 
+def _clear_source(ev_or_path: EventData | str | Path, operation: str) -> tuple[EventData | None, Path]:
+    """Resolve the original event path for a ``clear_*`` operation."""
+    ev = ev_or_path if isinstance(ev_or_path, EventData) else None
+    if ev is not None:
+        path = ev.path
+    elif isinstance(ev_or_path, (str, Path)):
+        path = Path(ev_or_path)
+    else:
+        path = None
+    if path is None:
+        raise ValueError(f'{operation} requires a file path (pass EventData with .path or a file path)')
+    return ev, path
+
+
+def _infer_time_bounds(
+    ev: EventData | None,
+    tmin: Optional[float],
+    tmax: Optional[float],
+) -> tuple[Optional[float], Optional[float]]:
+    """Keep the current time window when bounds were not supplied."""
+    if ev is None or tmin is not None:
+        return tmin, tmax
+    time = getattr(ev, 'time', None)
+    if time is None or len(time) == 0:
+        return tmin, tmax
+    t = np.asarray(time, dtype=float)
+    return float(t.min()), float(t.max()) if tmax is None else tmax
+
+
+def _infer_pi_bounds(
+    ev: EventData | None,
+    pi_min: Optional[int],
+    pi_max: Optional[int],
+) -> tuple[Optional[int], Optional[int]]:
+    """Keep the current PI bounds when bounds were not supplied."""
+    if ev is None or pi_min is not None:
+        return pi_min, pi_max
+    pi = getattr(ev, 'pi', None)
+    if pi is None:
+        return pi_min, pi_max
+    arr = np.asarray(pi, dtype=int)
+    if arr.size == 0:
+        return pi_min, pi_max
+    return int(arr.min()), int(arr.max()) if pi_max is None else pi_max
+
+
 def clear_region(ev_or_path: EventData | str | Path, *, tmin: Optional[float] = None, tmax: Optional[float] = None,
                  pi_min: Optional[int] = None, pi_max: Optional[int] = None) -> EventData:
     """Remove any region selection by re-reading the original event file and
@@ -1473,31 +1519,10 @@ def clear_region(ev_or_path: EventData | str | Path, *, tmin: Optional[float] = 
       `path`), a `ValueError` is raised because we cannot recover events
       excluded by the region filter.
     """
-    # determine source path and optional current EventData
-    ev = ev_or_path if isinstance(ev_or_path, EventData) else None
-    if ev is not None:
-        path = ev.path
-    elif isinstance(ev_or_path, (str, Path)):
-        path = Path(ev_or_path)
-    else:
-        path = None
-    if path is None:
-        raise ValueError('clear_region requires a file path (pass EventData with .path or a file path)')
-
-    # infer filters from provided EventData when arguments absent
-    if ev is not None:
-        if tmin is None and getattr(ev, 'time', None) is not None and len(ev.time) > 0:
-            tmin = float(np.min(ev.time))
-            tmax = float(np.max(ev.time)) if tmax is None else tmax
-        if pi_min is None and getattr(ev, 'pi', None) is not None:
-            arr = np.asarray(ev.pi, dtype=int)
-            if arr.size > 0:
-                pi_min = int(arr.min())
-                pi_max = int(arr.max()) if pi_max is None else pi_max
-
-    # re-read full event file and apply time/energy filters
-    full = read_evt(path)
-    return select_events(full, tmin=tmin, tmax=tmax, pi_min=pi_min, pi_max=pi_max)
+    ev, path = _clear_source(ev_or_path, 'clear_region')
+    tmin, tmax = _infer_time_bounds(ev, tmin, tmax)
+    pi_min, pi_max = _infer_pi_bounds(ev, pi_min, pi_max)
+    return select_events(read_evt(path), tmin=tmin, tmax=tmax, pi_min=pi_min, pi_max=pi_max)
 
 
 def clear_time(ev_or_path: EventData | str | Path, *, region: Optional[dict | str | Path] = None,
@@ -1509,25 +1534,9 @@ def clear_time(ev_or_path: EventData | str | Path, *, region: Optional[dict | st
     filtered `EventData` — in that case the returned EventData will have no
     region applied (only energy filters if provided or inferred).
     """
-    ev = ev_or_path if isinstance(ev_or_path, EventData) else None
-    if ev is not None:
-        path = ev.path
-    elif isinstance(ev_or_path, (str, Path)):
-        path = Path(ev_or_path)
-    else:
-        path = None
-    if path is None:
-        raise ValueError('clear_time requires a file path (pass EventData with .path or a file path)')
-
-    # infer energy bounds from EventData if not supplied
-    if ev is not None and pi_min is None and getattr(ev, 'pi', None) is not None:
-        arr = np.asarray(ev.pi, dtype=int)
-        if arr.size > 0:
-            pi_min = int(arr.min())
-            pi_max = int(arr.max()) if pi_max is None else pi_max
-
-    full = read_evt(path)
-    return select_events(full, region=region, pi_min=pi_min, pi_max=pi_max)
+    ev, path = _clear_source(ev_or_path, 'clear_time')
+    pi_min, pi_max = _infer_pi_bounds(ev, pi_min, pi_max)
+    return select_events(read_evt(path), region=region, pi_min=pi_min, pi_max=pi_max)
 
 
 def clear_energy(ev_or_path: EventData | str | Path, *, region: Optional[dict | str | Path] = None,
@@ -1535,23 +1544,9 @@ def clear_energy(ev_or_path: EventData | str | Path, *, region: Optional[dict | 
     """Remove any energy selection by re-reading the original event file and
     re-applying only region/time filters.
     """
-    ev = ev_or_path if isinstance(ev_or_path, EventData) else None
-    if ev is not None:
-        path = ev.path
-    elif isinstance(ev_or_path, (str, Path)):
-        path = Path(ev_or_path)
-    else:
-        path = None
-    if path is None:
-        raise ValueError('clear_energy requires a file path (pass EventData with .path or a file path)')
-
-    # infer time window from EventData if not supplied
-    if ev is not None and (tmin is None and getattr(ev, 'time', None) is not None and len(ev.time) > 0):
-        tmin = float(np.min(ev.time))
-        tmax = float(np.max(ev.time)) if tmax is None else tmax
-
-    full = read_evt(path)
-    return select_events(full, tmin=tmin, tmax=tmax, region=region)
+    ev, path = _clear_source(ev_or_path, 'clear_energy')
+    tmin, tmax = _infer_time_bounds(ev, tmin, tmax)
+    return select_events(read_evt(path), tmin=tmin, tmax=tmax, region=region)
 
 
 def clear_all(ev_or_path: EventData | str | Path) -> EventData:
