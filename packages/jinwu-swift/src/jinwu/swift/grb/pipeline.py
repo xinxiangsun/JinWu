@@ -59,6 +59,7 @@ from ...core.spectrum_prep import PreparedSpectrum
 from ...core.utils import li_ma_snr
 from ...core.xselect import XSelectRunResult, extract_products_with_xselect
 from ...ftools.grppha_hsp import grppha_hsp
+from .._parsing import coerce_float
 
 logger = logging.getLogger(__name__)
 
@@ -109,18 +110,7 @@ _RIGHT_EDGE_EPS_S = 1e-2  # include the right boundary event in a segment
 
 
 def _to_float(value: Any) -> float | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    if not text or text.upper() in {"N/A", "NA", "INDEF", "NONE"}:
-        return None
-    try:
-        number = float(text)
-    except ValueError:
-        return None
-    if not np.isfinite(number):
-        return None
-    return number
+    return coerce_float(value)
 
 
 def _to_bool(value: Any) -> bool:

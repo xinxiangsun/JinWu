@@ -9,7 +9,13 @@ import numpy as np
 import pytest
 
 from jinwu.core.config import SwiftGRB, instrument
-from jinwu.swift.grb.pipeline import _alpha_from_area_file, read_burst_analyser_dat, safe_extract_tar
+from jinwu.swift.bat.survey import _float as survey_float
+from jinwu.swift.grb.pipeline import (
+    _alpha_from_area_file,
+    _to_float,
+    read_burst_analyser_dat,
+    safe_extract_tar,
+)
 
 
 def test_swift_grb_is_registered_core_only_preset() -> None:
@@ -19,6 +25,40 @@ def test_swift_grb_is_registered_core_only_preset() -> None:
     assert config.data.bat_binning == "SNR5_sinceT0"
     assert config.data.bat_band == "BATBand"
     assert config.spectrum.fit_energy_range_keV == (0.3, 10.0)
+
+
+@pytest.mark.parametrize(
+    "value, expected",
+    (
+        (None, None),
+        ("", None),
+        ("   ", None),
+        ("NONE", None),
+        ("null", None),
+        ("N/A", None),
+        ("NA", None),
+        ("INDEF", None),
+        ("nan", None),
+        ("inf", None),
+        ("-inf", None),
+        ("1", 1.0),
+        (" 1.25 ", 1.25),
+        ("-2.3e2", -230.0),
+        ("junk", None),
+        (np.float64(1.75), 1.75),
+        (np.int64(-3), -3.0),
+    ),
+)
+def test_swift_scalar_float_parsers_share_contract(value, expected) -> None:
+    assert survey_float(value) == expected
+    assert _to_float(value) == expected
+
+
+def test_swift_scalar_float_parsers_preserve_decoding_difference() -> None:
+    assert survey_float(b"1.5") == 1.5
+    assert _to_float(b"1.5") is None
+    assert survey_float(np.array([3.5])) == 3.5
+    assert _to_float(np.array([3.5])) is None
 
 
 def test_fourteen_column_rate_is_explicitly_flux_over_ecf(tmp_path) -> None:

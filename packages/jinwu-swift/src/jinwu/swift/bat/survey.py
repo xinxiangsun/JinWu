@@ -54,6 +54,7 @@ from ...core.pipeline import (
 from ...core.products import safe_filename_token, write_json
 from ...core.spectrum_prep import PreparedSpectrum
 from ...core.time import Time
+from .._parsing import coerce_float
 
 logger = logging.getLogger(__name__)
 
@@ -170,17 +171,7 @@ def _is_textual_time(value: Any) -> bool:
 
 
 def _float(value: Any) -> float | None:
-    value = _decode(value)
-    if value is None:
-        return None
-    text = str(value).strip()
-    if not text or text.upper() in {"NONE", "NULL", "N/A", "NA", "INDEF"}:
-        return None
-    try:
-        result = float(text)
-    except (TypeError, ValueError):
-        return None
-    return result if np.isfinite(result) else None
+    return coerce_float(_decode(value))
 
 
 def _float_array(value: Any) -> tuple[float, ...] | None:
