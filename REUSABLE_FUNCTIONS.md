@@ -179,3 +179,5 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `_derived_pha` | `packages/jinwu/src/jinwu/ftools/grppha.py` | 复制物理分组/重采样路径保留的 PHA 元数据（path/exposure/backscal/areascal/header/meta/headers_dump/columns），rate、响应文件与通道键保持默认 | 是 |
 | `validate_selection` / `validate_time_bin` | `packages/jinwu-gecam/src/jinwu/gecam/backend.py` | 统一 GECAM 时间范围、时间 bin、能段与 gain 校验，返回规范化 Quantity 数组；供事件光变、谱生成与 pipeline 输入校验复用 | 是 |
 | `coerce_float` | `packages/jinwu-swift/src/jinwu/swift/_parsing.py` | 将缺失标记、非法文本与非有限数值规整为 `None`，否则返回有限 float；供 BAT survey 与 GRB pipeline 标量解析共用，BAT 保留前置 `_decode` | 是 |
+| `load_galactic_absorption_cache` | `packages/jinwu/src/jinwu/core/galactic.py` | 只读加载并按 schema/service/算法/equinox/坐标校验既有银河吸收缓存，要求总柱密度与 TBabs 值有限为正；供 TA 共享拟合复用 | 是 |
+| `save_flux_curve` | `packages/jinwu/src/jinwu/core/products.py` | 统一通量曲线数据与科学/quicklook 绘图；`upper_limits`、`single_panel_without_quicklook`、`xlabel`/`ylabel`/`xlog` 为 opt-in，默认保持 WXT 旧双面板与普通点样式 | 是 |
