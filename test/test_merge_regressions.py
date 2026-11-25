@@ -438,7 +438,7 @@ def test_xspec_error_delta_is_always_a_real_literal(delta):
         parameterNames=['PhoIndex', 'norm'],
         PhoIndex=SimpleNamespace(index=1, frozen=False, link=''),
         norm=SimpleNamespace(index=2, frozen=False, link='')))
-    command = _prepared_error_parameters(model, 'powerlaw', intrinsic_nh_mode='zero', delta_stat=delta)
+    command = _prepared_error_parameters(model, delta_stat=delta)
     token = command.split()[0]
     assert '.' in token
     assert float(token) == delta

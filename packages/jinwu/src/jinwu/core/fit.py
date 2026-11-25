@@ -2032,10 +2032,8 @@ def _model_parameter_index(model, parameter) -> int:
 
 def _prepared_error_parameters(
     model,
-    model_name: str,
     models=None,
     *,
-    intrinsic_nh_mode: str = "free",
     delta_stat: float = 1.0,
 ) -> str:
     # Cover every independently fitted parameter, including repeated components
@@ -2941,9 +2939,7 @@ def fit_prepared(
 
         command = error_command or _prepared_error_parameters(
             model,
-            model_name,
             group_models,
-            intrinsic_nh_mode=intrinsic_nh_mode,
             delta_stat=error_delta_stat,
         )
         error_text = ""
