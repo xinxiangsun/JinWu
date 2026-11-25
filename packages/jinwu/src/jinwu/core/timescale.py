@@ -587,21 +587,9 @@ def txx(
     percent: float | Sequence[float] = (0.5, 0.9),
     nmc: int = 1000,
     p0: float = 0.05,
-    use_edge_bkg: bool = False,
-    lbkg: Optional[float] = None,
-    rbkg: Optional[float] = None,
     burst_tstart: Optional[float] = None,
     burst_tstop: Optional[float] = None,
-    tpeak: Optional[float] = None,
-    src_dist: Literal['poisson', 'gaussian'] = 'poisson',
-    bkg_dist: Literal['poisson', 'gaussian'] = 'poisson',
     seed: Optional[int] = None,
-    timebins: Optional[Sequence[float]] = None,
-    small_bin_threshold: float = 4.0,
-    weak_peak_bins: Sequence[float] = (8.0, 16.0, 32.0),
-    weak_peak_weight: float = 0.2,
-    window_mode: Literal['auto', 'density', 'weak_peak', 'peak'] = 'auto',
-    density_quantile: float = 60.0,
     evt_binsize: float = 1.0,
     cumulative_mode: Literal['adaptive', 'fixed'] = 'adaptive',
     block_snr_threshold: float = 3.0,
@@ -655,7 +643,25 @@ def txx(
     ``additional_block_edges`` provides explicit absolute-second edges, which
     undergo the same refinement as reference user-added edges. No implicit
     user-edge file or reference checkout is read by this function.
+
+    Migration note: the legacy edge/peak/timebin, distribution/window and
+    weak-peak/density options are no longer part of the signature. They remain
+    accepted at their historical defaults; non-default values raise the same
+    errors as before. Use ``plateau_intervals``, ``burst_tstart`` and
+    ``burst_tstop`` instead.
     """
+    use_edge_bkg = kwargs.pop('use_edge_bkg', False)
+    lbkg = kwargs.pop('lbkg', None)
+    rbkg = kwargs.pop('rbkg', None)
+    tpeak = kwargs.pop('tpeak', None)
+    src_dist = kwargs.pop('src_dist', 'poisson')
+    bkg_dist = kwargs.pop('bkg_dist', 'poisson')
+    timebins = kwargs.pop('timebins', None)
+    small_bin_threshold = kwargs.pop('small_bin_threshold', 4.0)
+    weak_peak_bins = kwargs.pop('weak_peak_bins', (8.0, 16.0, 32.0))
+    weak_peak_weight = kwargs.pop('weak_peak_weight', 0.2)
+    window_mode = kwargs.pop('window_mode', 'auto')
+    density_quantile = kwargs.pop('density_quantile', 60.0)
     if kwargs:
         raise TypeError('txx() got unexpected keyword argument(s): ' + ', '.join(sorted(kwargs)))
     if use_edge_bkg or any(v is not None for v in (lbkg, rbkg, tpeak, timebins)):
