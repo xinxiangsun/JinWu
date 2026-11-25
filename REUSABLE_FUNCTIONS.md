@@ -178,3 +178,4 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `jsonable` | `packages/jinwu/src/jinwu/core/products.py` | 全库统一 JSON 规范化（dataclass/Path/Enum/set/ndarray/NaN→None）；`stringify_unknown=True` 仅用于必须保证任意对象可序列化的 BXA 结果 | 是 |
 | `_derived_pha` | `packages/jinwu/src/jinwu/ftools/grppha.py` | 复制物理分组/重采样路径保留的 PHA 元数据（path/exposure/backscal/areascal/header/meta/headers_dump/columns），rate、响应文件与通道键保持默认 | 是 |
 | `validate_selection` / `validate_time_bin` | `packages/jinwu-gecam/src/jinwu/gecam/backend.py` | 统一 GECAM 时间范围、时间 bin、能段与 gain 校验，返回规范化 Quantity 数组；供事件光变、谱生成与 pipeline 输入校验复用 | 是 |
+| `coerce_float` | `packages/jinwu-swift/src/jinwu/swift/_parsing.py` | 将缺失标记、非法文本与非有限数值规整为 `None`，否则返回有限 float；供 BAT survey 与 GRB pipeline 标量解析共用，BAT 保留前置 `_decode` | 是 |
