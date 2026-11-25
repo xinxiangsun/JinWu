@@ -148,10 +148,10 @@ class OneSidedLevel:
         if not math.isfinite(value) or not 0.5 < value < 1.0:
             raise ValueError("one-sided confidence must be between 0.5 and 1")
         sigma = NormalDist().inv_cdf(value)
-        return cls(
-            sigma=float(sigma),
+        level = cls.from_sigma(float(sigma))
+        return replace(
+            level,
             confidence=value,
-            delta_stat=float(sigma * sigma),
             label=f"one-sided {100.0 * value:g}%",
         )
 
