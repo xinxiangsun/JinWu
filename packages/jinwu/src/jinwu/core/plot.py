@@ -1765,6 +1765,23 @@ def _finite_xy_mask(item: dict[str, np.ndarray], *, include_model: bool = False,
     return mask, size
 
 
+def _draw_plot_errorbar(ax, item: dict[str, np.ndarray], mask: np.ndarray, *, color: str, label: str | None) -> None:
+    """Draw one XSPEC data point series with the shared error-bar style."""
+    size = mask.size
+    ax.errorbar(
+        item["x"][:size][mask],
+        item["y"][:size][mask],
+        xerr=item["xerr"][:size][mask],
+        yerr=item["yerr"][:size][mask],
+        fmt="o",
+        markersize=3.5,
+        capsize=2,
+        elinewidth=0.9,
+        color=color,
+        label=label,
+    )
+
+
 #: plottype 支持的面板令牌 -> (XSPEC/绘图命令, Y 轴标签, 是否含模型曲线)
 _PLOT_PANELS: dict[str, tuple[str, str, bool]] = {
     "ldata": ("ldata", r"|data| [ct s$^{-1}$ keV$^{-1}$]", True),
@@ -1928,22 +1945,14 @@ def plotfit(
     def plot_data_model(ax, items: list[dict[str, np.ndarray]], *, positive_y: bool, with_legend: bool) -> None:
         for i, item in enumerate(items):
             x_vals = item["x"]
-            y_vals = item["y"]
-            x_errs = item["xerr"]
-            y_errs = item["yerr"]
             model_y = item.get("model", np.asarray([], dtype=float))
             mask, size = _finite_xy_mask(item, include_model=True, positive_y=positive_y)
             if size == 0 or not np.any(mask):
                 continue
-            ax.errorbar(
-                x_vals[:size][mask],
-                y_vals[:size][mask],
-                xerr=x_errs[:size][mask],
-                yerr=y_errs[:size][mask],
-                fmt="o",
-                markersize=3.5,
-                capsize=2,
-                elinewidth=0.9,
+            _draw_plot_errorbar(
+                ax,
+                item,
+                mask,
                 color=colors[i] if colors is not None else PALETTE["data"],
                 label=(spectrum_labels[i] if spectrum_labels is not None else "Data") if with_legend else None,
             )
@@ -1957,22 +1966,13 @@ def plotfit(
 
     def plot_residual(ax, items: list[dict[str, np.ndarray]], *, with_legend: bool) -> None:
         for i, item in enumerate(items):
-            x_vals = item["x"]
-            y_vals = item["y"]
-            x_errs = item["xerr"]
-            y_errs = item["yerr"]
             mask, size = _finite_xy_mask(item)
             if size == 0 or not np.any(mask):
                 continue
-            ax.errorbar(
-                x_vals[:size][mask],
-                y_vals[:size][mask],
-                xerr=x_errs[:size][mask],
-                yerr=y_errs[:size][mask],
-                fmt="o",
-                markersize=3.5,
-                capsize=2,
-                elinewidth=0.9,
+            _draw_plot_errorbar(
+                ax,
+                item,
+                mask,
                 color=colors[i] if colors is not None else PALETTE["residual"],
                 label=spectrum_labels[i] if spectrum_labels is not None and with_legend else None,
             )
