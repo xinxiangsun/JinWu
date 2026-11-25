@@ -37,6 +37,24 @@ __all__ = [
 # 参考：HEASoft 6.37 heacore/heasp/grouping.cxx grouping::loadMin；
 #       heasptools/ftgrouppha/ftgrouppha.cxx（getMinCountsGrouping 调用路径）；
 #       heacore/heasp/pha.cxx pha::setGrouping（坏通道强制自成组、质量取最坏）。
+def _load_min_groups(counts: np.ndarray, min_counts: float) -> tuple[list[list[int]], int]:
+    """Return greedy loadMin groups and the start of the incomplete tail."""
+    counts = np.asarray(counts, dtype=float)
+    groups: list[list[int]] = []
+    current: list[int] = []
+    accumulated = 0.0
+    for index, value in enumerate(counts):
+        current.append(index)
+        accumulated += float(value)
+        if accumulated >= float(min_counts):
+            groups.append(current)
+            current = []
+            accumulated = 0.0
+    tail_start = int(counts.size) - len(current) if current else int(counts.size)
+    groups.extend([index] for index in current)
+    return groups, tail_start
+
+
 def compute_grouping_by_min_counts(counts: np.ndarray, min_counts: float) -> np.ndarray:
     """Compute grouping array given per-channel `counts` and `min_counts`.
 
@@ -51,25 +69,12 @@ def compute_grouping_by_min_counts(counts: np.ndarray, min_counts: float) -> np.
     the tail flag into a QUALITY column.
     """
     counts = np.asarray(counts, dtype=float)
-    n = counts.size
-    grouping = np.zeros(n, dtype=int)
-    if n == 0:
-        return grouping
-    acc = 0.0
-    is_new_group = True
-    istart = 0
-    for i in range(n):
-        acc += float(counts[i])
-        grouping[i] = 1 if is_new_group else -1
-        if acc >= float(min_counts):
-            acc = 0.0
-            is_new_group = True
-            istart = i + 1
-        else:
-            is_new_group = False
-    if istart < n:
-        # 尾组：未达阈值的剩余通道各自单列一组（HEASoft loadMin 语义）
-        grouping[istart:] = 1
+    grouping = np.zeros(counts.size, dtype=int)
+    groups, _tail_start = _load_min_groups(counts, min_counts)
+    for members in groups:
+        grouping[members[0]] = 1
+        for index in members[1:]:
+            grouping[index] = -1
     return grouping
 
 
@@ -81,19 +86,9 @@ def min_counts_group_quality(counts: np.ndarray, min_counts: float) -> np.ndarra
     per-channel quality via element-wise max before folding into output bins.
     """
     counts = np.asarray(counts, dtype=float)
-    n = counts.size
-    quality = np.zeros(n, dtype=int)
-    if n == 0:
-        return quality
-    acc = 0.0
-    istart = 0
-    for i in range(n):
-        acc += float(counts[i])
-        if acc >= float(min_counts):
-            acc = 0.0
-            istart = i + 1
-    if istart < n:
-        quality[istart:] = 2
+    quality = np.zeros(counts.size, dtype=int)
+    _groups, tail_start = _load_min_groups(counts, min_counts)
+    quality[tail_start:] = 2
     return quality
 
 
