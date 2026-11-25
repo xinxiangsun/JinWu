@@ -512,32 +512,10 @@ class LightcurveData(LightcurveDataBase):
     def _resolve_bin_geometry(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         if self.time is None:
             return np.asarray([], float), np.asarray([], float), np.asarray([], float)
-        t = np.asarray(self.time, dtype=float)
-        n = t.size
-        if n == 0:
-            return np.asarray([], float), np.asarray([], float), np.asarray([], float)
-        if self.bin_lo is not None and self.bin_hi is not None:
-            lo = np.asarray(self.bin_lo, dtype=float)
-            hi = np.asarray(self.bin_hi, dtype=float)
-            if lo.shape == hi.shape == t.shape:
-                return lo, hi, hi - lo
-        if self.bin_width is not None:
-            bw = np.asarray(self.bin_width, dtype=float)
-            if bw.shape == t.shape:
-                return t - 0.5 * bw, t + 0.5 * bw, bw
-        if self.dt is not None:
-            dt_arr = np.asarray(self.dt, dtype=float)
-            if dt_arr.ndim == 0:
-                dt_val = float(dt_arr)
-                if np.isfinite(dt_val) and dt_val > 0:
-                    bw = np.full_like(t, dt_val, dtype=float)
-                    return t - 0.5 * bw, t + 0.5 * bw, bw
-            elif dt_arr.shape == t.shape:
-                bw = dt_arr
-                return t - 0.5 * bw, t + 0.5 * bw, bw
-        est = float(np.median(np.diff(t))) if n >= 2 else 1.0
-        bw = np.full_like(t, est, dtype=float)
-        return t - 0.5 * bw, t + 0.5 * bw, bw
+        # Local import avoids the data <-> ops import cycle.
+        from .ops import _infer_bin_geometry
+
+        return _infer_bin_geometry(self)
 
     @property
     def mean_rate(self) -> Optional[float]:
