@@ -704,14 +704,11 @@ def apply_region_mask_to_events(ev, shapes: List[Dict[str, Any]], invert: bool =
         mask = ~mask
 
     # build new EventData
-    t = np.asarray(ev.time, dtype=float)
-    new_time = t[mask]
-    new_pi = None if ev.pi is None else np.asarray(ev.pi)[mask]
-    new_ch = None if ev.channel is None else np.asarray(ev.channel)[mask]
-    from ..core.xselect import _new_event_like
-    raw = getattr(ev, 'raw_columns', None)
-    raw = None if raw is None else {key: np.asarray(value)[mask] for key, value in raw.items()}
-    energy = getattr(ev, 'energy', None)
-    return _new_event_like(ev, time=new_time, pi=new_pi, channel=new_ch,
-                           x=xs[mask], y=ys[mask], raw_columns=raw,
-                           energy=None if energy is None else np.asarray(energy)[mask])
+    from ..core.xselect import _masked_event_columns, _new_event_like
+
+    payload = _masked_event_columns(ev, mask)
+    payload["x"] = xs[mask]
+    payload["y"] = ys[mask]
+    raw = getattr(ev, "raw_columns", None)
+    payload["raw_columns"] = None if raw is None else {key: np.asarray(value)[mask] for key, value in raw.items()}
+    return _new_event_like(ev, **payload)
