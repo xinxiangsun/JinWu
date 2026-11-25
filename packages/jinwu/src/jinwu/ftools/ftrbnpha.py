@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import numpy as np
 from ..core.data import PhaData
+from .grppha import fold_group_quality
 
 # 参考：HEASoft 6.37 heasptools/ftrbnpha/ftrbnpha.cxx（LINEAR: binInfo.load(
 #       nChanIn/nChanOut, nChanIn)，整除校验见其 msg 分支）；
@@ -60,16 +61,9 @@ def rebin_pha(pha: PhaData, nbins: int) -> PhaData:
     if qual is None:
         quality = None
     else:
-        q_in = np.asarray(qual, dtype=int).ravel()
-        if q_in.size != nch:  # 输入 quality 长度异常时按无质量处理
-            quality = None
-        else:
-            q_mat = q_in.reshape(nbins, factor)
-            quality = q_mat[:, 0].copy()
-            for g in range(nbins):
-                for m in q_mat[g, 1:]:
-                    if m != 0:  # 最后一个非零成员覆盖（HEASoft 折叠规则）
-                        quality[g] = m
+        gids = np.arange(1, nbins + 1, dtype=int)
+        gid_arr = np.repeat(gids, factor)
+        quality = fold_group_quality(np.asarray(qual, dtype=int).ravel(), gid_arr, gids)
 
     return PhaData(path=pha.path, channels=channels, counts=counts, stat_err=stat_err,
                    exposure=pha.exposure, backscal=pha.backscal, areascal=pha.areascal,

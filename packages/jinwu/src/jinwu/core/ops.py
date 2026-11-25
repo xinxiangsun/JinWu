@@ -672,7 +672,10 @@ def rebin_pha(pha: 'PhaData', *, factor: Optional[int] = None, min_counts: Optio
     English
     Rebin PHA by grouping channels (fixed factor, min counts, or existing grouping); returns new instance.
     """
-    from ..ftools.grppha import compute_grouping_by_min_counts, fold_group_quality, min_counts_group_quality
+    from ..ftools.grppha import (
+        _group_flags_to_ids, _sum_group_columns,
+        compute_grouping_by_min_counts, fold_group_quality, min_counts_group_quality,
+    )
 
     ch = pha.channels
     cnt = pha.counts
@@ -722,44 +725,23 @@ def rebin_pha(pha: 'PhaData', *, factor: Optional[int] = None, min_counts: Optio
 
     # grouping 兼容：支持 OGIP 标志位(1/-1/0) 与历史组号编码(1,2,3...)
     g_arr = np.asarray(grouping, dtype=int)
-    nz = g_arr[g_arr != 0]
-    if not generated_group_ids and nz.size > 0 and np.all(np.isin(nz, [-1, 1])):
-        gid_arr = np.zeros_like(g_arr)
-        gid = 0
-        for i, val in enumerate(g_arr):
-            if val == 0:
-                gid_arr[i] = 0
-            elif val == 1:
-                gid += 1
-                gid_arr[i] = gid
-            else:  # -1
-                gid_arr[i] = gid if gid > 0 else 0
-    else:
+    if generated_group_ids:
+        # factor 路径的组号可能恰好全为 1（factor >= nch），不能按 OGIP 标志位解读
         gid_arr = np.where(g_arr > 0, g_arr, 0)
+    else:
+        gid_arr = _group_flags_to_ids(g_arr)
 
     # 按 grouping 数组聚合
     gids = np.unique(gid_arr[gid_arr > 0])
     if gids.size == 0:
         return pha
 
-    new_ch = []
-    new_counts = []
-    new_err = []
-    for gid in gids:
-        mask = gid_arr == int(gid)
-        if not np.any(mask):
-            continue
-        new_ch.append(int(ch[mask][0]))
-        s = float(np.sum(cnt[mask]))
-        new_counts.append(s)
-        if err is not None:
-            new_err.append(float(np.sqrt(np.sum(err[mask] ** 2))))
-        else:
-            new_err.append(float(np.sqrt(s)))
-
-    new_ch = np.asarray(new_ch, dtype=int)
-    new_counts = np.asarray(new_counts, dtype=float)
-    new_err = np.asarray(new_err, dtype=float) if new_err else None
+    new_ch, new_counts = _sum_group_columns(ch, cnt, gid_arr, gids)
+    if err is not None:
+        new_err = np.asarray([np.sqrt(np.sum(err[gid_arr == int(gid)] ** 2))
+                              for gid in gids], dtype=float)
+    else:
+        new_err = np.sqrt(new_counts)
     # 组质量折叠：组首质量起步、其后最后一个非零成员覆盖（HEASoft
     # pha::rebinChannels 的 "any bad quality in a bin makes the bin bad" 规则）
     new_quality = fold_group_quality(per_ch_quality, gid_arr, gids)

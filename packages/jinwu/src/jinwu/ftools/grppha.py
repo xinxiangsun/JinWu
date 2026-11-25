@@ -119,6 +119,26 @@ def fold_group_quality(per_channel_quality: np.ndarray | None, gid_arr: np.ndarr
     return out
 
 
+def _sum_group_columns(channels: np.ndarray, counts: np.ndarray,
+                       gid_arr: np.ndarray, gids: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Collapse channels into groups: first member channel and summed counts.
+
+    Shared by the PHA rebin paths that merge existing channels. Error
+    propagation, EBOUNDS and quality handling stay with each caller because
+    they differ between those paths.
+    """
+    ch = np.asarray(channels, dtype=int)
+    cnt = np.asarray(counts, dtype=float)
+    gid_a = np.asarray(gid_arr, dtype=int)
+    out_ch = np.empty(np.asarray(gids).size, dtype=int)
+    out_cnt = np.empty(np.asarray(gids).size, dtype=float)
+    for row, gid in enumerate(np.asarray(gids).ravel()):
+        mask = gid_a == int(gid)
+        out_ch[row] = int(ch[mask][0])
+        out_cnt[row] = float(np.sum(cnt[mask]))
+    return out_ch, out_cnt
+
+
 def read_groupfile(path: str | Path) -> List[Tuple[int, int]]:
     """Read a simple groupfile containing `start end` channel ranges (inclusive).
 
@@ -263,17 +283,8 @@ def grppha(input_pha: str | PhaData, *, outfile: Optional[str] = None, min_count
     # rebin: collapse channels into groups
     gid_arr = _group_flags_to_ids(grouping)
     gids = np.unique(gid_arr[gid_arr > 0])
-    new_channels = []
-    new_counts = []
-    new_stat = []
-    for gid in gids:
-        mask = gid_arr == int(gid)
-        if not np.any(mask):
-            continue
-        new_channels.append(int(ch[mask][0]))
-        s = float(np.sum(cnt[mask]))
-        new_counts.append(s)
-        new_stat.append(float(np.sqrt(s)))
+    new_channels, new_counts = _sum_group_columns(ch, cnt, gid_arr, gids)
+    new_stat = np.sqrt(new_counts)
 
     # 组质量折叠（rebinChannels 规则）；min_counts 路径先叠加尾组 QUALITY=2
     per_ch_quality = None
