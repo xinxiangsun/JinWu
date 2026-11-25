@@ -88,7 +88,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `parse_area_table` / `calculate_background_scale` | `jinwu.swift.bat.survey` | 解析压缩面积表并用带单位的源/背景面积计算 alpha，缺失信息明确失败 | 2026-08-31 |
 | `read_gti_intervals` / `gti_overlap_duration` | `jinwu.swift.bat.survey` | 读取 Swift GTI 的 START/STOP 并按请求窗口计算真实 GTI 重叠曝光（不缩放完整指向谱） | 2026-08-31 |
 | `validate_survey_pha` / `profile_survey_upper_limit` | `jinwu.swift.bat.survey` | 校验 survey PHA/响应并以 Gaussian chi 固定光子指数 profile 上限 | 2026-08-31 |
-| `ensure_headas_env` | `jinwu.core.ops` | 为 HEASoft/Perl 任务构造可写、阶段隔离的运行环境变量（含 Conda `heainit.sh` 运行时路径） | 2026-08-31 |
+| `ensure_headas_env` | `jinwu.core.ops` | 为 HEASoft/Perl 任务构造可写、阶段隔离的运行环境变量（含 Conda `heainit.sh` 运行时路径）；`override_runtime_paths=True` 可将继承的旧 HEADAS 路径重绑到选定安装 | 2026-11-25 |
 | `EmpiricalTailResult` / `empirical_tail_probability` / `p_to_sigma` / `sigma_to_p` | `jinwu.core.model_comparison` | 非规则嵌套模型的经验尾概率、Clopper--Pearson 区间及单/双侧 Gaussian-equivalent sigma 换算 | 2026-09-01 |
 | `GaussianNetRateObservation` / `profile_gaussian_upper_bound` | `jinwu.core.upperlimit` | 带单位的有符号 Gaussian 净率、完整协方差和 `A>=0` profile 上限；保留 signed MLE 与物理边界状态 | 2026-09-01 |
 | `BATSurveySensitivityAdapter` / `estimate_bat_survey_sensitivity` | `jinwu.swift.bat.survey` | 使用 BAT 原生八能道 TOTSNR、空白控制和固定位置注入估计独立 detection sensitivity | 2026-09-01 |
@@ -153,3 +153,17 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `prepare_gecam_spectra` / `gecam_lightcurve_products` | `packages/jinwu-gecam/src/jinwu/gecam/analysis.py` | 将 GECAM 原生 Type-II 谱与光变转换为共享分析输入 | 是 |
 | `DockerMount` / `DockerRunner` | `packages/jinwu/src/jinwu/core/docker.py` | 显式 Docker context、bind mount、容器环境与安全 argv 的命令预览、同步/异步执行、日志和镜像归档载入 | 是 |
 | `WXTDockerRunner` / `FXTDockerRunner` | `packages/jinwu-ep/src/jinwu/ep/docker.py` | 官方 wxtpipeline/fxtchain 容器入口，显式/调用时环境配置、只读 CALDB、独立 PFILES 与 workspace 路径映射 | 是 |
+| `module_source_path` | `packages/jinwu/src/jinwu/core/pipeline.py` | 从模块对象解析真实源码路径并明确失败，供流水线代码依赖指纹复用 | 是 |
+| `needs_sci` / `format_math_label` | `packages/jinwu/src/jinwu/core/utils.py` | 统一科学计数法判定与带上下误差的 mathtext 标签格式，供绘图和拟合共用 | 是 |
+| `_read_gti_table` | `packages/jinwu/src/jinwu/core/ogip.py` | 统一 GTI START/STOP 或 TSTART/TSTOP 表解析，保留空扩展继续扫描与返回 None 的调用方差异 | 是 |
+| `_prepare_profile_context` | `packages/jinwu/src/jinwu/core/upperlimit.py` | 为上限与幅度 profile 入口统一 policy、区间、观测名和准备逻辑，保留各自标签与禁用原因 | 是 |
+| `_draw_plot_errorbar` | `packages/jinwu/src/jinwu/core/plot.py` | 统一 plotfit 数据/残差面板误差棒绘制与样式回退 | 是 |
+| `_lc_to_counts` | `packages/jinwu/src/jinwu/core/ops.py` | 统一光变 rate→counts、有效曝光和零/NaN 曝光回退策略，供拟合、自动分箱和数据集复用 | 是 |
+| `_project_by_overlap` | `packages/jinwu/src/jinwu/core/ops.py` | 向量化重叠投影，供源/背景拟合与自动分箱按目标箱汇总源箱计数 | 是 |
+| `_masked_event_columns` | `packages/jinwu/src/jinwu/core/xselect.py` | 从掩膜提取 EventData 列并保留 PI/channel 整数语义，供筛选、GTI 裁剪和区域过滤复用 | 是 |
+| `BATSurveyPipeline._resolve_backend` | `packages/jinwu-swift/src/jinwu/swift/bat/survey.py` | 统一 BAT survey 下载、巡测、mosaic 等阶段的后端选择与默认实例缓存 | 是 |
+| `HostGalaxyFinder._save_plotly` | `packages/jinwu/src/jinwu/core/host.py` | 统一 Plotly HTML/PNG 保存的空图守卫、默认文件名、输出目录和失败提示 | 是 |
+| `_load_min_groups` / `_sum_group_columns` / `_group_flags_to_ids` | `packages/jinwu/src/jinwu/ftools/grppha.py` | 统一 loadMin 贪心分组、物理合并首通道/计数求和以及 OGIP/旧组号转换；误差、EBOUNDS 与尾 QUALITY 策略由调用方保留 | 是 |
+| `model_fit_options` | `packages/jinwu-ep/src/jinwu/ep/fit_kwargs.py` | 从 EP FitConfig/PlotConfig 生成共享 `fit_xray_models` 关键字，保留 TA 非致命绘图与 FXT 用户覆盖语义 | 是 |
+| `EventData._clear_source` / `_current_time_bounds` / `_current_pi_bounds` | `packages/jinwu/src/jinwu/core/data.py` | 统一 clear_region/time/energy 的原始事件来源与当前时间/PI 边界推断 | 是 |
+| `xselect._clear_source` / `_infer_time_bounds` / `_infer_pi_bounds` | `packages/jinwu/src/jinwu/core/xselect.py` | 统一模块级 clear_region/time/energy 的路径解析与可选当前筛选边界保留 | 是 |
