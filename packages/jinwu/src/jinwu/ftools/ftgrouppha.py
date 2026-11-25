@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import numpy as np
 from ..core.data import PhaData
-from .grppha import _load_min_groups, _sum_group_columns, fold_group_quality
+from .grppha import _derived_pha, _load_min_groups, _sum_group_columns, fold_group_quality
 
 # 参考：HEASoft 6.37 heasptools/ftgrouppha/ftgrouppha.cxx（getMinCountsGrouping
 #       → grouping::loadMin；setGrouping 应用分组并把坏通道强制自成组）；
@@ -56,8 +56,6 @@ def group_min_counts(pha: PhaData, min_counts: int) -> PhaData:
     per_ch_quality[tail_start:] = 2
     new_quality = fold_group_quality(per_ch_quality, gid_arr, gids)
 
-    return PhaData(path=pha.path, channels=new_channels,
-                   counts=new_counts, stat_err=new_stat_err,
-                   exposure=pha.exposure, backscal=pha.backscal, areascal=pha.areascal,
-                   quality=new_quality, grouping=None, ebounds=pha.ebounds, header=pha.header,
-                   meta=pha.meta, headers_dump=pha.headers_dump, columns=pha.columns)
+    return _derived_pha(pha, channels=new_channels, counts=new_counts,
+                        stat_err=new_stat_err, quality=new_quality, grouping=None,
+                        ebounds=pha.ebounds)

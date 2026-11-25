@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import numpy as np
 from ..core.data import PhaData
-from .grppha import fold_group_quality
+from .grppha import _derived_pha, fold_group_quality
 
 # 参考：HEASoft 6.37 heasptools/ftrbnpha/ftrbnpha.cxx（LINEAR: binInfo.load(
 #       nChanIn/nChanOut, nChanIn)，整除校验见其 msg 分支）；
@@ -65,8 +65,6 @@ def rebin_pha(pha: PhaData, nbins: int) -> PhaData:
         gid_arr = np.repeat(gids, factor)
         quality = fold_group_quality(np.asarray(qual, dtype=int).ravel(), gid_arr, gids)
 
-    return PhaData(path=pha.path, channels=channels, counts=counts, stat_err=stat_err,
-                   exposure=pha.exposure, backscal=pha.backscal, areascal=pha.areascal,
-                   quality=quality, grouping=None,
-                   ebounds=(pha.ebounds if factor == 1 else None), header=pha.header,
-                   meta=pha.meta, headers_dump=pha.headers_dump, columns=pha.columns)
+    return _derived_pha(pha, channels=channels, counts=counts, stat_err=stat_err,
+                        quality=quality, grouping=None,
+                        ebounds=(pha.ebounds if factor == 1 else None))

@@ -139,6 +139,29 @@ def _sum_group_columns(channels: np.ndarray, counts: np.ndarray,
     return out_ch, out_cnt
 
 
+def _derived_pha(pha: PhaData, *, channels: np.ndarray, counts: np.ndarray,
+                 stat_err: Optional[np.ndarray],
+                 ebounds: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]],
+                 quality: Optional[np.ndarray] = None,
+                 grouping: Optional[np.ndarray] = None,
+                 columns: Optional[Tuple[str, ...]] = None) -> PhaData:
+    """Build a regrouped PHA, preserving the metadata grouping/rebin paths keep.
+
+    Copies `path`, `exposure`, `backscal`, `areascal`, `header`, `meta`,
+    `headers_dump` and (by default) `columns`. RATE, response/ancillary files,
+    raw columns and channel keys (TLMIN/TLMAX/DETCHANS) deliberately stay at
+    their defaults. EBOUNDS is caller-supplied because the physical paths either
+    keep it, drop it, or aggregate it; `columns=None` keeps `pha.columns`.
+    """
+    return PhaData(
+        path=pha.path, channels=channels, counts=counts, stat_err=stat_err,
+        exposure=pha.exposure, backscal=pha.backscal, areascal=pha.areascal,
+        quality=quality, grouping=grouping, ebounds=ebounds, header=pha.header,
+        meta=pha.meta, headers_dump=pha.headers_dump,
+        columns=pha.columns if columns is None else columns,
+    )
+
+
 def read_groupfile(path: str | Path) -> List[Tuple[int, int]]:
     """Read a simple groupfile containing `start end` channel ranges (inclusive).
 
@@ -296,10 +319,11 @@ def grppha(input_pha: str | PhaData, *, outfile: Optional[str] = None, min_count
                           else np.maximum(per_ch_quality, tail_q))
     new_quality = fold_group_quality(per_ch_quality, gid_arr, gids)
 
-    newpha = PhaData(path=pha.path, channels=np.asarray(new_channels, dtype=int), counts=np.asarray(new_counts, dtype=float),
-                     stat_err=np.asarray(new_stat, dtype=float), exposure=pha.exposure, backscal=pha.backscal,
-                     areascal=pha.areascal, quality=new_quality, grouping=None,
-                     ebounds=None, header=pha.header, meta=pha.meta, headers_dump=pha.headers_dump, columns=('CHANNEL','COUNTS'))
+    newpha = _derived_pha(pha, channels=np.asarray(new_channels, dtype=int),
+                          counts=np.asarray(new_counts, dtype=float),
+                          stat_err=np.asarray(new_stat, dtype=float),
+                          quality=new_quality, grouping=None, ebounds=None,
+                          columns=('CHANNEL', 'COUNTS'))
 
     if outfile is not None:
         write_pha_core(newpha, outfile, overwrite=overwrite)
