@@ -324,9 +324,13 @@ class TAPipeline:
         if result.fxt_result is not None:
             statuses.append(result.fxt_result.status)
         if result.flux_rows:
-            result.status = ("completed" if len(statuses) == len(inputs) and all(status == "completed" for status in statuses)
-                             else "needs_review" if len(statuses) == len(inputs) and all(status in {"completed", "needs_review"} for status in statuses)
-                             else "partial")
+            complete = len(statuses) == len(inputs)
+            if complete and all(status == "completed" for status in statuses):
+                result.status = "completed"
+            elif complete and all(status in {"completed", "needs_review"} for status in statuses):
+                result.status = "needs_review"
+            else:
+                result.status = "partial"
         else:
             result.status = "no_flux_measurements"
         if shared_fit_failed and result.flux_rows:
