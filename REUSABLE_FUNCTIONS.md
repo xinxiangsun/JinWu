@@ -174,3 +174,4 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `load_skymap_with_table` | `packages/jinwu/src/jinwu/core/skymap.py` | 解析本地路径或二进制流中的 HEALPix FITS，返回 `SkyMapData` 与原始表副本；GW 层仅保留 URL 获取与 `SkyMap` 包装 | 是 |
 | `inverse_gnomonic` | `packages/jinwu/src/jinwu/ftools/teldef_helpers.py` | 将弧度切平面坐标反投影为弧度 RA/Dec；可传入预计算 `sin_dec0/cos_dec0`，供 Teldef 直接路径与 `Det2Sky` 缓存路径共用 | 是 |
 | `PipelineInput.resolve_path` | `packages/jinwu/src/jinwu/core/pipeline.py` | 将绝对路径原样解析，否则相对输入根目录解析；供 source-analysis 与 GECAM 输入依赖复用 | 是 |
+| `_attach_magnitude_error` | `packages/jinwu/src/jinwu/core/units.py` | 将星等误差按一阶相对误差 `flux * ln(10)/2.5 * error` 附到通量 `Quantity.error`，供 fnu/flam/band flux 共用 | 是 |
