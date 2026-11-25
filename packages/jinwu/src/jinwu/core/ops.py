@@ -89,13 +89,27 @@ def _effective_exposure_from_lc(lc: 'LightcurveData', width: np.ndarray) -> np.n
     return np.where(np.isfinite(expo_arr) & (expo_arr > 0), expo_arr, width)
 
 
-def _lc_to_counts(lc: 'LightcurveData') -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Return time, bin edges, counts, errors and effective exposure."""
+def _lc_to_counts(
+    lc: 'LightcurveData',
+    *,
+    exposure_policy: Literal["effective", "raw"] = "effective",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Return time, bin edges, counts, errors and exposure.
+
+    ``effective`` falls back to bin width for missing/nonpositive bin exposure;
+    ``raw`` preserves bin_exposure -> dt -> 1.0 exactly.
+    """
+    if lc.value is None:
+        raise ValueError("LightcurveData.value is None")
     t = np.asarray(lc.time, dtype=float)
     vals = np.asarray(lc.value, dtype=float)
     errs = np.asarray(lc.error, dtype=float) if lc.error is not None else None
     left, right, width = _infer_bin_geometry(lc)
-    eff_width = _effective_exposure_from_lc(lc, width)
+    if exposure_policy == "raw":
+        exposure = lc.bin_exposure if lc.bin_exposure is not None else (lc.dt if lc.dt is not None else 1.0)
+        eff_width = np.asarray(exposure, dtype=float)
+    else:
+        eff_width = _effective_exposure_from_lc(lc, width)
     if lc.is_rate:
         counts = vals * eff_width
         errors = errs * eff_width if errs is not None else None
