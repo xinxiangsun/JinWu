@@ -4592,6 +4592,12 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
         self._points: list[SurveyRatePoint] = []
         self._pha_exclusions: list[dict[str, Any]] = []
 
+    def _resolve_backend(self):
+        """Return the configured BAT survey backend, creating the default once."""
+        backend = self.backend if self.backend is not None else BatAnalysisSurveyBackend()
+        self.backend = backend
+        return backend
+
     def run(self, *, until: str | None = None, resume: bool | None = None) -> BATSurveyResult:
         # Conda's HEASoft packages are intentionally not auto-sourced by
         # ``conda run``.  Keep the core config import side-effect free, but
@@ -5460,11 +5466,7 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
             }
         else:
             try:
-                backend = (
-                    self.backend
-                    if self.backend is not None
-                    else BatAnalysisSurveyBackend()
-                )
+                backend = self._resolve_backend()
                 missing = [
                     row["obsid"]
                     for row in records
@@ -5602,8 +5604,7 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
                     ):
                         try:
                             if backend is None:
-                                backend = BatAnalysisSurveyBackend()
-                                self.backend = backend
+                                backend = self._resolve_backend()
                             if hasattr(backend, "load_observation") and obsid != "existing":
                                 loaded = _call_supported(
                                     backend.load_observation,
@@ -5627,8 +5628,7 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
                             )
                 else:
                     if backend is None:
-                        backend = BatAnalysisSurveyBackend()
-                        self.backend = backend
+                        backend = self._resolve_backend()
                     with self.stage_environment(
                         f"survey_{safe_filename_token(str(obsid))}"
                     ) as environment:
@@ -5952,11 +5952,7 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
             }
         else:
             try:
-                backend = (
-                    self.backend
-                    if self.backend is not None
-                    else BatAnalysisSurveyBackend()
-                )
+                backend = self._resolve_backend()
                 self.backend = backend
                 if not hasattr(backend, "process_mosaic"):
                     raise RuntimeError("configured BAT survey backend has no mosaic adapter")
