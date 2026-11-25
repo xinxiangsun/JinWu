@@ -238,6 +238,8 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
             })
         output = Path(tempfile.mkdtemp(prefix=f"{stage.name}-", dir=self.workspace))
         paths, diagnostics = {}, {}
+        source_spectra: dict[int, str] = {}
+        background_spectra: dict[int, str] = {}
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
             for detector in c.detectors:
@@ -281,9 +283,16 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
                                 ):
                                     raise ValueError(f"Invalid spectrum values or exposure for {native_key}")
                         for kind, path in zip(("full", "background", "net"), products["spec_path_list"], strict=True):
-                            paths[f"{native_key}_{kind}"] = str(Path(path).resolve())
+                            resolved = str(Path(path).resolve())
+                            paths[f"{native_key}_{kind}"] = resolved
+                            if kind == "full":
+                                source_spectra[detector] = resolved
+                            elif kind == "background":
+                                background_spectra[detector] = resolved
                         diagnostics[native_key] = {"response_supplied": detector in c.responses}
         return StageResult(outputs=paths, data={"enabled": True, "detectors": diagnostics,
+                                               "source_spectra": source_spectra,
+                                               "background_spectra": background_spectra,
                                                "warnings": list(dict.fromkeys(str(w.message) for w in caught))})
 
     def _analyze(self, context):
@@ -303,12 +312,9 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
                 context["lightcurve"].outputs, outdir=output / "lightcurves",
                 reference_utc=reference_utc, telescope=telescope, target_id=self.input.target_id,
             )
-            spectra, backgrounds = {}, {}
-            for key, path in context["spectra"].outputs.items():
-                if key.endswith("_full"):
-                    detector = int(key[2:4])  # GECAMTools keys such as bg17H_full
-                    spectra[detector] = path
-                    backgrounds[detector] = context["spectra"].outputs[key[:-5] + "_background"]
+            spectra_data = context["spectra"].data
+            spectra = {int(detector): path for detector, path in spectra_data.get("source_spectra", {}).items()}
+            backgrounds = {int(detector): path for detector, path in spectra_data.get("background_spectra", {}).items()}
         else:
             curves = tuple(replace(item, path=self._input_path(item.path)) for item in self.input.lightcurve_products)
             spectra = {d: self._input_path(p) for d, p in self.input.source_spectra.items()}
