@@ -1873,6 +1873,7 @@ def gti_intervals_for_paths(
     from gdt.missions.fermi.gbm.tte import GbmTte
 
     records = []
+    selected = []
     for path in paths:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
@@ -1894,16 +1895,14 @@ def gti_intervals_for_paths(
                 raise ValueError(f"Cannot validate GDT event merging for empty TTE {path}")
             records.append((float(tte.time_range[0]) + offset, float(tte.time_range[1]) + offset, overlaps))
         else:
-            records.append((0.0, 0.0, overlaps))
-    selected = []
+            selected.extend(overlaps)
     if merge_compatible:
+        selected = []
         cutoff = -math.inf
         for index in np.argsort([record[0] for record in records]):
             _, last_event, overlaps = records[index]
             selected.extend((max(left, cutoff), right) for left, right in overlaps if right > max(left, cutoff))
             cutoff = max(cutoff, last_event)
-    else:
-        selected = [window for _, _, overlaps in records for window in overlaps]
     return tuple(_merge_intervals(selected))
 
 
