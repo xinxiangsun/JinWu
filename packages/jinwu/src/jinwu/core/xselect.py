@@ -27,7 +27,6 @@ import warnings
 import numpy as np
 from astropy.io import fits
 
-from .base import OgipMeta
 from .data import EventData, PhaData, LightcurveData
 from .io import read_evt
 from ..ftools import region as regionmod
@@ -1915,24 +1914,6 @@ def extract_image(ev_or_path: EventData | str | Path, *, xcol: str | None = None
     return img, xedges, yedges
 
 
-def _estimate_exposure_from_eventdata(ev: EventData) -> float:
-    """尝试从 EventData 中估算曝光：优先使用合并后的 GTI 累计时长，其次使用 meta 中的 TSTART/TSTOP，最后用事件跨度。
-
-    该函数会调用 `merge_gti` 来规范化 GTI 区间。
-    """
-    if ev.gti_start is not None and ev.gti_stop is not None:
-        ms, me = merge_gti(ev.gti_start, ev.gti_stop)
-        if ms is not None and me is not None and ms.size > 0:
-            return float(np.sum(me - ms))
-    if ev.meta is not None and isinstance(ev.meta, OgipMeta):
-        if ev.meta.tstart is not None and ev.meta.tstop is not None:
-            return float(ev.meta.tstop - ev.meta.tstart)
-    # fallback: use span of events
-    if ev.time.size:
-        return float(ev.time.max() - ev.time.min())
-    return 0.0
-
-
 def accumulate_spectrum_from_events(ev: EventData, *, channel_col: str = 'pi',
                                     ch_min: Optional[int] = None, ch_max: Optional[int] = None,
                                     nbins: Optional[int] = None) -> PhaData:
@@ -1968,7 +1949,7 @@ def accumulate_spectrum_from_events(ev: EventData, *, channel_col: str = 'pi',
         # empty spectrum
         channels = np.array([], dtype=int)
         counts = np.array([], dtype=float)
-        exposure = _estimate_exposure_from_eventdata(ev)
+        exposure = gtimod.estimate_exposure_from_eventdata(ev)
         return PhaData(path=ev.path, channels=channels, counts=counts,
                    stat_err=None, exposure=exposure, backscal=None, areascal=None,
                    quality=None, grouping=None, ebounds=None, header=ev.header, meta=ev.meta,
@@ -1996,7 +1977,7 @@ def accumulate_spectrum_from_events(ev: EventData, *, channel_col: str = 'pi',
 
     # poisson stat error (sqrt) as default
     stat_err = np.sqrt(counts.astype(float))
-    exposure = _estimate_exposure_from_eventdata(ev)
+    exposure = gtimod.estimate_exposure_from_eventdata(ev)
 
     pha = PhaData(
         path=ev.path,
