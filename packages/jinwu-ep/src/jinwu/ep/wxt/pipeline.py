@@ -23,6 +23,7 @@ from ...core.galactic import resolve_galactic_absorption
 from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, scan
 from ...core.time import mission_time_format, time_from_mission_seconds
 from ..constants import EP_FLUX_BAND_KEV
+from ..fit_kwargs import model_fit_options
 from ...core.pipeline import (
     InstrumentPipeline,
     PipelineInput,
@@ -2621,22 +2622,12 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             absorption_mode=self.config.fitting.absorption_mode,
             candidate_keys=effective_candidate_keys,
             selection_metric=self.config.fitting.selection_metric,
-            stat_method=self.config.fitting.statistic,
-            abundance=self.config.fitting.abundance,
-            cross_section=self.config.fitting.cross_section,
-            apec_root=self.config.fitting.apec_root,
             galactic_nh_1e22=galactic_nh_1e22,
             redshift=self.input.redshift,
             flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
-            calculate_errors=self.config.fitting.calculate_errors,
-            error_delta_stat=self.config.fitting.error_delta_stat,
             srcname=self.input.target_id,
             instname=f"WXT_{label}",
-            plot_formats=(
-                self.config.plotting.formats if self.config.plotting.enabled else ()
-            ),
-            plot_density=self.config.plotting.dpi,
-            plot_required=self.config.plotting.enabled and self.config.plotting.required,
+            **model_fit_options(self.config, plots=True),
         )
 
         if method == "chain":
@@ -2694,15 +2685,9 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             selection_metric=self.config.fitting.selection_metric,
             galactic_nh_1e22=galactic_nh_1e22, redshift=self.input.redshift,
             flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
-            shared_absorption_only=True, stat_method=self.config.fitting.statistic,
-            abundance=self.config.fitting.abundance, cross_section=self.config.fitting.cross_section,
-            apec_root=self.config.fitting.apec_root,
-            calculate_errors=self.config.fitting.calculate_errors,
-            error_delta_stat=self.config.fitting.error_delta_stat,
+            shared_absorption_only=True,
             srcname=self.input.target_id, instname="WXT_bins_joint",
-            plot_formats=self.config.plotting.formats if self.config.plotting.enabled else (),
-            plot_density=self.config.plotting.dpi,
-            plot_required=self.config.plotting.enabled and self.config.plotting.required)
+            **model_fit_options(self.config, plots=True))
 
     def _stage_fit(self, context) -> StageResult:
         summary_path = self.workspace / "fit" / "fit_summary.json"

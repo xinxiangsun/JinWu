@@ -19,6 +19,7 @@ from ..core.time import Time
 from .fxt import FXTInput, FXTPipeline, FXTResult
 from .wxt import WXTPointingInput, WXTPointingPipeline, WXTPointingResult
 from .constants import EP_FLUX_BAND_KEV
+from .fit_kwargs import model_fit_options
 
 __all__ = ["TAInput", "TAPipeline", "TAResult", "combine_ta_flux_rows", "save_ta_flux_curve"]
 
@@ -239,12 +240,10 @@ class TAPipeline:
         comparison = fit_xray_models(prepared, outdir=destination / "fit", candidate_keys=cfg.candidate_keys,
             model_class=cfg.model_class, absorption_mode=cfg.absorption_mode,
             emin=band[0], emax=band[1], selection_metric=cfg.selection_metric,
-            stat_method=cfg.statistic, abundance=cfg.abundance,
-            cross_section=cfg.cross_section, apec_root=cfg.apec_root, galactic_nh_1e22=galactic[0],
+            galactic_nh_1e22=galactic[0],
             redshift=redshift, flux_band_keV=TA_FLUX_BAND_KEV, shared_absorption_only=True,
-            calculate_errors=cfg.calculate_errors, error_delta_stat=cfg.error_delta_stat,
             srcname=self.input.target_id, instname="WXT_all_bins",
-            plot_formats=self.wxt_config.plotting.formats if self.wxt_config.plotting.enabled else ())
+            **model_fit_options(self.wxt_config))
         groups = comparison.adopted_fit.get("per_group", ())
         if len(groups) != len(columns):
             raise ValueError("Joint WXT fit requires one independent flux/shape group per bin")

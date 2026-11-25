@@ -39,6 +39,7 @@ from jinwu.core.upperlimit import (
 from jinwu.core.xselect import extract_products_with_xselect
 
 from ..constants import EP_FLUX_BAND_KEV
+from ..fit_kwargs import model_fit_options
 
 __all__ = ["FXTInput", "FXTPipeline", "FXTResult"]
 
@@ -198,13 +199,10 @@ class FXTPipeline:
         cfg = self.config.fitting
         if cfg.method != "mle":
             raise NotImplementedError("FXT model comparison currently requires method='mle'")
-        self.fit_options = dict(stat_method=cfg.statistic, abundance=cfg.abundance,
-            cross_section=cfg.cross_section, apec_root=cfg.apec_root,
-            calculate_errors=cfg.calculate_errors, error_delta_stat=cfg.error_delta_stat,
-            plot_formats=self.config.plotting.formats if self.config.plotting.enabled else (),
-            plot_density=self.config.plotting.dpi,
-            plot_required=self.config.plotting.enabled and self.config.plotting.required)
-        self.fit_options.update(fit_options or {})
+        self.fit_options = {
+            **model_fit_options(self.config, plots=True),
+            **(fit_options or {}),
+        }
         self.xselect_env = dict(xselect_env or {})
         for band in (self.fit_band, self.flux_band):
             if not np.all(np.isfinite(band)) or len(band) != 2 or not 0 < band[0] < band[1]:
