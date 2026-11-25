@@ -107,6 +107,29 @@ def _lc_to_counts(lc: 'LightcurveData') -> tuple[np.ndarray, np.ndarray, np.ndar
     return t, left, right, counts, errors, np.asarray(eff_width, dtype=float)
 
 
+def _project_by_overlap(
+    src_left: np.ndarray,
+    src_right: np.ndarray,
+    src_values: np.ndarray,
+    tgt_left: np.ndarray,
+    tgt_right: np.ndarray,
+    *,
+    power: float = 1.0,
+) -> np.ndarray:
+    """Project source-bin values onto target bins by overlap fraction."""
+    out = np.zeros(tgt_left.shape[0], dtype=float)
+    for i in range(tgt_left.shape[0]):
+        a = float(tgt_left[i])
+        b = float(tgt_right[i])
+        overlap = np.minimum(src_right, b) - np.maximum(src_left, a)
+        mask = overlap > 0.0
+        if not np.any(mask):
+            continue
+        width = np.maximum(src_right[mask] - src_left[mask], 1e-12)
+        out[i] = float(np.sum(src_values[mask] * ((overlap[mask] / width) ** power)))
+    return out
+
+
 def _infer_binning_kind(width: np.ndarray) -> Literal['uniform', 'variable', 'unknown']:
     if width.size == 0:
         return 'unknown'
@@ -1358,40 +1381,6 @@ class BayesianBlocksBinner:
 
         lc_cls = type(lc_src)
 
-        def _project_by_overlap(
-            src_left: np.ndarray,
-            src_right: np.ndarray,
-            src_values: np.ndarray,
-            tgt_left: np.ndarray,
-            tgt_right: np.ndarray,
-            *,
-            power: float = 1.0,
-        ) -> np.ndarray:
-            """Project source-bin quantities onto target bins by overlap fractions.
-
-            power=1 uses linear scaling (counts/exposure), power=2 for variance split.
-            """
-            out = np.zeros(tgt_left.size, dtype=float)
-            if tgt_left.size == 0 or src_left.size == 0:
-                return out
-            for i in range(tgt_left.size):
-                a = float(tgt_left[i])
-                b = float(tgt_right[i])
-                acc = 0.0
-                for j in range(src_left.size):
-                    l = float(src_left[j])
-                    r = float(src_right[j])
-                    if r <= a or l >= b:
-                        continue
-                    width = max(r - l, 1e-12)
-                    ov = max(0.0, min(b, r) - max(a, l))
-                    if ov <= 0.0:
-                        continue
-                    frac = ov / width
-                    acc += float(src_values[j]) * (frac ** power)
-                out[i] = acc
-            return out
-
         t_s, l_s, r_s, c_s, e_s, expo_s = _lc_to_counts(lc_src)
         t_b, l_b, r_b, c_b, e_b, expo_b = _lc_to_counts(lc_bkg)
         if t_s.size == 0:
@@ -1827,28 +1816,6 @@ def autobin(
     """
 
     lc_cls = type(lc_src)
-
-    def _project_by_overlap(
-        src_left: np.ndarray,
-        src_right: np.ndarray,
-        src_values: np.ndarray,
-        tgt_left: np.ndarray,
-        tgt_right: np.ndarray,
-        *,
-        power: float = 1.0,
-    ) -> np.ndarray:
-        out = np.zeros(tgt_left.shape[0], dtype=float)
-        for i in range(tgt_left.shape[0]):
-            a = float(tgt_left[i])
-            b = float(tgt_right[i])
-            overlap = np.minimum(src_right, b) - np.maximum(src_left, a)
-            mask = overlap > 0.0
-            if not np.any(mask):
-                continue
-            width = np.maximum(src_right[mask] - src_left[mask], 1e-12)
-            frac = (overlap[mask] / width) ** power
-            out[i] = float(np.sum(src_values[mask] * frac))
-        return out
 
     t_s, l_s, r_s, c_s, e_s, expo_s = _lc_to_counts(lc_src)
     if t_s.size == 0:
