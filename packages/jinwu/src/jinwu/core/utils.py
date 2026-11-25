@@ -55,21 +55,6 @@ def format_math_label(name_math: str, val: float, lo: float | None, up: float | 
     return f"${name_math} = {val:.3g}$"
 
 
-def _require_xspec():
-    """延迟检查 PyXspec 可导入 / Require an importable PyXspec module lazily.
-
-    成功返回 None；ModuleNotFoundError 被包装为带环境提示的同类异常。
-    不安装软件、不初始化 HEASoft，也不保证谱/模型已经加载。
-    Return None on success; wrap ModuleNotFoundError with an environment hint.
-    No installation/HEASoft setup occurs, and loaded spectra/models are not verified."""
-    try:
-        import xspec  # noqa: F401
-    except ModuleNotFoundError as exc:
-        raise ModuleNotFoundError(
-            "xspec is required for this functionality. Please install HEASOFT/pyxspec and ensure 'xspec' is importable."
-        ) from exc
-
-
 def generate_download_url(isot_time):
     """GBM poshist URL 的兼容入口 / Deprecated compatibility wrapper for a GBM URL.
 
