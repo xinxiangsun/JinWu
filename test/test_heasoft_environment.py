@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from jinwu.core.heasoft import HeasoftEnvManager
+from jinwu.core.ops import ensure_headas_env
 
 
 def test_init_respects_headas_script_symlink_and_restores_process(tmp_path, monkeypatch):
@@ -54,3 +55,35 @@ def test_init_reports_false_success_without_mutating_process(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="setup failed"):
         HeasoftEnvManager(init).init_heasoft()
     assert (dict(os.environ), sys.path) == before
+
+
+def test_ensure_headas_env_can_rebind_runtime_paths_without_changing_default(tmp_path):
+    headas = tmp_path / "conda" / "heasoft"
+    (headas / "bin").mkdir(parents=True)
+    (headas / "syspfiles").mkdir()
+    inherited = {
+        "PATH": "/usr/bin",
+        "LHEASOFT": "/old/heasoft",
+        "FTOOLS": "/old/heasoft",
+        "PERL5LIB": "/old/heasoft/lib/perl",
+        "PERLLIB": "/old/heasoft/lib/perl",
+        "JINWU_TEST_UNRELATED": "preserved",
+    }
+    options = {
+        "headas": headas,
+        "env": inherited,
+        "home": tmp_path / "home",
+        "pfiles": tmp_path / "pfiles",
+    }
+
+    preserved = ensure_headas_env(**options)
+    assert preserved["LHEASOFT"] == "/old/heasoft"
+    assert preserved["PERL5LIB"] == "/old/heasoft/lib/perl"
+
+    environment = ensure_headas_env(**options, override_runtime_paths=True)
+    assert environment["LHEASOFT"] == str(headas.resolve())
+    assert environment["FTOOLS"] == str(headas.resolve())
+    assert environment["PERL5LIB"] == str((headas / "lib" / "perl").resolve())
+    assert environment["PERLLIB"] == str((headas / "lib" / "perl").resolve())
+    assert environment["JINWU_TEST_UNRELATED"] == "preserved"
+    assert inherited["LHEASOFT"] == "/old/heasoft"

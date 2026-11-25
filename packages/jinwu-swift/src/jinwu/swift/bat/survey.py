@@ -4638,6 +4638,7 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
             env=inherited,
             home=home,
             pfiles=pfiles,
+            override_runtime_paths=True,
         )
         # HEASoft accepts the local parameter directory followed by its
         # system directory separated by a semicolon.  ``ensure_headas_env``

@@ -2076,6 +2076,7 @@ def ensure_headas_env(
     env: _Mapping[str, str] | None = None,
     home: str | _Path | None = None,
     pfiles: str | _Path | None = None,
+    override_runtime_paths: bool = False,
 ) -> dict[str, str]:
     """Return an environment dictionary suitable for HEASoft commands.
 
@@ -2084,6 +2085,11 @@ def ensure_headas_env(
     including the Perl task runtime used by ``batsurvey``.  This keeps
     non-interactive/sandboxed runs from failing because the user's real HOME
     or PFILES directory is not writable.
+
+    ``override_runtime_paths`` rebinds every HEADAS-derived variable to the
+    selected installation.  Keep the default when ``env`` contains deliberate
+    runtime overrides; use it when inheriting a process environment that may
+    already point at another HEASoft tree.
     """
 
     out = dict(_os.environ if env is None else env)
@@ -2123,8 +2129,9 @@ def ensure_headas_env(
         # Empty variables are what ``headas-init.sh`` leaves for some
         # installations (notably LHEAPERL before the wrapper is sourced),
         # but they are not usable runtime values.  Preserve a non-empty
-        # caller override while filling only missing/empty entries.
-        if not out.get(name):
+        # caller override by default; stage-local callers can explicitly
+        # rebind inherited paths to the selected installation.
+        if override_runtime_paths or not out.get(name):
             out[name] = value
     out["HEADASNOQUERY"] = "1"
     out["PATH"] = _prepend_env_path(out.get("PATH"), headas_bin)
