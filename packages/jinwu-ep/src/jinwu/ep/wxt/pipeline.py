@@ -1350,6 +1350,36 @@ def _time_reference_provenance(
 
 
 @register_pipeline("ep.wxt.pointing")
+def build_wxt_spectrum_manifest(
+    *,
+    source: Path,
+    background: Path,
+    arf: Path,
+    rmf: Path,
+    obsid: str | None,
+    detector: str,
+    source_id: str,
+    layout: str,
+    provenance: str,
+    datafile_detector: str | None = None,
+) -> Manifest:
+    """Build the single-bundle WXT manifest shared by pipeline and TA prep."""
+    identities = dict(obsid=obsid, detector=datafile_detector, source_id=source_id)
+    files = [
+        DataFile(Path(source), "source_pha", provenance, "EP", "WXT", **identities),
+        DataFile(Path(background), "background_pha", provenance, "EP", "WXT", **identities),
+        DataFile(Path(arf), "arf", provenance, "EP", "WXT", **identities),
+        DataFile(Path(rmf), "rmf", provenance, "EP", "WXT", **identities),
+    ]
+    bundle = SpectrumBundle(
+        *files, module=None, obsid=obsid, detector=detector, source_id=source_id,
+    )
+    return Manifest(
+        root=Path(source).parent, mission="EP", instrument="WXT", layout=layout,
+        obsid=obsid, detector=detector, files=files, bundles=[bundle],
+    )
+
+
 class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult]):
     """Normal-pointing WXT workflow with explicit region review."""
 
@@ -2514,42 +2544,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
     def _prepare_one(self, label: str, source: Path, background: Path, rmf: Path, arf: Path):
         from ...core.spectrum_prep import prepare_spectra
 
-        source_file = DataFile(
-            source, "source_pha", "jinwu_pipeline", "EP", "WXT",
-            obsid=self.input.obsid, source_id=label,
-        )
-        background_file = DataFile(
-            background, "background_pha", "jinwu_pipeline", "EP", "WXT",
-            obsid=self.input.obsid, source_id=label,
-        )
-        arf_file = DataFile(
-            arf, "arf", "jinwu_pipeline", "EP", "WXT",
-            obsid=self.input.obsid, source_id=label,
-        )
-        rmf_file = DataFile(
-            rmf, "rmf", "jinwu_pipeline", "EP", "WXT",
-            obsid=self.input.obsid, source_id=label,
-        )
-        bundle = SpectrumBundle(
-            source_file, background_file, arf_file, rmf_file,
-            None, self.input.obsid, detector="WXT", source_id=label,
+        manifest = build_wxt_spectrum_manifest(
+            source=source, background=background, arf=arf, rmf=rmf,
+            obsid=self.input.obsid, detector="WXT", source_id=label,
+            layout="jinwu_wxt_pipeline", provenance="jinwu_pipeline",
         )
         fit_dir = self.workspace / "fit" / label
-        catalog = Catalog(
-            root=source.parent,
-            manifests=[
-                Manifest(
-                    root=source.parent,
-                    mission="EP",
-                    instrument="WXT",
-                    layout="jinwu_wxt_pipeline",
-                    detector="WXT",
-                    obsid=self.input.obsid,
-                    files=[source_file, background_file, arf_file, rmf_file],
-                    bundles=[bundle],
-                )
-            ],
-        )
+        catalog = Catalog(root=manifest.root, manifests=[manifest])
         prepared_catalog = prepare_spectra(
             catalog,
             outdir=fit_dir / "prepared",

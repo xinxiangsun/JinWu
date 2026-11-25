@@ -12,13 +12,13 @@ from astropy.table import Table
 from ..core.config import InstrumentConfig, WXT
 from ..core.fit import fit_xray_models
 from ..core.galactic import load_galactic_absorption_cache
-from ..core.instruments import DataFile, Manifest, SpectrumBundle
 from ..core.plotstyle import apply_style, save_figure
 from ..core.products import collect_runtime_environment, write_json
 from ..core.spectrum_prep import prepare_spectra
 from ..core.time import Time
 from .fxt import FXTInput, FXTPipeline, FXTResult
 from .wxt import WXTPointingInput, WXTPointingPipeline, WXTPointingResult
+from .wxt.pipeline import build_wxt_spectrum_manifest
 from .constants import EP_FLUX_BAND_KEV
 from .fit_kwargs import model_fit_options
 
@@ -217,15 +217,17 @@ class TAPipeline:
         destination, prepared, galactic = output / "wxt_shared_fit", [], []
         for index, (child, item) in enumerate(selected):
             label = f"bin{index:03d}"
-            identities = dict(obsid=child.files.obsid, detector=child.files.detector, source_id=label)
-            files = [DataFile(Path(item[key]), role, "TA WXT time bin", "EP", "WXT", **identities)
-                     for key, role in (("source_pha", "source_pha"), ("background_pha", "background_pha"),
-                                       ("arf", "arf"), ("rmf", "rmf"))]
-            bundle = SpectrumBundle(*files, module=None, **identities)
-            catalog = prepare_spectra(Manifest(root=Path(item["source_pha"]).parent, mission="EP",
-                instrument="WXT", layout="TA WXT bins", files=files, bundles=[bundle],
-                obsid=child.files.obsid, detector=child.files.detector),
-                outdir=destination / "prepared", group_min=self.wxt_config.spectrum.group_min_counts, overwrite=True)
+            manifest = build_wxt_spectrum_manifest(
+                source=Path(item["source_pha"]), background=Path(item["background_pha"]),
+                arf=Path(item["arf"]), rmf=Path(item["rmf"]),
+                obsid=child.files.obsid, detector=child.files.detector,
+                source_id=label, layout="TA WXT bins",
+                provenance="TA WXT time bin", datafile_detector=child.files.detector,
+            )
+            catalog = prepare_spectra(
+                manifest, outdir=destination / "prepared",
+                group_min=self.wxt_config.spectrum.group_min_counts, overwrite=True,
+            )
             if not catalog.spectra or not catalog.spectra[0].ready:
                 raise ValueError(f"WXT bin preparation failed: {catalog.diagnostics}")
             prepared.append(catalog.spectra[0])
