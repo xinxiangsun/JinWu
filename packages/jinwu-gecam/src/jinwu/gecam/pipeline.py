@@ -171,15 +171,9 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
             raise ValueError("detectors must contain unique GRD integers from 1 to 25")
         if c.gain not in {"high", "low"}:
             raise ValueError("gain must be high or low; run gains separately")
-        bounds = backend._values(c.time_range, u.s, "time_range")
-        step = backend._values(c.time_bin, u.s, "time_bin")
-        edges = backend._values(c.energy_edges, u.keV, "energy_edges")
-        if bounds.shape != (2,) or bounds[1] <= bounds[0]:
-            raise ValueError("time_range must be increasing [start, stop] MET")
-        if step.ndim != 0 or step <= 0:
-            raise ValueError("time_bin must be a positive scalar")
-        if edges.ndim != 1 or len(edges) < 2 or np.any(edges <= 0) or np.any(np.diff(edges) <= 0):
-            raise ValueError("energy_edges must be positive and increasing")
+        bounds, step, edges = backend.validate_selection(
+            time_range=c.time_range, time_bin=c.time_bin, energy_edges=c.energy_edges,
+        )
         if (c.source_intervals is None) != (c.background_intervals is None):
             raise ValueError("Provide both source_intervals and background_intervals")
         if set(c.responses) - set(c.detectors):
