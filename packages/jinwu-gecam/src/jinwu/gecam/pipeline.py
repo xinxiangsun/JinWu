@@ -150,8 +150,7 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
         return tuple(deps)
 
     def _input_path(self, path):
-        path = Path(path).expanduser()
-        return (path if path.is_absolute() else self.input.resolved_root()/path).resolve()
+        return self.input.resolve_path(path)
 
     def validate_input(self):
         c = self.config

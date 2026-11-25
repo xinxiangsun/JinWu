@@ -76,6 +76,11 @@ class PipelineInput:
         Do not create the directory or validate existence; validate_input is separate."""
         return Path(self.root).expanduser().resolve()
 
+    def resolve_path(self, path: str | Path) -> Path:
+        """将绝对路径原样解析，否则相对输入根目录解析。"""
+        candidate = Path(path).expanduser()
+        return (candidate if candidate.is_absolute() else self.resolved_root() / candidate).resolve()
+
     def resolved_output_root(self) -> Path:
         """解析独立输出目录 / Resolve an explicit or target-derived output root.
 
