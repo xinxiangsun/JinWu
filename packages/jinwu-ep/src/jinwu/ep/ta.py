@@ -11,6 +11,7 @@ from astropy.table import Table
 
 from ..core.config import InstrumentConfig, WXT
 from ..core.fit import fit_xray_models
+from ..core.galactic import load_galactic_absorption_cache
 from ..core.instruments import DataFile, Manifest, SpectrumBundle
 from ..core.plotstyle import apply_style, save_figure
 from ..core.products import collect_runtime_environment, write_json
@@ -198,7 +199,6 @@ class TAPipeline:
 
     def _fit_all_wxt_bins(self, children, rows, output, redshift):
         """Link one absorption across observations, retaining each bin's response."""
-        import json
         selected, columns = [], []
         for child in children:
             if child.files is None:
@@ -229,8 +229,11 @@ class TAPipeline:
             if not catalog.spectra or not catalog.spectra[0].ready:
                 raise ValueError(f"WXT bin preparation failed: {catalog.diagnostics}")
             prepared.append(catalog.spectra[0])
-            cache = json.loads((child.workspace / "galactic_absorption" / "nhtot.json").read_text())
-            galactic.append(float(cache["result"]["tbabs_nh_1e22"]))
+            cache = child.workspace / "galactic_absorption" / "nhtot.json"
+            policy = self.wxt_config.galactic_absorption
+            galactic.append(float(load_galactic_absorption_cache(
+                cache, ra_deg=self.input.ra_deg, dec_deg=self.input.dec_deg,
+                equinox=policy.equinox, service=policy.service).tbabs_nh_1e22))
         if not np.allclose(galactic, galactic[0], rtol=1e-6, atol=1e-12):
             raise ValueError("WXT observations have inconsistent fixed Galactic NH")
         cfg = self.wxt_config.fitting
