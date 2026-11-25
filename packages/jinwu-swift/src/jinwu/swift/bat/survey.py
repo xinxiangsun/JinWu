@@ -3363,8 +3363,6 @@ def _json_safe_external(value: Any) -> Any:
 @contextmanager
 def _math_thread_limit(threads: int = 1):
     """Temporarily cap common BLAS/OpenMP thread pools for backend work."""
-    import os
-
     value = str(max(1, int(threads)))
     names = (
         "OMP_NUM_THREADS",
@@ -3372,17 +3370,8 @@ def _math_thread_limit(threads: int = 1):
         "MKL_NUM_THREADS",
         "NUMEXPR_NUM_THREADS",
     )
-    previous = {name: os.environ.get(name) for name in names}
-    try:
-        for name in names:
-            os.environ[name] = value
+    with _temporary_environment({name: value for name in names}):
         yield
-    finally:
-        for name, old_value in previous.items():
-            if old_value is None:
-                os.environ.pop(name, None)
-            else:
-                os.environ[name] = old_value
 
 
 @contextmanager
