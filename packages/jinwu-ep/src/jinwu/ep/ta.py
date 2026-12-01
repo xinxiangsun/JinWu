@@ -12,7 +12,7 @@ from astropy.table import Table
 from ..core.config import InstrumentConfig, WXT
 from ..core.fit import fit_xray_models
 from ..core.galactic import load_galactic_absorption_cache
-from ..core.plotstyle import apply_style, save_figure
+from ..core.plotstyle import SERIES_COLORS, apply_style, save_figure
 from ..core.products import collect_runtime_environment, write_json
 from ..core.spectrum_prep import prepare_spectra
 from ..core.time import Time
@@ -144,7 +144,10 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
         products[f"flux_{extension}"] = str(path)
     apply_style()
     fig, ax = plt.subplots(figsize=(7.2, 4.4))
-    for instrument, color, marker in (("WXT", "#2378a0", "o"), ("FXT", "#c05a35", "s")):
+    for instrument, color, marker in (
+        ("WXT", SERIES_COLORS[0], "o"),
+        ("FXT", SERIES_COLORS[1], "s"),
+    ):
         labeled = False
         for row in rows:
             if row["instrument"] != instrument:
