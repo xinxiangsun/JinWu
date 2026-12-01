@@ -182,4 +182,3 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `load_galactic_absorption_cache` | `packages/jinwu/src/jinwu/core/galactic.py` | 只读加载并按 schema/service/算法/equinox/坐标校验既有银河吸收缓存，要求总柱密度与 TBabs 值有限为正；供 TA 共享拟合复用 | 是 |
 | `save_flux_curve` | `packages/jinwu/src/jinwu/core/products.py` | 统一通量曲线数据与科学/quicklook 绘图；`upper_limits`、`single_panel_without_quicklook`、`xlabel`/`ylabel`/`xlog` 为 opt-in，默认保持 WXT 旧双面板与普通点样式 | 是 |
 | `build_wxt_spectrum_manifest` | `packages/jinwu-ep/src/jinwu/ep/wxt/pipeline.py` | 构造 WXT 单 bundle 的 DataFile/SpectrumBundle/Manifest，供 WXT pipeline 与 TA 共享拟合复用；DataFile detector 元数据显式控制 | 是 |
-| `time_quantity_to_seconds` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/time.py` | 将 Astropy `Quantity` 转为保留 shape 的有限 float 秒数组，保留调用方错误文案；供 GBM MVT 与 targeted-search 共用 | 否（GBM 内部） |

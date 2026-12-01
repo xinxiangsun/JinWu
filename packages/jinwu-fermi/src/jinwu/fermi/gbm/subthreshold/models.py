@@ -14,8 +14,6 @@ from jinwu.core.time import Time
 from jinwu.core.config import ExecutionConfig
 from jinwu.core.pipeline import PipelineInput
 
-from ..time import time_quantity_to_seconds
-
 UPSTREAM_COMMIT = "1bc1e913f97fd7195a7e297f8d6032a5c7758894"
 METHOD_VERSION = "jinwu-gts-1"
 DETECTORS = tuple(f"n{i:x}" for i in range(12)) + ("b0", "b1")
@@ -26,11 +24,12 @@ CHANNEL_EDGES = {"nai": (0, 8, 20, 33, 51, 85, 106, 127, 128),
 
 def seconds(value: u.Quantity) -> np.ndarray:
     """Convert an explicit time Quantity to finite seconds; reject bare values."""
-    return time_quantity_to_seconds(
-        value,
-        type_error="time intervals and durations require astropy.units.Quantity",
-        finite_error="time values must be finite",
-    )
+    if not isinstance(value, u.Quantity):
+        raise TypeError("time intervals and durations require astropy.units.Quantity")
+    result = np.asarray(value.to_value(u.s), dtype=float)
+    if not np.all(np.isfinite(result)):
+        raise ValueError("time values must be finite")
+    return result
 
 
 def fingerprint(payload: dict) -> str:
