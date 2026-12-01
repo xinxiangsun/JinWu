@@ -46,6 +46,24 @@ def test_units_and_dyadic_grid():
         make_search_windows(malformed, [(0, 2)])
 
 
+def test_gbm_finite_time_quantity_wrappers_preserve_contract():
+    from jinwu.fermi.gbm.mvt.models import time_values
+    from jinwu.fermi.gbm.subthreshold.models import seconds
+
+    value = [0, 1] * u.ms
+    np.testing.assert_array_equal(time_values(value, "interval"), [0.0, 0.001])
+    np.testing.assert_array_equal(seconds(value), [0.0, 0.001])
+
+    with pytest.raises(TypeError, match="interval must be a time Quantity"):
+        time_values(1.0, "interval")
+    with pytest.raises(TypeError, match="time intervals and durations require astropy.units.Quantity"):
+        seconds(1.0)
+    with pytest.raises(ValueError, match="interval must be finite"):
+        time_values(np.nan * u.s, "interval")
+    with pytest.raises(ValueError, match="time values must be finite"):
+        seconds(np.nan * u.s)
+
+
 def test_point_map_conflict_and_input_time(tmp_path):
     with pytest.raises(ValueError):
         job(tmp_path, position=SkyCoord(10, 20, unit="deg"), skymap="a.fits")
