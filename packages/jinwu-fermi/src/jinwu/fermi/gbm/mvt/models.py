@@ -13,6 +13,8 @@ from jinwu.core.pipeline import PipelineInput
 from jinwu.core.products import jsonable
 from jinwu.core.time import Time
 
+from ..time import time_quantity_to_seconds
+
 UPSTREAM_COMMIT = "57e7a0fe7e5b27311acb161f622f4a68b2e0e8c7"
 METHOD_VERSION = "gbm-mvt-paper-57e7a0f-v1"
 NAI_DETECTORS = tuple(f"n{i:x}" for i in range(12))
@@ -20,12 +22,11 @@ NAI_DETECTORS = tuple(f"n{i:x}" for i in range(12))
 
 def time_values(value: u.Quantity, name: str) -> np.ndarray:
     """Convert an explicit finite time Quantity to seconds."""
-    if not isinstance(value, u.Quantity):
-        raise TypeError(f"{name} must be a time Quantity")
-    result = np.asarray(value.to_value(u.s), dtype=float)
-    if not np.isfinite(result).all():
-        raise ValueError(f"{name} must be finite")
-    return result
+    return time_quantity_to_seconds(
+        value,
+        type_error=f"{name} must be a time Quantity",
+        finite_error=f"{name} must be finite",
+    )
 
 
 @dataclass(frozen=True, slots=True)
