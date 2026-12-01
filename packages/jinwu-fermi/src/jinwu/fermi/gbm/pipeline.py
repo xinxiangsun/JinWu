@@ -3307,6 +3307,10 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
             source_explicit = False
         detectors = tuple(context["detectors"].data["all_detectors"])
         tte_by_det = context["download"].data["tte"]
+        cached_coverage = context["download"].data.get("tte_coverage", {})
+        coverage_keys = (
+            "required_intervals_met", "covered_intervals_met", "missing_intervals_met",
+        )
         per_detector: dict[str, dict[str, Any]] = {}
         blocked: list[str] = []
         all_flags: list[str] = []
@@ -3341,14 +3345,26 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                 "background_windows_met": [list(window) for window in windows],
                 "flags": flags,
             }
-            try:
-                coverage = _tte_gti_coverage(tte_by_det[det], [seg, *windows])
-                per_detector[det]["tte_coverage"] = coverage
-                if coverage["missing_intervals_met"]:
-                    blocked.append(f"det_{det}:incomplete_tte_gti")
-            except (OSError, ValueError, KeyError, IndexError) as exc:
-                per_detector[det]["tte_coverage"] = {"error": f"{type(exc).__name__}: {exc}"}
-                blocked.append(f"det_{det}:unreadable_tte_gti")
+            required = _validate_intervals([seg, *windows])
+            cached = cached_coverage.get(det)
+            cached_required = cached.get("required_intervals_met") if isinstance(cached, Mapping) else None
+            if (
+                isinstance(cached, Mapping)
+                and "error" not in cached
+                and all(key in cached for key in coverage_keys)
+                and [tuple(float(v) for v in item) for item in cached_required or ()] == required
+            ):
+                coverage = {key: cached[key] for key in coverage_keys}
+            else:
+                try:
+                    coverage = _tte_gti_coverage(tte_by_det[det], required)
+                except (OSError, ValueError, KeyError, IndexError) as exc:
+                    per_detector[det]["tte_coverage"] = {"error": f"{type(exc).__name__}: {exc}"}
+                    blocked.append(f"det_{det}:unreadable_tte_gti")
+                    continue
+            per_detector[det]["tte_coverage"] = coverage
+            if coverage["missing_intervals_met"]:
+                blocked.append(f"det_{det}:incomplete_tte_gti")
         payload = {
             "segment_met": list(seg),
             "source_explicit": source_explicit,
