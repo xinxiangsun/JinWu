@@ -115,18 +115,11 @@ def _txx54_project_counts_to_src_grid(
     bkg_right: np.ndarray,
     bkg_counts: np.ndarray,
 ) -> np.ndarray:
-    out = np.zeros(src_left.size, dtype=float)
-    bkg_width = np.maximum(bkg_right - bkg_left, 1e-12)
-    for i in range(src_left.size):
-        a = float(src_left[i])
-        b = float(src_right[i])
-        overlap = np.minimum(bkg_right, b) - np.maximum(bkg_left, a)
-        mask = overlap > 0.0
-        if not np.any(mask):
-            continue
-        frac = overlap[mask] / bkg_width[mask]
-        out[i] = float(np.sum(bkg_counts[mask] * frac))
-    return out
+    from .ops import _project_by_overlap
+
+    return _project_by_overlap(
+        bkg_left, bkg_right, bkg_counts, src_left, src_right,
+    )
 
 
 def _txx54_overlap_sum(
