@@ -237,12 +237,14 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
 
     observation = config["observation"]
     allowed = {"data_root", "wxt_obsids", "fxt_obsids", "wxt_cmos", "jobs", "infer_target",
-               "galactic_nh_1e22", "group_min", "flux_bin_seconds"}
+               "galactic_nh_1e22", "group_min", "flux_bin_seconds", "wxt_data_root", "fxt_data_root"}
     if unknown := set(observation) - allowed:
         raise ValueError(f"Unknown observation fields: {', '.join(sorted(unknown))}")
     requests = {kind: _obsids(observation.get(f"{kind}_obsids", []), f"{kind}_obsids")
                 for kind in ("wxt", "fxt")}
-    if not any(requests.values()):
+    if not any(requests.values()) and not (
+        "transient" in config and (config.get("wxt_events") or config.get("wxt") or config.get("fxt"))
+    ):
         raise ValueError("Set observation.wxt_obsids and/or observation.fxt_obsids")
     if "events" in config or any(requests[kind] and kind in config for kind in requests):
         raise ValueError("Use observation IDs or explicit product inputs for the same instrument")
@@ -252,9 +254,6 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
     detectors = {obsid: _cmos(value) for obsid, value in observation.get("wxt_cmos", {}).items()}
     if set(detectors) - set(requests["wxt"]):
         raise ValueError("observation.wxt_cmos keys must be requested WXT observation IDs")
-    root = _path(observation["data_root"], base) if "data_root" in observation else None
-    if root is not None and not root.is_dir() and not (root.is_file() and root.suffix.lower() == ".zip"):
-        raise FileNotFoundError(f"Expected an observation data directory or Larry ZIP: {root}")
     output = Path(output)
     state_root = output / ".observation"
     infer_target = observation.get("infer_target", False)
@@ -266,6 +265,10 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
     for kind, obsids in requests.items():
         if not obsids:
             continue
+        value = observation.get(f"{kind}_data_root", observation.get("data_root"))
+        root = _path(value, base) if value is not None else None
+        if root is not None and not root.is_dir() and not (root.is_file() and root.suffix.lower() == ".zip"):
+            raise FileNotFoundError(f"Expected an observation data directory or Larry ZIP: {root}")
         attached = jobs.get(kind)
         persisted = (state_root / f"{kind}.json").is_file()
         products_root = root

@@ -281,7 +281,8 @@ def _run_events(config, target, base, output):
     report_path = output / "event_result.json"
     report = {
         "target": target.get("name"), "status": "partial", "instrument": actual_instrument,
-        "obsid": header.get("OBS_ID"), "paths": paths, "trigger_time_utc": trigger.utc.isot if trigger is not None else None,
+        "obsid": header.get("OBS_ID"), "detector": header.get("DETNAM"), "paths": paths,
+        "trigger_time_utc": trigger.utc.isot if trigger is not None else None,
         "time_basis": basis, "output_time_scale": "TT", "trigger_met_s": trigger_met,
         "energy_band_keV": band, "group_min": group_min, "nh_1e22": nh,
         "energy_channel_rule": "RMF EBOUNDS fully contained in band at stored precision",

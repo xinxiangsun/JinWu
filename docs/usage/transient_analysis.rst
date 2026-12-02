@@ -1,0 +1,86 @@
+按源组织的暂现源分析
+====================
+
+从同一份源和观测配置运行 EP/WXT 与 EP/FXT。Python 与 CLI 使用同一入口。
+数据目录可以按仪器指定。亦可复用已经保存的 eptools 任务。下例时间以给定
+UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
+
+.. code-block:: toml
+
+   [target]
+   name = "EP261122b"
+   ra_deg = 17.796
+   dec_deg = 1.79
+   trigger_time_utc = "2026-11-22T08:59:07.850"
+   output = "analysis/EP261122b"
+
+   [observation]
+   wxt_obsids = ["01709322835"]
+   fxt_obsids = ["01709322835"]
+   wxt_data_root = "data/wxt"
+   fxt_data_root = "data/fxt"
+   galactic_nh_1e22 = 0.0311
+
+   [transient.fxt]
+   response_compatible = true
+   segment_seconds = 350.0
+   segment_window_s = [300.0, 1350.0]
+
+   [fit]
+   models = ["powerlaw_fixed_gal", "powerlaw_free_single"]
+
+   [lightcurve]
+   model = "powerlaw"
+   observable = "flux"
+
+.. code-block:: python
+
+   from jinwu.ep import analyze_transient
+
+   result = analyze_transient("target.toml")
+   result["evolution"]
+
+终端使用 ``jinwu-ep run target.toml``。配置中的相对路径从 TOML 所在目录解析。
+Python 调用也接受含同名字段的字典，路径相对当前工作目录。
+
+仪器处理与源级汇总
+------------------
+
+* WXT 定点事件适用原有时标、Bayesian Blocks 和分段抽谱流程。已分好区域的
+  WXT 事件可将当前 ``[events]`` 配置改为 ``[wxt_events]`` 与 FXT 一起处理，
+  分段边界由 ``[wxt_events.intervals]`` 给出。Larry 已归档光变按 T100 谱定标，
+  T100 谱形在图中仅显示一次。
+* FXT 对同一时段保留 FXTA/B 各自的响应和本底。``segment_seconds`` 按源区、
+  背景区及参与模块的共同有效时段切分，保存 GTI 及实际分段。明确指定的
+  ``intervals`` 按观测号优先采用。时间窗相对于目标 T0，无 T0 时为 EP MET。
+  分段失败保留诊断。通量上限遵循显式的非探测与假设谱形配置。
+* ``evolution/spectral_evolution.json`` 保存观测者系通量、可用的单幂律光子指数
+  和吸收参数，并记录各拟合的能段、模型、状态与报告来源。配套 PNG 使用共同 T0。
+  吸收区分固定银河柱密度、指定红移的额外柱密度和零红移总等效柱密度。共享柱密度
+  只在联立拟合的支持窗中展示一次。折断幂律的两段指数在候选谱报告中查阅。
+  EP 的共同展示通量采用观测者系 0.5–4 keV 去吸收定义。
+* 独立设定时间模型。默认按光变产品拟合。使用
+  ``[transient].joint_flux_fit = true`` 可对互不重叠的分段谱通量启用共同拟合，
+  此时 Larry 的条件定标通量仅保留在图和表中。各拟合继续记录误差近似和上限使用规则。
+
+扩展边界
+--------
+
+源级入口编排观测、共同时间轴和汇总。具体仪器的归约、时标、统计量及响应规则
+由原有 ``InstrumentPipeline`` 插件持有。已归约的多仪器谱可使用
+``SourceAnalysisPipeline`` 的 OGIP、同历元时窗、响应、单位与拟合契约。
+同历元联合和同一源不同历元的汇总各有自己的选择规则。
+
+实现原型时比较了直接扩展 EP 的 TA、由源级入口编排现有仪器流程、将原始数据
+发现加入 ``SourceAnalysisPipeline``。当前选择源级编排，便于保留 WXT 跨箱共享吸收
+和 FXT 同窗模块联合，也便于以后用另一个真实仪器来检验配置边界。
+已有插件的仪器与数据格式可由配置选择。新的数据格式或校准规则需要先提供相应的
+仪器实现或转换成已有输入契约。
+
+可选光学测光沿用 ``LightcurveProduct`` 的带单位 ECSV 路径接入同一时间轴。
+滤镜、测光系统、消光和单位单独保留。各波段的物理量和能带不同，是否联合做
+物理拟合由对应波段的模型决定。
+
+`eptools <https://pypi.org/project/eptatools/>`_ 提供已支持的远端提交、暂停与下载，
+由 EP 产品获取层调用。`EPTools <https://github.com/LAujust/EPTools>`_ 的 EPTA、
+XSELECT 和 PyXspec 工作流提供单观测的独立对照。

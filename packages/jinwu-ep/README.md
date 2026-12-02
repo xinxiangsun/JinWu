@@ -112,6 +112,19 @@ observable = "flux"
 # time_max_s = 300.0
 ```
 
+## 同一源的 WXT + FXT 分析
+
+```python
+from jinwu.ep import analyze_transient
+
+result = analyze_transient("target.toml", output="analysis/EP261122b")
+result["evolution"]
+```
+
+`analyze_transient` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
+可用的光子指数和吸收柱密度。CLI 使用 `jinwu-ep run target.toml`，在配置中加入
+`[transient]` 或 `[transient.fxt]`。[完整配置和架构](../../docs/usage/transient_analysis.rst)
+
 ## 日常光谱模型
 
 `jinwu-ep products` 和启用拟合的 `jinwu-ep run` 默认比较六个 XSPEC 候选。

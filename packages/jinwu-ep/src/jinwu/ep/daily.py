@@ -87,6 +87,13 @@ def _run(args):
         output = _path(target["output"], base)
     else:
         raise ValueError("Set [target].output or pass --output")
+    if "transient" in config or "wxt_events" in config:
+        from .transient_analysis import analyze_transient
+
+        return _print_observation(analyze_transient(
+            args.config, output=output, submit_missing=args.submit_missing, wait=not args.no_wait,
+            ssh_password=args.ssh_password, resume=args.resume,
+        ))
     curve = _lightcurve_options(config)
     if "observation" in config:
         report = _run_observation(

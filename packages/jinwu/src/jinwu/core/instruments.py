@@ -619,7 +619,14 @@ def _candidate_by_basename(candidates: Iterable[DataFile], name: str | None) -> 
     if not name or name.strip().upper() in {"NONE", "NULL"}:
         return []
     basename = Path(name.strip()).name
-    return [candidate for candidate in candidates if candidate.path.name == basename]
+    candidates = tuple(candidates)
+    matches = [candidate for candidate in candidates if candidate.path.name == basename]
+    if matches:
+        return matches
+    # A staged archive may expose a scanner-compatible symlink while the
+    # source PHA still links the original response or background basename.
+    return [candidate for candidate in candidates if candidate.path.is_symlink()
+            and candidate.path.resolve().name == basename]
 
 
 def _choose_related(

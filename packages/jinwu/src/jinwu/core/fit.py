@@ -2885,7 +2885,7 @@ def fit_prepared(
             key = _prepared_spectrum_key(spectrum)
             spectrum_emin, spectrum_emax = fit_ranges[key]
             xspec_spectrum.ignore(f"**-{spectrum_emin} {spectrum_emax}-**")
-            if strict_spectra and not xspec_spectrum.noticed:
+            if not xspec_spectrum.noticed:
                 raise ValueError(f"{key}: no usable channels in the requested fit band")
 
         model = xspec.Model(model_name)

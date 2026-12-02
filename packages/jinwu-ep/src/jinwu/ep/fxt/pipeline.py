@@ -23,6 +23,7 @@ from jinwu.core.base import EnergyBand
 from jinwu.core.config import FXT, InstrumentConfig
 from jinwu.core.fit import fit_xray_models
 from jinwu.core.galactic import resolve_galactic_absorption
+from jinwu.core.gti import exposure_per_bins, merge_gti
 from jinwu.core.instruments import DataFile, Manifest, SpectrumBundle, scan
 from jinwu.core.io import channel_mask_from_ebounds, read_pha, read_rmf
 from jinwu.core.pipeline import PipelineInput, register_pipeline
@@ -54,6 +55,9 @@ class FXTInput(PipelineInput):
     ``response_compatible`` confirms that time subdivisions/regions may reuse
     those responses; it does not claim that pile-up has been corrected.
     obsids restricts discovery to those exact observation identifiers.
+    segment_seconds automatically divides common ON/OFF GTIs for observations
+    without explicit intervals, optionally inside segment_window_s in the
+    same time coordinates as intervals.
     """
 
     ra_deg: float
@@ -69,6 +73,8 @@ class FXTInput(PipelineInput):
     pileup_reviewed: bool = False
     nondetection_obsids: tuple[str, ...] = ()
     obsids: tuple[str, ...] = ()
+    segment_seconds: float | None = None
+    segment_window_s: tuple[float, float] | None = None
 
 
 @dataclass(slots=True)
@@ -239,6 +245,15 @@ class FXTPipeline:
             raise ValueError("galactic_nh_1e22 must be finite and nonnegative")
         if not np.isfinite(self.ul_sigma) or self.ul_sigma <= 0:
             raise ValueError("upper_limit_sigma must be positive")
+        if input_data.segment_seconds is not None:
+            if not np.isfinite(input_data.segment_seconds) or input_data.segment_seconds <= 0:
+                raise ValueError("FXT segment_seconds must be finite and positive")
+            if not input_data.response_compatible:
+                raise ValueError("Automatic FXT segments require confirmed response_compatible")
+        window = input_data.segment_window_s
+        if window is not None and (input_data.segment_seconds is None or len(window) != 2
+                                   or not np.isfinite(window).all() or window[1] <= window[0]):
+            raise ValueError("FXT segment_window_s requires segment_seconds and increasing finite limits")
         controlled = {"outdir", "candidate_keys", "galactic_nh_1e22", "redshift", "emin", "emax", "flux_band_keV", "selection_metric"}
         if controlled.intersection(self.fit_options):
             raise ValueError("Use FXTPipeline arguments rather than duplicate controlled fit_options")
@@ -277,27 +292,76 @@ class FXTPipeline:
             spectrum.source_id = source_ids.get(spectrum.source_pha, spectrum.source_id)
         return prepared.spectra, catalog.manifests
 
-    def _subdivide(self, spectra, manifests, interval, outdir, overwrite):
+    def _region_events(self, spectrum, manifests):
+        key = f"{spectrum.obsid}:{spectrum.module}"
+        candidates = [file for manifest in manifests for file in manifest.files
+                      if file.obsid == spectrum.obsid and file.module == spectrum.module
+                      and file.role == "cleaned_event" and file.source_id == spectrum.source_id]
+        event = self.input.event_files.get(key)
+        for role, regions in (("src", self.input.source_regions), ("bkg", self.input.background_regions)):
+            if event is not None:
+                if key not in regions:
+                    raise ValueError(f"Missing explicit {role} region for {key}")
+                yield role, Path(event), regions[key]
+            else:
+                files = [item.path for item in candidates if item.meta.get("region") == role]
+                if len(files) != 1:
+                    raise ValueError(f"Missing unambiguous {role} events for {key}; cannot re-extract")
+                yield role, files[0], None
+
+    def _automatic_intervals(self, spectra, manifests, t0):
+        """Return time bins contained in common module/region GTIs."""
+        event_paths = dict.fromkeys(path for spectrum in spectra
+                                    for _, path, _ in self._region_events(spectrum, manifests))
+        gtis = []
+        for path in event_paths:
+            with fits.open(path) as hdul:
+                header = hdul[0].header.copy()
+                header.update(hdul["EVENTS"].header)
+                gti = hdul["GTI"]
+                clock = header.copy()
+                for keys in (("MJDREF", "MJDREFI", "MJDREFF"), ("TIMEZERO", "TIMEZERI", "TIMEZERF")):
+                    if any(key in gti.header for key in keys):
+                        for key in keys:
+                            clock.pop(key, None)
+                clock.update(gti.header)
+                if abs(_time_offset(clock) - _time_offset(header)) > 1e-7:
+                    raise ValueError(f"FXT event and GTI TIMEZERO differ: {path}")
+                offset = _time_offset(clock) - t0
+                starts = np.asarray(gti.data["START"], dtype=float) + offset
+                stops = np.asarray(gti.data["STOP"], dtype=float) + offset
+            if not starts.size or not np.isfinite([starts, stops]).all() or np.any(stops <= starts):
+                raise ValueError(f"Invalid region-event GTIs: {path}")
+            gtis.append(merge_gti(starts, stops, tol=0.0))
+        edges = np.unique(np.concatenate([bounds for gti in gtis for bounds in gti]))
+        widths = np.diff(edges)
+        covered = np.logical_and.reduce([
+            np.isclose(exposure_per_bins(*gti, edges), widths, rtol=0, atol=1e-7) for gti in gtis
+        ]) & (widths > 1e-7)
+        starts, stops = merge_gti(edges[:-1][covered], edges[1:][covered], tol=0.0)
+        common = [] if starts is None else list(zip(starts, stops, strict=True))
+        segments = []
+        for start, stop in common:
+            if self.input.segment_window_s is not None:
+                low, high = self.input.segment_window_s
+                start, stop = max(start, low), min(stop, high)
+            if stop <= start:
+                continue
+            starts = np.arange(start, stop, self.input.segment_seconds)
+            edges = np.r_[starts[starts < stop], stop]
+            segments.extend(zip(edges[:-1], edges[1:], strict=True))
+        if not segments:
+            raise ValueError("No common source/background/module GTI within the FXT segmentation window")
+        return segments, common, list(event_paths)
+
+    def _subdivide(self, spectra, manifests, interval, outdir, overwrite, *, right_open=False):
         if not self.input.response_compatible:
             raise ValueError("Time re-extraction requires response_compatible=True after region/time calibration review")
         extracted = []
         for spectrum in spectra:
             key = f"{spectrum.obsid}:{spectrum.module}"
-            files = [file for manifest in manifests for file in manifest.files
-                     if file.obsid == spectrum.obsid and file.module == spectrum.module]
-            event = self.input.event_files.get(key)
             roles = {}
-            for role, region_map in (("src", self.input.source_regions), ("bkg", self.input.background_regions)):
-                candidates = [file for file in files if file.role == "cleaned_event"
-                              and file.meta.get("region") == role and file.source_id == spectrum.source_id]
-                if event is not None:
-                    if key not in region_map:
-                        raise ValueError(f"Missing explicit {role} region for {key}")
-                    event_path, region = Path(event), region_map[key]
-                elif len(candidates) == 1:
-                    event_path, region = candidates[0].path, None
-                else:
-                    raise ValueError(f"Missing unambiguous {role} events for {key}; cannot re-extract")
+            for role, event_path, region in self._region_events(spectrum, manifests):
                 offset = _time_offset(_header(event_path))
                 pfiles = outdir / spectrum.module / ".pfiles" / role
                 pfiles.mkdir(parents=True, exist_ok=True)
@@ -305,10 +369,13 @@ class FXTPipeline:
                 env = {"XSELECT_MDB": str(resource_files("jinwu.data").joinpath("xselect.mdb")),
                        "PFILES": f"{pfiles};{headas}/syspfiles" if headas else str(pfiles),
                        "HEADASNOQUERY": "1", "HEADASPROMPT": "/dev/null", **self.xselect_env}
+                end = interval[1] - offset
+                if right_open:
+                    end = np.nextafter(end, -np.inf)
                 result = extract_products_with_xselect(
                     event_path, outdir / spectrum.module, products=("spectrum",),
                     prefix=key.replace(":", "_"), role=role, region=region,
-                    time_range=(interval[0] - offset, interval[1] - offset), overwrite=overwrite,
+                    time_range=(interval[0] - offset, end), overwrite=overwrite,
                     env=env, timeout=self.config.execution.command_timeout_s,
                 )
                 path = result.spectrum
@@ -387,6 +454,22 @@ class FXTPipeline:
         flux_points = []
         for obsid, original in sorted(by_obsid.items()):
             intervals = self.input.intervals.get(obsid)
+            automatic = intervals is None and self.input.segment_seconds is not None
+            if automatic:
+                try:
+                    intervals, coverage, event_paths = self._automatic_intervals(original, manifests, t0)
+                except (KeyError, OSError, ValueError) as exc:
+                    failure = {"obsid": obsid, "segment": "timing", "status": "failed", "error": str(exc)}
+                    result.epoch_results.append(failure)
+                    result.warnings.append(f"{obsid}/timing: {exc}")
+                    write_json(output / obsid / "timing.json", failure)
+                    continue
+                result.products[f"{obsid}:timing"] = str(write_json(output / obsid / "timing.json", {
+                    "method": "fixed duration within common region GTIs",
+                    "time_reference": time_reference, "t0_utc": self.input.trigger_time_utc,
+                    "segment_seconds": self.input.segment_seconds, "common_gti_s": coverage,
+                    "segments_s": intervals, "event_files": event_paths,
+                }))
             segments = list(intervals) if intervals is not None else [None]
             if not segments:
                 raise ValueError(f"Empty time intervals for {obsid}")
@@ -403,7 +486,10 @@ class FXTPipeline:
                         interval = tuple(float(value) + t0 for value in relative_interval)
                         if len(interval) != 2 or not np.all(np.isfinite(interval)) or interval[1] <= interval[0]:
                             raise ValueError("Time intervals must contain finite start < stop")
-                        selected = self._subdivide(original, manifests, interval, destination / "extracted", overwrite)
+                        next_interval = segments[index + 1] if index + 1 < len(segments) else None
+                        right_open = automatic and next_interval is not None and relative_interval[1] == next_interval[0]
+                        selected = self._subdivide(original, manifests, interval, destination / "extracted",
+                                                   overwrite, right_open=right_open)
                     if any(not spectrum.ready for spectrum in selected):
                         raise ValueError("Incomplete/failed prepared FXT spectrum: " + "; ".join(message for spectrum in selected for message in spectrum.diagnostics))
                     headers = [_header(spectrum.source_pha or spectrum.grouped_pha) for spectrum in selected]

@@ -263,7 +263,7 @@ def _curves_incomplete(results):
 
 def _run_observation(config, target, base, output, curve, *,
                      submit_missing=False, wait=True, ssh_password=False, resume=False):
-    from jinwu.core.products import write_json
+    from jinwu.core.products import jsonable, write_json
     from .daily_fit import resolve_daily_fit_options
     from .daily_observation import prepare_observation
     from .daily_products import run_products
@@ -280,19 +280,26 @@ def _run_observation(config, target, base, output, curve, *,
     # already produced fits from reuse with different science settings.
     observation = dict(config["observation"])
     observation.pop("jobs", None)
-    if "data_root" in observation:
-        observation["data_root"] = str(_path(observation["data_root"], base))
+    for key in ("data_root", "wxt_data_root", "fxt_data_root"):
+        if key in observation:
+            observation[key] = str(_path(observation[key], base))
     group_min = observation.get("group_min")
     if group_min is not None and (type(group_min) is not int or group_min < 1):
         raise ValueError("observation.group_min must be a positive integer")
     nh = observation.get("galactic_nh_1e22")
     if nh is not None and (not math.isfinite(nh) or nh < 0):
         raise ValueError("observation.galactic_nh_1e22 must be finite and nonnegative")
-    request = json.loads(json.dumps({
+    request = jsonable({
         "target": target, "observation": observation, "models": models,
         "reference_model": reference, "selection_metric": metric, "lightcurve": curve,
         "fxt_options": config.get("fxt_options"), "wxt_options": config.get("wxt_options"),
-    }))
+    })
+    transient = config.get("transient")
+    if transient is not None:
+        request["transient"] = jsonable(transient)
+        for key in ("wxt", "fxt", "wxt_events"):
+            if config.get(key):
+                request[key] = jsonable(config[key])
     previous = json.loads(report_path.read_text()) if report_path.is_file() else None
     if previous and (not resume or previous["request"] != request):
         raise ValueError("Use --resume with the original analysis settings or choose a new output directory")
@@ -308,6 +315,8 @@ def _run_observation(config, target, base, output, curve, *,
               "report": str(report_path)}
     write_json(report_path, report)
     sources = {}
+    larry_report = event_report = ta_result = None
+    analysis_target = target
     if larry := prepared.get("larry"):
         destination = output / "wxt_products"
         products_path = destination / "products.json"
@@ -319,9 +328,37 @@ def _run_observation(config, target, base, output, curve, *,
                 redshift=target.get("redshift"), flux_bin_width=observation.get("flux_bin_seconds"),
             )
         report["products"]["wxt"] = str(products_path)
+        if transient is not None:
+            larry_report = products_path
+            if not target.get("trigger_time_utc"):
+                reference = json.loads(products_path.read_text())["t0_utc"]
+                analysis_target = {**target, "trigger_time_utc": reference}
         if curve:
             filename = "count_rate.csv" if curve["observable"] == "count_rate" else "flux_curve.csv"
             sources["wxt"] = (destination / filename, {"band_keV": (0.5, 4.0)})
+        write_json(report_path, report)
+    event_incomplete = False
+    if transient is not None and config.get("wxt_events"):
+        from .daily_events import _run_events
+
+        directory = output / "wxt_events"
+        event_report = directory / "event_result.json"
+        if not event_report.is_file():
+            events = {**config.get("fit", {}), **config["wxt_events"]}
+            _run_events(events, analysis_target, base, directory)
+        extracted = json.loads(event_report.read_text())
+        if extracted["instrument"] != "WXT":
+            raise ValueError("wxt_events requires WXT region events")
+        event_incomplete = extracted["status"] != "completed"
+        report["products"]["wxt_events"] = str(event_report)
+        if curve.get("observable") == "count_rate":
+            for name, segment in extracted["segments"].items():
+                start = extracted["trigger_met_s"]
+                sources[f"wxt-events-{name}"] = (Path(segment["lightcurve"]["net_ecsv"]), {
+                    "band_keV": extracted["energy_band_keV"],
+                    "time_reference_ep_s": segment["interval_met_s"][0] if start is None else start,
+                    "time_reference_utc": extracted["trigger_time_utc"],
+                })
         write_json(report_path, report)
     ta_incomplete = False
     if resolved.get("wxt") or resolved.get("fxt"):
@@ -329,15 +366,33 @@ def _run_observation(config, target, base, output, curve, *,
         if "galactic_nh_1e22" in observation:
             ta_options.setdefault("galactic_nh_1e22", observation["galactic_nh_1e22"])
         resolved = {**resolved, "fxt_options": ta_options}
-        result = _run_ta(resolved, target, base, output / "ta", resume)
-        report["products"]["ta"] = result.products["report"]
-        report["ta_status"] = result.status
-        ta_incomplete = result.status != "completed"
-        sources.update(_ta_curves(result, target, curve))
+        if transient is not None and resolved.get("fxt") and transient.get("fxt"):
+            resolved["fxt"] = {**resolved["fxt"], **transient["fxt"]}
+        ta_result = _run_ta(resolved, analysis_target, base, output / "ta", resume)
+        report["products"]["ta"] = ta_result.products["report"]
+        report["ta_status"] = ta_result.status
+        ta_incomplete = ta_result.status != "completed"
+        sources.update(_ta_curves(ta_result, analysis_target, curve))
         write_json(report_path, report)
+    if transient is not None and report["products"]:
+        from .transient_analysis import _save_transient_evolution
+
+        report["evolution"] = _save_transient_evolution(
+            output, analysis_target, ta_result, larry_report, event_report,
+        )
+        if transient.get("joint_flux_fit"):
+            if path := report["evolution"].get("fit_flux_rows"):
+                from .transient_analysis import _check_independent_flux_intervals
+
+                _check_independent_flux_intervals(Path(path))
+                sources = {"joint": (Path(path), {})}
+            else:
+                sources = {}
+        elif event_report and curve.get("observable") == "flux" and report["evolution"].get("event_flux_rows"):
+            sources["wxt-events"] = (Path(report["evolution"]["event_flux_rows"]), {})
     if report["products"] or not pending:
         report["temporal_fits"] = _fit_curves(curve, sources, output)
-    incomplete = ta_incomplete or _curves_incomplete(report["temporal_fits"])
+    incomplete = event_incomplete or ta_incomplete or _curves_incomplete(report["temporal_fits"])
     if pending:
         report["status"] = "waiting_for_input"
     elif report["products"] and not incomplete:
