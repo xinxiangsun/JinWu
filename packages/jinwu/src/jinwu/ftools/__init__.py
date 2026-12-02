@@ -1,24 +1,21 @@
-"""Lightweight Pure-Python HEASOFT ftools equivalents.
-
-This package provides minimal Pure-Python implementations of common HEASOFT ftools
-functionality, designed to work within JinWu without external Fortran/C dependencies.
+"""HEASoft adapters and lightweight Python implementations for FITS workflows.
 
 Modules:
     - fextract: Extract events into PHA spectra (fextract equivalent)
-    - ftgrouppha: Group PHA by minimum counts (ftgrouppha equivalent)
+    - ftgrouppha: Run the HEASoft ftgrouppha executable
     - ftrbnpha: Rebin PHA to desired channel count (ftrbnpha equivalent)
     - ftrbnrmf: Rebin ARF/RMF to new energy bins (ftrbnrmf equivalent)
     - ftselect: Simple expression filtering for event tables
     - region: DS9 region parsing and point-in-region filtering
-    - grppha: Minimal grppha-like grouping
+    - grouping_python: In-memory grouping and physical PHA rebinning
+    - grppha: Compatibility module for the earlier Python grouping
     - grppha_hsp: HEASoft grppha wrapper (**deprecated** — use ftgrouppha)
     - teldef: Teldef parsing and coordinate transformations
     - rmf_mapping: RMF to energy mapping
 
 Example:
-    >>> from jinwu.ftools import fextract, ftgrouppha
-    >>> pha = fextract.extract(events_file, pha_file)
-    >>> grouped_pha = ftgrouppha.group_min_counts(pha, min_counts=10)
+    >>> from jinwu.ftools.ftgrouppha import ftgrouppha
+    >>> result = ftgrouppha("source.pha", "grouped.pha", min_counts=10)
 """
 
 from __future__ import annotations
@@ -30,6 +27,7 @@ from . import ftrbnrmf
 from . import ftselect
 from . import region
 from . import grppha
+from . import grouping_python
 from . import grppha_hsp  # deprecated: use ftgrouppha instead
 from . import teldef
 from . import rmf_mapping
@@ -44,6 +42,7 @@ __all__ = [
     'ftselect',
     'region',
     'grppha',
+    'grouping_python',
     'grppha_hsp',
     'teldef',
     'rmf_mapping',

@@ -287,6 +287,7 @@ def _run_events(config, target, base, output):
         "energy_band_keV": band, "group_min": group_min, "nh_1e22": nh,
         "energy_channel_rule": "RMF EBOUNDS fully contained in band at stored precision",
         "fit_grouping_order": "mask band before minimum-count grouping",
+        "grouping_tool": "ftgrouppha" if nh is not None else None,
         "redshift": target.get("redshift"), "alpha": alpha, "backscal_source": "matching region reference PHA",
         "fit_candidates": None if nh is None else models,
         "fit_reference_model": None if nh is None else reference_model,
@@ -362,7 +363,8 @@ def _run_events(config, target, base, output):
             manifest = Manifest(directory, "EP", kind, "explicit", bundles=[bundle])
             try:
                 prepared = prepare_spectra(
-                    manifest, outdir=directory / "prepared", group_min=group_min, fit_energy_range_keV=band,
+                    manifest, outdir=directory / "prepared", group_min=group_min,
+                    group_channel_range=tuple(map(int, channels[in_band][[0, -1]])), fit_energy_range_keV=band,
                 )
                 if not prepared.ready:
                     raise RuntimeError("; ".join(prepared.diagnostics))

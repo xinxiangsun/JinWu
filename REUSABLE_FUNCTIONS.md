@@ -162,7 +162,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `_project_by_overlap` | `packages/jinwu/src/jinwu/core/ops.py` | 向量化重叠投影，供源/背景拟合与自动分箱按目标箱汇总源箱计数 | 是 |
 | `_masked_event_columns` | `packages/jinwu/src/jinwu/core/xselect.py` | 从掩膜提取 EventData 列并保留 PI/channel 整数语义，供筛选、GTI 裁剪和区域过滤复用 | 是 |
 | `HostGalaxyFinder._save_plotly` | `packages/jinwu/src/jinwu/core/host.py` | 统一 Plotly HTML/PNG 保存的空图守卫、默认文件名、输出目录和失败提示 | 是 |
-| `_load_min_groups` / `_sum_group_columns` / `_group_flags_to_ids` | `packages/jinwu/src/jinwu/ftools/grppha.py` | 统一 loadMin 贪心分组、物理合并首通道/计数求和以及 OGIP/旧组号转换；误差、EBOUNDS 与尾 QUALITY 策略由调用方保留 | 是 |
+| `_load_min_groups` / `_sum_group_columns` / `_group_flags_to_ids` | `packages/jinwu/src/jinwu/core/grouping.py` | 统一 loadMin 贪心分组、物理合并首通道/计数求和以及 OGIP/旧组号转换；误差、EBOUNDS 与尾 QUALITY 策略由调用方保留 | 是 |
 | `model_fit_options` | `packages/jinwu-ep/src/jinwu/ep/fit_kwargs.py` | 从 EP FitConfig/PlotConfig 生成共享 `fit_xray_models` 关键字，保留 TA 非致命绘图与 FXT 用户覆盖语义 | 是 |
 | `EventData._clear_source` / `_current_time_bounds` / `_current_pi_bounds` | `packages/jinwu/src/jinwu/core/data.py` | 统一 clear_region/time/energy 的原始事件来源与当前时间/PI 边界推断 | 是 |
 | `xselect._clear_source` / `_infer_time_bounds` / `_infer_pi_bounds` | `packages/jinwu/src/jinwu/core/xselect.py` | 统一模块级 clear_region/time/energy 的路径解析与可选当前筛选边界保留 | 是 |
@@ -175,7 +175,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `PipelineInput.resolve_path` | `packages/jinwu/src/jinwu/core/pipeline.py` | 将绝对路径原样解析，否则相对输入根目录解析；供 source-analysis 与 GECAM 输入依赖复用 | 是 |
 | `_attach_magnitude_error` | `packages/jinwu/src/jinwu/core/units.py` | 将星等误差按一阶相对误差 `flux * ln(10)/2.5 * error` 附到通量 `Quantity.error`，供 fnu/flam/band flux 共用 | 是 |
 | `jsonable` | `packages/jinwu/src/jinwu/core/products.py` | 全库统一 JSON 规范化（dataclass/Path/Enum/set/ndarray/NaN→None）；`stringify_unknown=True` 仅用于必须保证任意对象可序列化的 BXA 结果 | 是 |
-| `_derived_pha` | `packages/jinwu/src/jinwu/ftools/grppha.py` | 复制物理分组/重采样路径保留的 PHA 元数据（path/exposure/backscal/areascal/header/meta/headers_dump/columns），rate、响应文件与通道键保持默认 | 是 |
+| `_derived_pha` | `packages/jinwu/src/jinwu/core/grouping.py` | 复制物理分组/重采样路径保留的 PHA 元数据（path/exposure/backscal/areascal/header/meta/headers_dump/columns），rate、响应文件与通道键保持默认 | 是 |
 | `validate_selection` / `validate_time_bin` | `packages/jinwu-gecam/src/jinwu/gecam/backend.py` | 统一 GECAM 时间范围、时间 bin、能段与 gain 校验，返回规范化 Quantity 数组；供事件光变、谱生成与 pipeline 输入校验复用 | 是 |
 | `load_galactic_absorption_cache` | `packages/jinwu/src/jinwu/core/galactic.py` | 只读加载并按 schema/service/算法/equinox/坐标校验既有银河吸收缓存，要求总柱密度与 TBabs 值有限为正；供 TA 共享拟合复用 | 是 |
 | `save_flux_curve` | `packages/jinwu/src/jinwu/core/products.py` | 统一通量曲线数据与科学/quicklook 绘图；`upper_limits`、`single_panel_without_quicklook`、`xlabel`/`ylabel`/`xlog` 为 opt-in，默认保持 WXT 旧双面板与普通点样式 | 是 |
@@ -194,3 +194,6 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `open_archive` / `iter_larry_cases` | `packages/jinwu-ep/src/jinwu/ep/daily_archive.py` | 从 Larry ZIP 或目录读出可用的产品树与目标元数据，供观测定位与拟合复用 | 是 |
 | `resolve_path` / `load_toml` / `normalize_cmos` / `same_target_coordinates` | `packages/jinwu-ep/src/jinwu/ep/daily_common.py` | EP 日常配置路径和观测身份共用规则 | 是 |
 | `save_transient_evolution` | `packages/jinwu-ep/src/jinwu/ep/evolution.py` | 将 TA、事件与 Larry 的源级谱演化产物汇总到同一 T0 和观测者系通量图表 | 是 |
+| `ftgrouppha` | `packages/jinwu/src/jinwu/core/heasoft_grouping.py` | 调用 HEASoft 计算最小计数分组，保留 OGIP 原始数据和元数据，供谱准备及文件级接口复用 | 是 |
+| `group_pha_python` / `group_min_counts_python` | `packages/jinwu/src/jinwu/core/grouping.py` | 纯 Python 设置 PHA 分组标志或物理合并通道，独立于 FITS 写出及 HEASoft | 是 |
+| `heasoft_tool_environment` | `packages/jinwu/src/jinwu/core/heasoft.py` | 构造具有独立 PFILES、无需交互的外部工具环境，供流程与分组复用 | 是 |

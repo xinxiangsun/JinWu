@@ -1,9 +1,9 @@
-"""HEASoft ``grppha`` wrapper used by prepared spectrum workflows.
+"""Compatibility wrapper for the HEASoft ``grppha`` task.
 
 .. deprecated::
     This module is deprecated and will be removed in a future version.
-    Use :mod:`jinwu.ftools.ftgrouppha` instead, which provides a modern
-    Pure-Python equivalent aligned with HEASoft 6.37 HEASPTOOLS.
+    Use :func:`jinwu.core.heasoft_grouping.ftgrouppha` for minimum-count grouping.
+    This compatibility entry still accepts legacy GRPPHA command strings.
 """
 
 from __future__ import annotations
@@ -179,11 +179,11 @@ def grppha_hsp(
 
     .. deprecated::
         ``grppha_hsp`` is deprecated and will be removed in a future version.
-        Use :func:`jinwu.ftools.ftgrouppha.group_min_counts` instead.
+        Use :func:`jinwu.core.heasoft_grouping.ftgrouppha` instead.
     """
     warnings.warn(
         "grppha_hsp is deprecated and will be removed in a future version. "
-        "Use jinwu.ftools.ftgrouppha.group_min_counts instead.",
+        "Use jinwu.ftools.ftgrouppha.ftgrouppha instead.",
         DeprecationWarning,
         stacklevel=2,
     )

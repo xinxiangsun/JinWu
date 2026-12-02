@@ -405,7 +405,7 @@ class PhaData(PhaBase):
 
         return cast(PhaData, rebin_pha(cast(Any, self), factor=factor, min_counts=min_counts))
 
-    def grppha(
+    def group_python(
         self,
         *,
         min_counts: Optional[float] = None,
@@ -414,19 +414,20 @@ class PhaData(PhaBase):
         outfile: Optional[str] = None,
         overwrite: bool = False,
     ) -> 'PhaData':
-        from ..ftools.grppha import grppha as _grppha
+        """Set grouping flags or physically merge the PHA in memory."""
+        from .grouping import group_pha_python
 
-        return cast(PhaData, _grppha(
-            cast(Any, self),
-            min_counts=min_counts,
-            groupfile=groupfile,
-            rebin=rebin,
-            outfile=outfile,
-            overwrite=overwrite,
-        ))
+        result = group_pha_python(self, min_counts=min_counts, groupfile=groupfile, rebin=rebin)
+        if outfile is not None:
+            from .io import write_pha
+
+            write_pha(result, outfile, overwrite=overwrite)
+        return result
+
+    grppha = group_python
 
     def group_by_min_counts(self, min_counts: float) -> np.ndarray:
-        from ..ftools.grppha import compute_grouping_by_min_counts
+        from .grouping import compute_grouping_by_min_counts
 
         return compute_grouping_by_min_counts(self.counts, min_counts)
 

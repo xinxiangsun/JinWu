@@ -243,7 +243,7 @@ def _load_light_curve(path, bounds, audit, alpha):
 def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_options):
     from astropy.io import fits
     from jinwu.core.spectrum_prep import PreparedSpectrum
-    from jinwu.ftools.grppha_hsp import grppha_hsp
+    from jinwu.ftools.ftgrouppha import ftgrouppha
 
     output.mkdir()
     local_paths = {key: output / path.name for key, path in paths.items()}
@@ -252,18 +252,13 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
 
     channels, in_band = audit["channels"], audit["in_band"]
     lo, hi = map(int, channels[in_band][[0, -1]])
-    outside = [(channels[0], lo - 1), (hi + 1, channels[-1])]
-    outside = [f"{start}-{stop}" for start, stop in outside if start <= stop]
-    command = "reset grouping"
-    if outside:
-        command += f" & bad {' '.join(outside)}"
-    command += f" & group min {min_counts}"
     grouped_path = output / f"grouped_g{min_counts}.pha"
-    grouping = grppha_hsp(local_paths["source_pha"], grouped_path, min_counts, comm=command,
-                          bkg=local_paths["background_pha"], rmf=local_paths["rmf"],
-                          arf=local_paths["arf"], clobber=False)
+    grouping = ftgrouppha(
+        local_paths["source_pha"], grouped_path, min_counts, channel_range=(lo, hi),
+        bkg=local_paths["background_pha"], rmf=local_paths["rmf"], arf=local_paths["arf"], clobber=False,
+    )
     if not grouping["success"]:
-        raise RuntimeError(f"GRPPHA failed for {paths['source_pha']}: {grouping}")
+        raise RuntimeError(f"ftgrouppha failed for {paths['source_pha']}: {grouping}")
     grouped = fits.getdata(grouped_path, "SPECTRUM")
     selected = in_band & (grouped["QUALITY"] == 0)
     starts = np.flatnonzero(grouped["GROUPING"][selected] == 1)
@@ -271,7 +266,7 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
             or not np.array_equal(grouped["CHANNEL"], channels)
             or not np.array_equal(grouped["COUNTS"], audit["on"])
             or np.any(np.add.reduceat(audit["on"][selected], starts) < min_counts)):
-        raise ValueError(f"GRPPHA did not produce valid in-band groups for {paths['source_pha']}")
+        raise ValueError(f"ftgrouppha did not produce valid in-band groups for {paths['source_pha']}")
     prepared = PreparedSpectrum(
         instrument="WXT", obsid=audit["obsid"], module=None, detector=None, source_id=name,
         grouped_pha=grouped_path, group_min=min_counts, energy_range_keV=_BAND, **local_paths,
@@ -308,7 +303,7 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
         "detnam": audit["detnam"], "input_warnings": audit["warnings"],
         "native_channel_range": [lo, hi], "native_band_on": int(audit["on"][in_band].sum()),
         "native_band_off": int(audit["off"][in_band].sum()), "fit_band_on": fit_on,
-        "fit_band_off": fit_off, "fit_band_groups": int(len(starts)),
+        "fit_band_off": fit_off, "fit_band_groups": int(len(starts)), "grouping_tool": "ftgrouppha",
         "fit_band_bad_channels": int(np.count_nonzero(in_band & ~selected)),
         "fit_band_keV_effective": next(iter(result["noticed_energy_ranges"].values())),
         "statistic": result["statistics"], "effective_statistic": result["effective_statistic"], "model": result["model"],
@@ -321,7 +316,7 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
         "candidate_spectrum_plots": plots, "candidate_failures": comparison.failures,
         "adopted_model": comparison.adopted_key, "adopted_model_reason": comparison.adopted_reason,
         "reference_model": reference_model, "selection_metric": comparison.selection_metric,
-        "group_min": min_counts, "grppha_command": command,
+        "group_min": min_counts, "grouping_type": "min",
     }
 
 

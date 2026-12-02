@@ -663,7 +663,7 @@ def rebin_pha(pha: 'PhaData', *, factor: Optional[int] = None, min_counts: Optio
     参数
     - pha: 输入 PHA 数据
     - factor: 固定聚合因子（如 2 表示两两合并）；与 min_counts 互斥
-    - min_counts: 基于最小计数阈值聚合（调用 grppha 的方法）；若既未提供 factor 也未提供 min_counts，
+    - min_counts: 基于最小计数阈值在 Python 内聚合；若既未提供 factor 也未提供 min_counts，
                   将使用 pha.grouping 若存在，否则默认 factor=1（不聚合）
 
     返回
@@ -672,7 +672,7 @@ def rebin_pha(pha: 'PhaData', *, factor: Optional[int] = None, min_counts: Optio
     English
     Rebin PHA by grouping channels (fixed factor, min counts, or existing grouping); returns new instance.
     """
-    from ..ftools.grppha import (
+    from .grouping import (
         _group_flags_to_ids, _sum_group_columns,
         compute_grouping_by_min_counts, fold_group_quality, min_counts_group_quality,
     )

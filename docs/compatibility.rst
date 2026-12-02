@@ -25,7 +25,9 @@
    * - ``jinwu.response``
      - GBM 响应在 ``jinwu.fermi.gbm.response``
    * - ``jinwu.ftools.grppha_hsp``
-     - 优先 ``ftgrouppha``；核查具体分组语义
+     - 默认文件分组使用 ``jinwu.ftools.ftgrouppha.ftgrouppha``。旧 GRPPHA 命令字符串仍可使用原入口。
+   * - ``jinwu.ftools.ftgrouppha.group_min_counts`` 与 ``PhaData.grppha``
+     - 新调用分别用 ``group_min_counts_python`` 与 ``PhaData.group_python``，保留原 Python 聚合语义。
 
 ``fit_prepared`` 使用显式默认值；统一分发与临时设置上下文见
 :doc:`usage/bxa_fitting`。升级时请核对配置指纹及阶段缓存是否需要重跑。

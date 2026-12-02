@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import numpy as np
 from ..core.data import PhaData
-from .grppha import _derived_pha
+from ..core.grouping import _derived_pha
 
 # 参考：HEASoft 6.37 heasptools/ftrbnpha/ftrbnpha.cxx（LINEAR: binInfo.load(
 #       nChanIn/nChanOut, nChanIn)，整除校验见其 msg 分支）；

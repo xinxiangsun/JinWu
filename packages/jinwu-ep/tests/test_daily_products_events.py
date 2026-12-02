@@ -13,7 +13,7 @@ from jinwu.core.products import load_net_lightcurve
 from jinwu.core.time import Time
 from jinwu.ep import daily_products
 from jinwu.ep.daily import main
-from jinwu.ftools import grppha_hsp
+from jinwu.ftools import ftgrouppha
 
 
 CHANNELS = [1, 2, 3, 4]
@@ -106,9 +106,9 @@ def larry_zip(tmp_path):
 def fake_larry_fit(monkeypatch):
     observed = {"noticed_channels": 2}
 
-    def group(source, grouped, min_counts, *, comm, bkg, rmf, arf, clobber):
+    def group(source, grouped, min_counts, *, channel_range, bkg, rmf, arf, clobber):
         assert min_counts == 4
-        assert comm == "reset grouping & bad 1-1 4-4 & group min 4"
+        assert channel_range == (2, 3)
         assert all(path.is_file() for path in (bkg, rmf, arf))
         assert not clobber
         with fits.open(source) as hdus:
@@ -147,7 +147,7 @@ def fake_larry_fit(monkeypatch):
             adopted_key=reference_model, adopted_reason="only candidate", selection_metric="aic",
         )
 
-    monkeypatch.setattr(grppha_hsp, "grppha_hsp", group)
+    monkeypatch.setattr(ftgrouppha, "ftgrouppha", group)
     monkeypatch.setattr(daily_products, "fit_daily_models", fit)
     monkeypatch.setattr(daily_products, "_plot_fit", lambda result, path, *args: path.touch())
     return observed

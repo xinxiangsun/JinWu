@@ -9,7 +9,6 @@ from enum import Enum
 import hashlib
 import inspect
 import json
-import os
 from pathlib import Path
 import platform
 import re
@@ -589,19 +588,9 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         Create a stage-local PFILES directory and yield a copy of os.environ with
         HEASoft prompt settings. Parent environment is unchanged; directories persist
         on exit. Callers pass the returned mapping to external tool processes."""
-        env = os.environ.copy()
-        pfiles = self.workspace / ".pfiles" / stage_name
-        pfiles.mkdir(parents=True, exist_ok=True)
-        headas = env.get("HEADAS")
-        env["PFILES"] = f"{pfiles};{headas}/syspfiles" if headas else str(pfiles)
-        # Keep HEASoft tasks non-interactive when the caller prepared the
-        # environment that way (the Swift BAT pipeline sets this explicitly
-        # for its stage-local context).  An unset value also defaults to the
-        # safe batch behavior; callers that need prompts can override the
-        # returned mapping before launching a task.
-        env["HEADASNOQUERY"] = env.get("HEADASNOQUERY") or "1"
-        env["HEADASPROMPT"] = "/dev/null"
-        yield env
+        from .heasoft import heasoft_tool_environment
+
+        yield heasoft_tool_environment(self.workspace / ".pfiles" / stage_name)
 
     def run(
         self,

@@ -12,7 +12,7 @@ from typing import Iterable
 
 from .config import instrument
 from .instruments import Catalog, Manifest, SpectrumBundle
-from ..ftools.grppha_hsp import grppha_hsp  # TODO: migrate to ftgrouppha (deprecated)
+from .heasoft_grouping import ftgrouppha
 
 __all__ = [
     "PreparedSpectrum",
@@ -259,17 +259,18 @@ def _prepared_from_bundle(
     *,
     outdir: Path,
     group_min: int | None,
+    group_channel_range: tuple[int, int] | None,
     fit_energy_range_keV: tuple[float, float] | None,
     overwrite: bool,
 ) -> PreparedSpectrum:
     """准备单组已扫描谱 / Prepare one scanned spectrum bundle for fitting.
 
     解析仪器配置的分组阈值和 keV 拟合范围；输入不完整返回 partial。
-    完整输入在独立目录链接辅助文件、调用 grppha，并检查头链接与通道
+    完整输入在独立目录链接辅助文件、调用 ftgrouppha，并检查头链接与通道
     兼容性，将结果及诊断写入 PreparedSpectrum。不会执行谱拟合。
     Resolve grouping threshold and fit energy range (keV) from configuration.
     Incomplete input returns partial. Otherwise stage ancillary files, invoke
-    grppha, check links/channel compatibility, and return status/diagnostics.
+    ftgrouppha, check links/channel compatibility, and return status/diagnostics.
     No spectral fit is performed. Existing grouped output raises FileExistsError
     unless overwrite=True; other staging/tool exceptions may propagate.
     """
@@ -316,19 +317,18 @@ def _prepared_from_bundle(
         arf=arf,
         rmf=rmf,
     )
-    # 方法：采用 HEASoft grppha 标准 "group min N" 最小计数分组（N 由仪器配置给出，WXT=1/FXT=3），原 PHA 的 EXPOSURE/BACKSCAL/AREASCAL 关键词保持原值、由 XSPEC 按其标准语义解释面积/背景标度；轻分组适配 Poisson 似然（cstat/wstat）拟合
-    # 参考：OGIP CAL/GEN/92-002 "The Calibration Requirements for Spectral Analysis"（EXPOSURE/BACKSCAL/AREASCAL 语义，George, Arnaud, Pence et al., HEASARC）；分组工具语义见 HEASoft ftools/grppha
-    result = grppha_hsp(
+    result = ftgrouppha(
         infile=source,
         outfile=grouped_pha,
         min_counts=resolved_group_min,
+        channel_range=group_channel_range,
         rmf=staged_files["RESPFILE"],
         arf=staged_files["ANCRFILE"],
         bkg=staged_files["BACKFILE"],
         clobber=overwrite,
     )
     if not bool(result.get("success")):
-        diagnostics.append(f"grppha failed for {source.name}: {result.get('error') or result.get('message')}")
+        diagnostics.append(f"ftgrouppha failed for {source.name}: {result.get('error') or result.get('message')}")
         status = "failed"
     else:
         grouped_pha = Path(result.get("outfile", grouped_pha)).expanduser().resolve()
@@ -413,6 +413,7 @@ def prepare_spectra(
     *,
     outdir: str | Path | None = None,
     group_min: int | None = None,
+    group_channel_range: tuple[int, int] | None = None,
     fit_energy_range_keV: tuple[float, float] | None = None,
     overwrite: bool = False,
 ) -> PreparedCatalog:
@@ -429,6 +430,8 @@ def prepare_spectra(
     group_min : int or None
         最小分组计数；None 使用仪器配置，最终回退到 1。
         Minimum grouping counts; None uses instrument configuration, then 1.
+    group_channel_range : tuple of int or None
+        可选限定分组的原生道范围，包含两端。Optional inclusive native grouping channels.
     fit_energy_range_keV : tuple of float or None
         记录供下游拟合使用的能段。None 使用仪器配置。
         Record the fit range for downstream use. None uses instrument configuration.
@@ -465,6 +468,7 @@ def prepare_spectra(
                     bundle,
                     outdir=target_root,
                     group_min=group_min,
+                    group_channel_range=group_channel_range,
                     fit_energy_range_keV=fit_energy_range_keV,
                     overwrite=overwrite,
                 )

@@ -154,3 +154,16 @@ class HeasoftEnvManager:
         manager = cls(headas_init_path)
         manager.init_heasoft()
         return manager
+
+
+
+def heasoft_tool_environment(pfiles: Path) -> dict[str, str]:
+    """Return subprocess settings with private writable HEASoft parameter files."""
+    pfiles.mkdir(parents=True, exist_ok=True)
+    env = os.environ.copy()
+    headas = env.get("HEADAS")
+    system = f"{headas}/syspfiles" if headas else env.get("PFILES", "").partition(";")[2]
+    env["PFILES"] = f"{pfiles};{system}" if system else str(pfiles)
+    env["HEADASNOQUERY"] = env.get("HEADASNOQUERY") or "1"
+    env["HEADASPROMPT"] = "/dev/null"
+    return env

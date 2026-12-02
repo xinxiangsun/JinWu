@@ -23,7 +23,7 @@ from jinwu.core.xselect import extract_image
 from jinwu.gw.gracedb import normalize_superevent_id
 from jinwu.gw.models import scalar_time
 from jinwu.fermi.gbm.pipeline import _as_scalar_time
-from jinwu.ftools.ftgrouppha import group_min_counts
+from jinwu.ftools.grouping_python import group_min_counts_python
 from jinwu.fermi.gbm.subthreshold import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchPipeline
 
 
@@ -224,7 +224,7 @@ def _min_counts_pha() -> PhaData:
 def test_ftgrouppha_preserves_loadmin_tail_and_quality_semantics():
     pha = _min_counts_pha()
 
-    grouped = group_min_counts(pha, min_counts=5)
+    grouped = group_min_counts_python(pha, min_counts=5)
 
     np.testing.assert_array_equal(grouped.channels, [1, 3, 5, 6])
     np.testing.assert_allclose(grouped.counts, [5.0, 5.0, 1.0, 1.0])
@@ -237,7 +237,7 @@ def test_ftgrouppha_preserves_loadmin_tail_and_quality_semantics():
 def test_ftgrouppha_keeps_incomplete_tail_channels_separate():
     pha = _min_counts_pha()
 
-    grouped = group_min_counts(pha, min_counts=100)
+    grouped = group_min_counts_python(pha, min_counts=100)
 
     np.testing.assert_array_equal(grouped.channels, pha.channels)
     np.testing.assert_allclose(grouped.counts, pha.counts)
@@ -277,7 +277,7 @@ def test_rebin_pha_min_counts_matches_ftgrouppha_on_real_spectra(relative_path, 
         pytest.skip(f"real PHA fixture unavailable: {relative_path}")
     pha = read_pha(path)
 
-    expected = group_min_counts(pha, min_counts=min_counts)
+    expected = group_min_counts_python(pha, min_counts=min_counts)
     actual = rebin_pha(pha, min_counts=min_counts)
 
     np.testing.assert_array_equal(actual.channels, expected.channels)
@@ -769,3 +769,56 @@ def test_ds9_sky_size_equivalent_units(tmp_path,size,monkeypatch):
     monkeypatch.setattr(td,'find_teldef_from_event',lambda ev:None)
     selected=apply_region_mask_to_events(ev,[parse_ds9_region_line(f'fk5;circle(100,20,{size})')])
     np.testing.assert_array_equal(selected.pi,[0,1])
+
+
+
+def test_file_ftgrouppha_keeps_input_metadata_and_quality(tmp_path, monkeypatch):
+    from jinwu.core import heasoft_grouping
+
+    source, output = tmp_path / "source.pha", tmp_path / "output.pha"
+    columns = [
+        fits.Column(name="CHANNEL", format="I", array=[1, 2, 3, 4]),
+        fits.Column(name="COUNTS", format="J", array=[1, 4, 3, 1]),
+        fits.Column(name="QUALITY", format="I", array=[0, 0, 0, 2]),
+    ]
+    spectrum = fits.BinTableHDU.from_columns(columns, name="SPECTRUM")
+    spectrum.header["EXPOSURE"] = 1.2345678901234567
+    spectrum.header["BACKSCAL"] = 0.01234
+    gti = fits.BinTableHDU.from_columns([
+        fits.Column(name="START", format="D", array=[0.1]),
+        fits.Column(name="STOP", format="D", array=[1.4]),
+    ], name="GTI")
+    fits.HDUList([fits.PrimaryHDU(), spectrum, gti]).writeto(source)
+    original_bytes = source.read_bytes()
+    monkeypatch.setattr(heasoft_grouping.shutil, "which", lambda name: "/hea/bin/" + name)
+
+    def run(args, **kwargs):
+        assert args[0] == "/hea/bin/ftgrouppha"
+        assert {"grouptype=min", "minchannel=2", "maxchannel=3"} <= set(args)
+        private_pfiles = Path(kwargs["env"]["PFILES"].split(";")[0])
+        assert private_pfiles.is_dir() and private_pfiles.parent.parent == tmp_path
+        raw_output = next(arg.split("=", 1)[1] for arg in args if arg.startswith("outfile="))
+        flags = fits.Column(name="GROUPING", format="I", array=[1, 1, -1, 1])
+        tool_spectrum = fits.BinTableHDU.from_columns(columns + [flags], name="SPECTRUM")
+        tool_spectrum.header["EXPOSURE"] = 1.2346
+        fits.HDUList([fits.PrimaryHDU(), tool_spectrum]).writeto(raw_output)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(heasoft_grouping.subprocess, "run", run)
+    result = heasoft_grouping.ftgrouppha(source, output, 5, channel_range=(2, 3), rmf="dir/resp.rmf")
+    assert result["success"] and result["backend"] == "ftgrouppha"
+    assert source.read_bytes() == original_bytes
+    with fits.open(source) as before, fits.open(output, checksum=True) as after:
+        assert after["SPECTRUM"].header["EXPOSURE"] == before["SPECTRUM"].header["EXPOSURE"]
+        assert after["SPECTRUM"].header["BACKSCAL"] == before["SPECTRUM"].header["BACKSCAL"]
+        assert after["SPECTRUM"].header["RESPFILE"] == "resp.rmf"
+        np.testing.assert_array_equal(after["SPECTRUM"].data["COUNTS"], [1, 4, 3, 1])
+        np.testing.assert_array_equal(after["SPECTRUM"].data["GROUPING"], [1, 1, -1, 1])
+        np.testing.assert_array_equal(after["SPECTRUM"].data["QUALITY"], [5, 0, 0, 2])
+        np.testing.assert_array_equal(after["GTI"].data["START"], before["GTI"].data["START"])
+
+    saved = output.read_bytes()
+    monkeypatch.setattr(heasoft_grouping.subprocess, "run",
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="FATAL"))
+    assert not heasoft_grouping.ftgrouppha(source, output, 5)["success"]
+    assert output.read_bytes() == saved
