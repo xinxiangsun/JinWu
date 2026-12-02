@@ -42,9 +42,8 @@ def _observe(args):
     return _print_observation(report)
 
 
-def _add_acquisition_arguments(parser, *, include_resume=True):
-    if include_resume:
-        parser.add_argument("--resume", action="store_true", help="Continue the same analysis and reuse recorded jobs")
+def _add_acquisition_arguments(parser):
+    parser.add_argument("--resume", action="store_true", help="Continue in the same output directory and reuse recorded jobs")
     parser.add_argument("--submit-missing", action="store_true", help="Request processing for missing observations via eptools")
     parser.add_argument("--no-wait", action="store_true", help="Check saved jobs without waiting")
     parser.add_argument("--ssh-password", action="store_true", help="Prompt for the SSH password when connecting")
@@ -141,9 +140,8 @@ def main(argv=None):
     run = subparsers.add_parser("run", help="Analyze local products or extract explicit event intervals")
     run.add_argument("config", type=Path, help="Event TOML")
     run.add_argument("--output", type=Path)
-    run.add_argument("--resume", action="store_true", help="Resume a local TA pipeline in its existing output tree")
     run.set_defaults(handler=_run)
-    _add_acquisition_arguments(run, include_resume=False)
+    _add_acquisition_arguments(run)
     _register_observe(subparsers)
     from .daily_products import register_products_parser
 
