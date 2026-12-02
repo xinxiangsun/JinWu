@@ -8,18 +8,12 @@ from getpass import getpass
 from pathlib import Path
 from uuid import UUID
 
+from eptools import EPPipelineClient, HostProfile
+
 from .daily_common import load_toml, normalize_cmos, same_target_coordinates
 
 
 _PIPELINES = ("wxt", "fxt")
-
-
-def _eptools():
-    try:
-        from eptools import EPPipelineClient, HostProfile
-    except ImportError as exc:
-        raise RuntimeError("Install the remote client with pip install 'jinwu-ep[remote]'") from exc
-    return EPPipelineClient, HostProfile
 
 
 def _hosts():
@@ -28,21 +22,20 @@ def _hosts():
 
 
 def _client(args, pipeline, *, submitting=False):
-    client_class, host_class = _eptools()
     hosts = _hosts()
     if args.ssh_password:
         alias = hosts[pipeline]
-        hosts[pipeline] = host_class(alias=alias, password=getpass(f"SSH password ({alias}): "))
+        hosts[pipeline] = HostProfile(alias=alias, password=getpass(f"SSH password ({alias}): "))
     credentials = {}
     if submitting and pipeline == "fxt":
         credentials["ep_username"] = os.environ.get("EPTAT_EP_USERNAME") or input("EP data-center username: ").strip()
         credentials["ep_password"] = os.environ.get("EPTAT_EP_PASSWORD") or getpass("EP data-center password: ")
     if args.local_root is not None:
         credentials["local_root"] = str(args.local_root)
-    return client_class(hosts=hosts, **credentials)
+    return EPPipelineClient(hosts=hosts, **credentials)
 
 
-def _remote_request(client_class, pipeline, fields, target):
+def _remote_request(pipeline, fields, target):
     fields = dict(fields)
     aliases = (("ra", "dec", "T0_GCN") if pipeline == "wxt"
                else ("best_ra", "best_dec", "T0"))
@@ -59,11 +52,10 @@ def _remote_request(client_class, pipeline, fields, target):
         raise ValueError(f"Unsupported {pipeline} submission keywords: {', '.join(sorted(invalid))}")
     if pipeline == "fxt" and options.get("review_pileup", "if_bright") not in {"if_bright", "always", "never"}:
         raise ValueError("review_pileup must be if_bright, always, or never")
-    return client_class.parameters(pipeline, **fields), options
+    return EPPipelineClient.parameters(pipeline, **fields), options
 
 
 def _submit(args):
-    client_class, _ = _eptools()
     config = load_toml(args.config)
     remote, target = config.get("remote", {}), config.get("target", {})
     unknown = remote.keys() - set(_PIPELINES)
@@ -74,7 +66,7 @@ def _submit(args):
         raise ValueError("Declare the selected [remote.wxt] or [remote.fxt] table in the event file")
     requests = []
     for pipeline in selected:
-        request, options = _remote_request(client_class, pipeline, remote[pipeline], target)
+        request, options = _remote_request(pipeline, remote[pipeline], target)
         requests.append((pipeline, request, options))
     for pipeline, source, options in requests:
         if args.dry_run:
@@ -213,7 +205,6 @@ def observation_job(config, target, state_root, pipeline, obsids, detectors, *, 
         else:
             if not submit_missing:
                 raise ValueError(f"{pipeline.upper()} remote submission requires explicit opt-in")
-            client_class, _ = _eptools()
             fields = dict(config.get("remote", {}).get(pipeline, {}))
             nh = config["observation"].get("galactic_nh_1e22")
             if nh is not None and not ({"nh_galactic", "nH_Galactic"} & fields.keys()):
@@ -222,7 +213,7 @@ def observation_job(config, target, state_root, pipeline, obsids, detectors, *, 
                 if detectors.keys() != set(obsids):
                     raise ValueError("Remote WXT submission requires a CMOS number for each WXT observation")
                 fields.update(obs_id=list(obsids), cmos_id=[detectors[obsid][4:] for obsid in obsids])
-            source, options = _remote_request(client_class, pipeline, fields, target)
+            source, options = _remote_request(pipeline, fields, target)
             verify_source(source.to_dict(), target, pipeline, obsids, detectors)
             client = _client(args, pipeline, submitting=True)
             # The upstream client returns its generated UUID after launch. In

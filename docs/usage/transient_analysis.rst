@@ -57,7 +57,8 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
   指定共同父目录。WXT 也接受 Larry 归档 ZIP，FXT 可直接选二轮 ``l22`` 产物目录。
   观测号按 11 位字符串传入。已经明确选好输入时，也可直接用 ``[[wxt]]`` 或 ``[fxt]``
   指定该仪器的 ``root``，或者用 ``[wxt_events]`` 指定源和背景事件对。
-* **为缺少产物的观测提交处理。** 在 Notebook 用
+* **为缺少产物的观测提交处理。** 安装 ``jinwu-ep`` 时会装入
+  ``eptatools``（Python 导入名 ``eptools``）。在 Notebook 用
   ``pipeline.run(submit_missing=True, wait=False)``，在终端用
   ``jinwu-ep run target.toml --submit-missing --no-wait``。WXT 需给出 CMOS 和触发时刻，
   FXT 按坐标和触发时刻查询并在取回后核对观测号。可混用一台仪器的本地目录和另一台

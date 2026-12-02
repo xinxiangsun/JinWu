@@ -1,10 +1,12 @@
 """Regression checks for resumable observation job orchestration."""
 
 from collections import Counter
+from pathlib import Path
 import json
 from types import SimpleNamespace
 
 import pytest
+from eptools import WXTSource
 
 from jinwu.ep import daily_remote
 
@@ -12,8 +14,7 @@ from jinwu.ep import daily_remote
 @pytest.fixture
 def wxt_job(monkeypatch):
     job_id = "c37b3eb8-a67c-49fc-8b47-0d5a04465947"
-    source = {"name": "Target", "ra": 1.0, "dec": 2.0,
-              "observations": [{"obs_id": "01709322835", "cmos_id": "1"}]}
+    submitted = None
     phase = SimpleNamespace(state="running", disconnect=False)
     calls = Counter()
 
@@ -22,13 +23,11 @@ def wxt_job(monkeypatch):
             return {"job_id": self.job_id, "state": phase.state}
 
         def download(self, destination):
-            from pathlib import Path
-
             calls["download"] += 1
             provenance = Path(destination) / "artifacts" / "provenance"
             provenance.mkdir(parents=True, exist_ok=True)
             (provenance / "request.json").write_text(
-                json.dumps({"pipeline": "wxt", "job_id": self.job_id, "source": source}),
+                json.dumps({"pipeline": "wxt", "job_id": self.job_id, "source": submitted}),
                 encoding="utf-8",
             )
 
@@ -38,6 +37,11 @@ def wxt_job(monkeypatch):
     class Client:
         @staticmethod
         def submit(request, **options):
+            nonlocal submitted
+            assert isinstance(request, WXTSource)
+            submitted = request.to_dict()
+            assert submitted["observations"][0]["obs_id"] == "01709322835"
+            assert submitted["observations"][0]["cmos_id"] == "1"
             calls["submit"] += 1
             if phase.disconnect:
                 raise OSError("Disconnected after launch")
@@ -49,17 +53,14 @@ def wxt_job(monkeypatch):
             calls["attach"] += 1
             return job
 
-    monkeypatch.setattr(daily_remote, "_eptools", lambda: (Client, None))
     monkeypatch.setattr(daily_remote, "_client", lambda *args, **kwargs: Client())
-    monkeypatch.setattr(daily_remote, "_remote_request", lambda *args: (
-        SimpleNamespace(to_dict=lambda: source), {},
-    ))
     return phase, calls, job_id
 
 
 def _connect(output, *, submit=False, job_id=None):
     return daily_remote.observation_job(
-        {"observation": {}}, {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0},
+        {"observation": {}},
+        {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0, "trigger_time_utc": "2026-11-22T08:59:00"},
         output, "wxt", ("01709322835",), {"01709322835": "CMOS1"},
         job_id=job_id, submit_missing=submit, wait=False, ssh_password=False,
     )
@@ -124,13 +125,13 @@ def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
     }
 
 
-
 def test_tapipeline_submits_and_attaches_to_the_same_job(tmp_path, wxt_job):
     from jinwu.ep import TApipeline, TAPipeline
 
     phase, calls, job_id = wxt_job
     config = {
-        "target": {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0},
+        "target": {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0,
+                   "trigger_time_utc": "2026-11-22T08:59:00"},
         "observation": {
             "wxt_obsids": ["01709322835"],
             "wxt_cmos": {"01709322835": 1},
@@ -149,3 +150,45 @@ def test_tapipeline_submits_and_attaches_to_the_same_job(tmp_path, wxt_job):
     assert review["pending"][0]["state"] == "needs_review"
     assert review["pending"][0]["job_id"] == job_id
     assert calls == {"submit": 1, "attach": 1, "download": 1}
+
+
+
+@pytest.mark.parametrize("pipeline", ["wxt", "fxt"])
+def test_remote_dry_run_builds_upstream_request(tmp_path, monkeypatch, capsys, pipeline):
+    from jinwu.ep.daily import main
+
+    config = tmp_path / "remote.toml"
+    config.write_text("""
+[target]
+name = "Target"
+ra_deg = 1.0
+dec_deg = 2.0
+trigger_time_utc = "2026-11-22T08:59:00"
+
+[remote.wxt]
+obs_id = "01709322835"
+cmos_id = "1"
+
+[remote.wxt.options]
+review_regions = true
+
+[remote.fxt.options]
+review_pileup = "always"
+""")
+
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("dry-run must not create a remote client")
+
+    monkeypatch.setattr(daily_remote, "_client", unexpected_connection)
+    assert main(["submit", str(config), "--pipeline", pipeline, "--dry-run"]) == 0
+    request = json.loads(capsys.readouterr().out)
+    assert request["pipeline"] == pipeline
+    assert request["source"]["name"] == "Target"
+    assert request["source"]["ra"] == 1.0
+    assert request["source"]["dec"] == 2.0
+    assert request["source"]["t0"] == "2026-11-22T08:59:00"
+    if pipeline == "wxt":
+        assert request["source"]["observations"][0]["obs_id"] == "01709322835"
+        assert request["submit_kwargs"] == {"review_regions": True}
+    else:
+        assert request["submit_kwargs"] == {"review_pileup": "always"}

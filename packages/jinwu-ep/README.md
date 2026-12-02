@@ -21,7 +21,7 @@ independent `output_root` so products do not land beside the input observation.
 
 ```bash
 conda activate hea
-python -m pip install -e ./packages/jinwu -e './packages/jinwu-ep[remote]'
+python -m pip install -e ./packages/jinwu -e ./packages/jinwu-ep
 ```
 
 `observe` 从指定的数据目录定位观测，自动把能谱拟合、计数和通量光变写入输出目录。
@@ -284,11 +284,12 @@ FXT 各观测单独比较候选，每个时间段联合 A/B 时共享该段的�
 
 ## 通过 eptools 提交 WXT / FXT
 
-```bash
-python -m pip install -e './packages/jinwu-ep[remote]'
-```
+安装 `jinwu-ep` 会同时安装远端客户端 `eptatools`，在 Python 中以 `eptools` 导入。
+同一份分析配置可用 `TApipeline(...).run(submit_missing=True, wait=False)` 或
+`jinwu-ep run target.toml --submit-missing --no-wait` 提交缺少本地产物的仪器任务。
+分析报告会记录任务 UUID，后续沿用输出目录并以 `resume=True` 或 `--resume` 继续。
 
-在 `remote.toml` 填写通用的目标信息和所需仪器。以下观测号、坐标和时刻仅用于
+如果只需要提交处理任务，在 `remote.toml` 填写通用的目标信息和所需仪器。以下观测号、坐标和时刻仅用于
 演示参数，实际提交前换成目标值。若处理普通定点观测，则将 `[remote.wxt]`
 改为只填写一个 `obs_id` 和 `cmos_id`，并删除各 `[[remote.wxt.observations]]`。
 
