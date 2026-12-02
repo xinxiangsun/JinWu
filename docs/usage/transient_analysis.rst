@@ -65,7 +65,7 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
 * **恢复已有任务和取回产物。** 将 eptools UUID 写入 ``[observation.jobs]`` 的
   ``wxt`` 或 ``fxt`` 字段，沿用原参数和输出目录。任务若等待区域或堆积复核，
   ``result["pending"]`` 记录任务和状态。例如，向 WXT 任务提交复核文件可用
-  ``jinwu-ep resume wxt JOB_ID --review-file regions.json``，FXT 使用 ``fxt``。
+  ``jinwu-ep resume wxt JOB_ID --review-file background.reg``，FXT 使用 ``fxt``。
   再用 ``pipeline.run(resume=True)`` 或 ``jinwu-ep run target.toml --resume`` 继续，
   完成的产物会自动取回。
 
