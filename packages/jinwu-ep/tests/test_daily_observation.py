@@ -91,3 +91,34 @@ def test_disconnected_launch_requires_explicit_job_id(tmp_path, wxt_job):
     phase.state = "completed"
     assert _connect(tmp_path, job_id=job_id)[0].is_dir()
     assert calls["submit"] == 1
+
+
+def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
+    from jinwu.ep import observe
+    from jinwu.ep.daily import main
+
+    archive = tmp_path / "empty-archive"
+    archive.mkdir()
+    api = observe(
+        "01709322835", instrument="wxt", ra_deg=1, dec_deg=2, cmos=1,
+        data_root=archive, output=tmp_path / "api", spectral_models="powerlaw_fixed_gal",
+        lightcurve_model="broken_powerlaw", observable="flux",
+    )
+    assert api["status"] == "waiting_for_input"
+    assert api["pending"][0]["state"] == "missing_local_products"
+    assert not capsys.readouterr().out
+    assert json.loads((tmp_path / "api" / "observation_result.json").read_text()) == api
+
+    code = main([
+        "observe", "--instrument", "wxt", "--obsid", "01709322835", "--ra", "1", "--dec", "2",
+        "--cmos", "1", "--data-root", str(archive), "--output", str(tmp_path / "cli"),
+        "--spectral-model", "powerlaw_fixed_gal", "--lightcurve-model", "broken_powerlaw",
+        "--observable", "flux",
+    ])
+    assert code == 1
+    cli_path = tmp_path / "cli" / "observation_result.json"
+    cli = json.loads(cli_path.read_text())
+    assert str(cli_path) in capsys.readouterr().out
+    assert {key: value for key, value in cli.items() if key != "report"} == {
+        key: value for key, value in api.items() if key != "report"
+    }

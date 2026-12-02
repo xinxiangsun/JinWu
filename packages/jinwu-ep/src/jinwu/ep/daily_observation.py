@@ -232,7 +232,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
     Job state is always reused from the selected output. The resume parameter
     controls the downstream daily command workspace.
     """
-    from .daily import _path
+    from .observation import _path
     from jinwu.core.products import write_json
 
     observation = config["observation"]

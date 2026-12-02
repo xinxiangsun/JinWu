@@ -25,11 +25,32 @@ python -m pip install -e ./packages/jinwu -e './packages/jinwu-ep[remote]'
 ```
 
 `observe` 从指定的数据目录定位观测，自动把能谱拟合、计数和通量光变写入输出目录。
-例如对 EP261122b 的 Larry WXT 产品，比较两个谱模型，并给通量曲线拟合折断幂律：
+在使用 `hea` Python 内核的 Jupyter Notebook 中，直接导入并运行：
+
+```python
+from jinwu.ep import observe
+
+result = observe(
+    "01709322835",
+    instrument="wxt",
+    ra_deg=17.796,
+    dec_deg=1.79,
+    data_root="/path/to/archive",
+    output="analysis/EP261122b",
+    spectral_models=["powerlaw_fixed_gal", "powerlaw_free_nh"],
+    lightcurve_model="broken_powerlaw",
+    observable="flux",
+)
+result["status"], result["products"], result["temporal_fits"]
+```
+
+`observe()` 返回与 `observation_result.json` 同内容的字典，`result["report"]` 提供其路径。
+本地缺数据或任务暂停时，可查看 `result["pending"]`。
+在终端用同一流程执行同样的分析时，使用另一个输出目录：
 
 ```bash
 jinwu-ep observe --instrument wxt --obsid 01709322835 --ra 17.796 --dec 1.79 \
-  --data-root /path/to/archive --output analysis/EP261122b \
+  --data-root /path/to/archive --output analysis/EP261122b_cli \
   --spectral-model powerlaw_fixed_gal --spectral-model powerlaw_free_nh \
   --lightcurve-model broken_powerlaw --observable flux
 ```

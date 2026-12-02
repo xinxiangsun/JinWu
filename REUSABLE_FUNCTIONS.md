@@ -185,3 +185,4 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `resolve_daily_fit_options` | `packages/jinwu-ep/src/jinwu/ep/daily_fit.py` | 验证每日光谱候选、通量参考模型与信息准则，供本地观测、事件与 Larry 产品入口复用 | 是 |
 | fit_daily_lightcurve | packages/jinwu-ep/src/jinwu/ep/daily_lightcurve.py | 拟合 EP 日常计数率或通量曲线中的分箱时间模型并保存诊断、预测与 PNG | 是 |
 | `prepare_observation` | `packages/jinwu-ep/src/jinwu/ep/daily_observation.py` | 按 EP 观测号查找本地 FITS 或 Larry 归档，续接 eptools 任务并核对下载产物身份，供日常分析入口复用 | 是 |
+| `observe` | `packages/jinwu-ep/src/jinwu/ep/observation.py` | Notebook 与 CLI 共用的按观测号 EP 分析入口，返回流程状态与产物索引 | 是 |

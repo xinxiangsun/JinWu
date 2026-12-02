@@ -17,7 +17,7 @@ from jinwu.core.products import (
 )
 from jinwu.core.time import Time, TimeDelta
 
-from .daily import _path
+from .observation import _path
 
 
 @dataclass(frozen=True)
