@@ -114,7 +114,8 @@ def combine_ta_flux_rows(rows: Sequence[Mapping[str, Any]], *, trigger_time_utc:
     return sorted(absolute, key=lambda row: (row["t_center"], row["instrument"], row["obsid"]))
 
 
-def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | str, *, title: str) -> dict[str, str]:
+def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | str, *, title: str,
+                       formats: Sequence[str] = ("png", "pdf")) -> dict[str, str]:
     """Save normalized rows as JSON/ECSV/CSV and plot WXT/FXT flux with UL arrows.
 
     Missing intervals stay missing; upper-limit confidence/provenance remains
@@ -171,7 +172,7 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
     ax.legend(frameon=False)
     ax.grid(alpha=0.18, which="major")
     fig.tight_layout()
-    products.update({f"plot_{key}": str(path) for key, path in save_figure(fig, output / "flux_curve", ("png", "pdf")).items()})
+    products.update({f"plot_{key}": str(path) for key, path in save_figure(fig, output / "flux_curve", formats).items()})
     plt.close(fig)
     return products
 
@@ -184,12 +185,14 @@ class TAPipeline:
     external evidence for a physical identification.
     """
     def __init__(self, input_data: TAInput, *, wxt_config: InstrumentConfig | None = None,
-                 fxt_options: Mapping[str, Any] | None = None, wxt_options: Mapping[str, Any] | None = None):
+                 fxt_options: Mapping[str, Any] | None = None, wxt_options: Mapping[str, Any] | None = None,
+                 flux_plot_formats: Sequence[str] = ("png", "pdf")):
         self.input = input_data
         self.wxt_config = wxt_config or WXT()
         self.fxt_options = dict(fxt_options or {})
         self.wxt_options = dict(wxt_options or {})
         self.wxt_pipelines: dict[int, WXTPointingPipeline] = {}
+        self.flux_plot_formats = tuple(flux_plot_formats)
         if not input_data.wxt and input_data.fxt is None:
             raise ValueError("TA needs at least one WXT or FXT input")
         if not np.isfinite(input_data.ra_deg) or not 0 <= input_data.ra_deg < 360 or not np.isfinite(input_data.dec_deg) or not -90 <= input_data.dec_deg <= 90:
@@ -324,7 +327,10 @@ class TAPipeline:
                        extra_nh_interpretation=("not_applicable_bare_thermal" if bare_thermal else
                                                "local_stellar_absorption" if stellar_thermal else
                                                "observer_frame_effective" if self.input.redshift is None else "at_provided_redshift"))
-        result.products.update(save_ta_flux_curve(result.flux_rows, output / "combined", title=self.input.target_id))
+        result.products.update(save_ta_flux_curve(
+            result.flux_rows, output / "combined",
+            title=self.input.target_id, formats=self.flux_plot_formats,
+        ))
         statuses = [child.status for child in result.wxt_results]
         if result.fxt_result is not None:
             statuses.append(result.fxt_result.status)

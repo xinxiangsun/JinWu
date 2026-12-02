@@ -180,3 +180,5 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `load_galactic_absorption_cache` | `packages/jinwu/src/jinwu/core/galactic.py` | 只读加载并按 schema/service/算法/equinox/坐标校验既有银河吸收缓存，要求总柱密度与 TBabs 值有限为正；供 TA 共享拟合复用 | 是 |
 | `save_flux_curve` | `packages/jinwu/src/jinwu/core/products.py` | 统一通量曲线数据与科学/quicklook 绘图；`upper_limits`、`single_panel_without_quicklook`、`xlabel`/`ylabel`/`xlog` 为 opt-in，默认保持 WXT 旧双面板与普通点样式 | 是 |
 | `build_wxt_spectrum_manifest` | `packages/jinwu-ep/src/jinwu/ep/wxt/pipeline.py` | 构造 WXT 单 bundle 的 DataFile/SpectrumBundle/Manifest，供 WXT pipeline 与 TA 共享拟合复用；DataFile detector 元数据显式控制 | 是 |
+| `run_products` / `replot_products` | `packages/jinwu-ep/src/jinwu/ep/daily_products.py` | 审计并拟合 Larry 现成 WXT T100 谱、校准校正光变；从已保存数组和标定无拟合重分箱 | 是 |
+| `fit_daily_models` | `packages/jinwu-ep/src/jinwu/ep/daily_fit.py` | 对已准备的 EP 谱比较六个幂律、折断幂律和吸收候选，分别保留参考与采用模型，供现成产品与事件入口复用 | 是 |

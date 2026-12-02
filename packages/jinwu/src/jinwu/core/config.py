@@ -176,6 +176,7 @@ class FitConfig:
     candidate_keys: tuple[str, ...] | None = None
     selection_metric: str = "aicc"
     comparison_intervals: tuple[str, ...] = ("pipeline", "t100", "t90")
+    reference_model: str | None = None
 
     def __post_init__(self) -> None:
         try:

@@ -920,7 +920,7 @@ def fit_xray_models_bxa(
                     "zero" if spec.absorption_mode == "zero" else "free"
                 ),
                 galactic_nh_1e22=galactic_nh_1e22,
-                freeze_galactic_nh=True,
+                freeze_galactic_nh=spec.absorption_mode != "free_single",
                 redshift=redshift,
                 prior_specs=per_candidate_priors.get(spec.key),
                 **bxa_kwargs,

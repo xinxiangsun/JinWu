@@ -188,6 +188,7 @@ class FXTPipeline:
         upper_limit_shape: Mapping[str, float] | None = None,
         upper_limit_sigma: float | None = None, selection_metric: str | None = None,
         fit_options: Mapping[str, Any] | None = None,
+        curve_plot_formats: Sequence[str] = ("png", "pdf"),
         xselect_env: Mapping[str, str] | None = None,
     ):
         self.input = input_data
@@ -226,6 +227,7 @@ class FXTPipeline:
             **(fit_options or {}),
         }
         self.xselect_env = dict(xselect_env or {})
+        self.curve_plot_formats = tuple(curve_plot_formats)
         for band in (self.fit_band, self.flux_band):
             if not np.all(np.isfinite(band)) or len(band) != 2 or not 0 < band[0] < band[1]:
                 raise ValueError("Energy bands must be increasing positive keV pairs")
@@ -477,7 +479,7 @@ class FXTPipeline:
         if result.flux_rows:
             products = save_flux_curve(
                 FluxCurveResult(tuple(flux_points)), output / "flux_curve",
-                formats=("png", "pdf"), dpi=200, figsize=(7, 4.5),
+                formats=self.curve_plot_formats, dpi=200, figsize=(7, 4.5),
                 title=f"{self.input.target_id} — FXT",
                 xlabel="Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]",
                 ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"
@@ -532,7 +534,7 @@ class FXTPipeline:
             plots = plot_net_lightcurve(curve, base, title=f"{spectrum.obsid} {spectrum.module}",
                                        timezero=t0 if self.input.trigger_time_utc else None,
                                        timezero_obj=Time(self.input.trigger_time_utc, format="isot", scale="utc") if self.input.trigger_time_utc else None,
-                                       formats=("png", "pdf"))
+                                       formats=self.curve_plot_formats)
             for key, path in saved.items():
                 result.products[f"{spectrum.obsid}:{spectrum.module}:count_{key}"] = str(path)
             for path in plots:
@@ -555,7 +557,8 @@ class FXTPipeline:
         base = destination / f"{row['module']}_epoch_count_curve"
         products = save_net_lightcurve(curve, base)
         for path in plot_net_lightcurve(curve, base, title=f"{row['obsid']} {row['module']} observation bin",
-                                       timezero=t0 if self.input.trigger_time_utc else None, formats=("png", "pdf")):
+                                       timezero=t0 if self.input.trigger_time_utc else None,
+                                       formats=self.curve_plot_formats):
             products[f"plot_{path.suffix[1:]}"] = path
         for key, path in products.items():
             result.products[f"{row['obsid']}:{row['segment']}:{row['module']}:epoch_count_{key}"] = str(path)

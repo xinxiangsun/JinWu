@@ -29,6 +29,8 @@ def model_fit_options(config: InstrumentConfig, *, plots: bool = False) -> dict[
         "error_delta_stat": fitting.error_delta_stat,
         "plot_formats": plotting.formats if plotting.enabled else (),
     }
+    if fitting.reference_model is not None:
+        options["reference_model"] = fitting.reference_model
     if plots:
         options["plot_density"] = plotting.dpi
         options["plot_required"] = plotting.enabled and plotting.required

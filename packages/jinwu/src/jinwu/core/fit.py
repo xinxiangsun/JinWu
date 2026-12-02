@@ -208,7 +208,7 @@ class XRayModelSpec:
     key: str
     expression: str
     family: str
-    absorption_mode: Literal["free", "zero", "none"]
+    absorption_mode: Literal["free", "zero", "none", "fixed_gal", "free_single"]
     critical_parameters: tuple[str, ...]
 
 
@@ -254,10 +254,16 @@ class XRayModelComparisonResult:
     absorption_comparisons: dict[str, dict[str, Any]] = field(default_factory=dict)
     comparison_json: str | None = None
     comparison_txt: str | None = None
+    reference_key: str | None = None
 
     @property
     def adopted_fit(self) -> dict[str, Any]:
         return self.candidates[self.adopted_key]
+
+    @property
+    def reference_fit(self) -> dict[str, Any] | None:
+        """The independently selected reference for derived products."""
+        return self.candidates.get(self.reference_key) if self.reference_key else None
 
     def to_dict(self, *, include_candidates: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -289,6 +295,8 @@ class XRayModelComparisonResult:
             "comparison_json": self.comparison_json,
             "comparison_txt": self.comparison_txt,
         }
+        if self.reference_key is not None:
+            payload["reference_key"] = self.reference_key
         if include_candidates:
             payload["candidates"] = {
                 key: _compact_xray_fit(value) for key, value in self.candidates.items()
@@ -333,6 +341,16 @@ _XRAY_MODEL_SPECS: tuple[XRayModelSpec, ...] = (
     ),
 )
 
+# Opt-in candidates with one actual XSPEC absorption component.
+_EXPLICIT_XRAY_MODEL_SPECS = tuple(
+    XRayModelSpec(f"{family}_{mode}", f"tbabs*cflux*{family}", family, mode, critical)
+    for family, critical in (
+        ("powerlaw", ("powerlaw.PhoIndex",)),
+        ("bknpower", ("bknpower.PhoIndx1", "bknpower.BreakE", "bknpower.PhoIndx2")),
+    )
+    for mode in ("fixed_gal", "free_single")
+)
+
 
 def resolve_xray_model_specs(
     *,
@@ -342,8 +360,8 @@ def resolve_xray_model_specs(
 ) -> tuple[XRayModelSpec, ...]:
     """Resolve a deterministic candidate set without importing XSPEC."""
 
-    by_key = {spec.key: spec for spec in _XRAY_MODEL_SPECS}
     if candidate_keys is not None:
+        by_key = {spec.key: spec for spec in (*_XRAY_MODEL_SPECS, *_EXPLICIT_XRAY_MODEL_SPECS)}
         unknown = [key for key in candidate_keys if key not in by_key]
         if unknown:
             raise ValueError(f"Unknown X-ray model candidates: {', '.join(unknown)}")
@@ -1982,22 +2000,33 @@ def _generate_xspec_result(
         statistic = xspec.Fit.statistic
         dof = xspec.Fit.dof
         stat_method = xspec.Fit.statMethod
+    except Exception as exc:
+        warn("fit statistics", exc)
+        result['statistics'] = {}
+    else:
         statdof = statistic / dof if dof > 0 else None
-        null_prob = xspec.Fit.nullhyp
+        stat_text = f"Stat/dof: {stat_method}={statistic:.2f}/{dof}"
+        lines.append(f"{stat_text}={statdof:.2f}" if statdof is not None else stat_text)
 
-        lines.append(f"Stat/dof: {stat_method}={statistic:.2f}/{dof}={statdof:.2f}" if statdof else f"Stat/dof: {stat_method}={statistic:.2f}/{dof}")
-        lines.append(f"Null hypothesis probability: {null_prob:.4f}")
+        null_prob = None
+        if dof > 0:
+            try:
+                probability = float(xspec.Fit.nullhyp)
+                if not 0 <= probability <= 1:
+                    raise ValueError(f"invalid probability {probability}")
+            except Exception as exc:
+                warn("null hypothesis probability", exc)
+            else:
+                null_prob = probability
+                lines.append(f"Null hypothesis probability: {null_prob:.4f}")
 
         result['statistics'] = {
             'method': stat_method,
             'value': statistic,
             'dof': dof,
             'reduced': statdof,
-            'null_hypothesis_probability': null_prob
+            'null_hypothesis_probability': null_prob,
         }
-    except Exception as exc:
-        warn("fit statistics", exc)
-        result['statistics'] = {}
 
     result['text'] = "\n".join(lines)
 
@@ -3068,6 +3097,13 @@ def fit_prepared(
                 group["flux_abs"]["definition"] = "absorption and this group's calibration factor included"
         results["input_files"] = prepared_inputs
         results["warnings"] = warnings_list
+        results["fit_convergence_warnings"] = [
+            line.strip() for line in perform_text.splitlines()
+            if any(fragment in line.lower() for fragment in (
+                "failed to converge", "not converged", "number of trials exceeded",
+                "maximum number of iterations", "fit is not improving",
+            ))
+        ]
         results["error_parameters"] = (
             [int(token) for token in str(command).split()[1:] if token.isdigit()]
             if (calculate_errors and command)
@@ -3345,6 +3381,7 @@ def _compact_xray_fit(result: Mapping[str, Any]) -> dict[str, Any]:
         "channel_count_definition", "information_criterion_kind", "shape_status",
         "effective_statistic_verified", "poisson_flags", "free_parameter_count_definition",
         "effective_statistics_per_spectrum", "effective_statistic_definition",
+        "noticed_energy_ranges", "fit_convergence_warnings", "conversion",
     )
     return {key: result.get(key) for key in keys if key in result}
 
@@ -3431,7 +3468,7 @@ def _candidate_is_well_constrained(
     result: Mapping[str, Any],
 ) -> tuple[bool, list[str]]:
     if result.get("per_group"):
-        problems = []
+        problems = list(result.get("fit_convergence_warnings") or ())
         for group in result["per_group"]:
             group_parameters = dict(group.get("parameters") or {})
             # The shared column is fitted in group 1; linked copies do not have
@@ -3443,13 +3480,15 @@ def _candidate_is_well_constrained(
             problems.extend(f"group {group['group_index']}: {item}" for item in group_problems)
         return not problems, problems
     parameters = result.get("parameters") or {}
-    problems: list[str] = []
+    problems: list[str] = list(result.get("fit_convergence_warnings") or ())
     critical_parameters = list(spec.critical_parameters)
     if spec.family == "double_apec":
         critical_parameters.extend(name for name in parameters
                                    if name.lower().startswith("apec_") and name.endswith((".kT", ".norm")))
     if spec.absorption_mode == "free":
         critical_parameters.append("zTBabs.nH")
+    if spec.absorption_mode == "free_single":
+        critical_parameters.append("TBabs.nH")
     for name in critical_parameters:
         parameter = _parameter_by_name(parameters, name)
         if parameter is None:
@@ -3464,6 +3503,10 @@ def _candidate_is_well_constrained(
             problems.append(f"profile error unavailable for {name}")
         elif not all(math.isfinite(float(item)) and float(item) > 0 for item in (error_low, error_high)):
             problems.append(f"invalid profile error for {name}")
+        elif parameter.get("error_status") not in (None, "ok"):
+            reasons = ", ".join(parameter.get("error_reasons") or ())
+            status = parameter["error_status"]
+            problems.append(f"{name} profile status: {status}" + (f" ({reasons})" if reasons else ""))
         lower = parameter.get("min")
         upper = parameter.get("max")
         scale = max(abs(value), 1.0)
@@ -3533,7 +3576,7 @@ def _absorption_comparisons(
     comparisons: dict[str, dict[str, Any]] = {}
     for family in ("powerlaw", "bbody", "bbpl", "apec", "double_apec", "grbm", "bknpower"):
         free_key = f"{family}_free_nh"
-        zero_key = f"{family}_nh0"
+        zero_key = next((key for key in (f"{family}_nh0", f"{family}_fixed_gal") if key in candidates), None)
         if free_key not in candidates or zero_key not in candidates:
             continue
         free_metric = metrics[free_key]
@@ -3590,6 +3633,8 @@ def _choose_xray_model(
     metrics: Mapping[str, ModelFitMetrics],
     ranking: Sequence[str],
     metric: str,
+    *,
+    prefer_constrained: bool = False,
 ) -> tuple[str, str, list[str]]:
     warnings_list: list[str] = []
 
@@ -3600,8 +3645,15 @@ def _choose_xray_model(
         keys = [key for key in ranking if specs[key].family == family]
         if not keys:
             return None
+        if prefer_constrained:
+            constrained = [key for key in keys if candidates[key]["shape_status"]["status"] == "constrained"]
+            if constrained:
+                keys = constrained
+            best = keys[0]
+            equivalent = [key for key in keys if score(key) - score(best) < 2.0]
+            return min(equivalent, key=lambda key: metrics[key].free_parameters)
         free = next((key for key in keys if specs[key].absorption_mode == "free"), None)
-        zero = next((key for key in keys if specs[key].absorption_mode == "zero"), None)
+        zero = next((key for key in keys if specs[key].absorption_mode in {"zero", "fixed_gal"}), None)
         if free and zero:
             touches_zero, _ = _nh_interval_touches_zero(candidates[free])
             if touches_zero and score(zero) - score(free) <= 2.0:
@@ -3618,9 +3670,10 @@ def _choose_xray_model(
         return raw, "No power-law baseline succeeded; adopted the best available candidate.", warnings_list
 
     adopted = baseline
+    review_rule = " Candidates with supported profile errors are preferred." if prefer_constrained else ""
     reason = (
         f"Adopted the preferred power-law candidate {baseline}; models within "
-        "Delta criterion < 2 were treated as indistinguishable and simplified."
+        "Delta criterion < 2 were treated as indistinguishable and simplified." + review_rule
     )
     baseline_constrained, baseline_problems = _candidate_is_well_constrained(
         specs[baseline], candidates[baseline]
@@ -3662,13 +3715,14 @@ def _write_xray_candidate_summary(
     failure: str | None = None,
 ) -> None:
     lines = [f"候选模型：{spec.key}", f"XSPEC 表达式：{spec.expression}"]
-    if spec.absorption_mode == "none":
-        lines.append("吸收假设：按配置完全不包含银河系或本征吸收。")
-    else:
-        lines.append(
-            "吸收假设：银河系 TBabs 固定；"
-            + ("本征 zTBabs.nH 自由。" if spec.absorption_mode == "free" else "本征 zTBabs.nH 固定为 0。")
-        )
+    assumptions = {
+        "none": "不包含吸收成分。",
+        "free": "银河 TBabs 固定，指定红移处的额外 zTBabs.nH 自由。",
+        "zero": "银河 TBabs 固定，额外 zTBabs.nH 固定为 0。",
+        "fixed_gal": "只包含固定的银河 TBabs。",
+        "free_single": "单一 TBabs.nH 自由，表示观测者系总等效柱密度。",
+    }
+    lines.append(f"吸收假设：{assumptions[spec.absorption_mode]}")
     if failure is not None:
         lines.append(f"拟合失败：{failure}")
     elif result is not None and metrics is not None:
@@ -3754,12 +3808,17 @@ def fit_xray_models(
     absorption_mode: str = "auto",
     candidate_keys: Sequence[str] | None = None,
     selection_metric: str = "aicc",
+    reference_model: str | None = None,
     galactic_nh_1e22: float | None = None,
     redshift: float = 0.0,
     error_delta_stat: float = 1.0,
     **fit_kwargs: Any,
 ) -> XRayModelComparisonResult:
-    """Fit and compare a controlled set of XSPEC X-ray spectral models."""
+    """Fit XSPEC candidates on the same prepared data.
+
+    A reference_model identifies a candidate for derived flux independently
+    of the model adopted by the comparison. Its reference_fit is None if it fails.
+    """
 
     specs_tuple = resolve_xray_model_specs(
         model_class=model_class,
@@ -3767,6 +3826,8 @@ def fit_xray_models(
         candidate_keys=candidate_keys,
     )
     specs = {spec.key: spec for spec in specs_tuple}
+    if reference_model is not None and reference_model not in specs:
+        raise ValueError("reference_model must be among candidate_keys")
     output = Path(outdir).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
     candidates: dict[str, dict[str, Any]] = {}
@@ -3805,7 +3866,7 @@ def fit_xray_models(
                 ),
                 error_delta_stat=float(error_delta_stat),
                 galactic_nh_1e22=galactic_nh_1e22,
-                freeze_galactic_nh=True,
+                freeze_galactic_nh=spec.absorption_mode != "free_single",
                 redshift=redshift,
                 **fit_kwargs,
             )
@@ -3819,6 +3880,8 @@ def fit_xray_models(
             result["model_key"] = spec.key
             result["model_family"] = spec.family
             result["absorption_mode"] = spec.absorption_mode
+            if metrics.dof == 0:
+                result.setdefault("fit_convergence_warnings", []).append("No positive fit degrees of freedom")
             result["shape_status"] = _xray_shape_diagnostics(spec, result)
             result["derived_parameters"] = {}
             if spec.family == "bbody":
@@ -3881,9 +3944,12 @@ def fit_xray_models(
     )
     warning_messages.extend(metric_warnings)
     adopted_key, adopted_reason, selection_warnings = _choose_xray_model(
-        specs, candidates, metrics, ranking, effective_metric
+        specs, candidates, metrics, ranking, effective_metric,
+        prefer_constrained=any(spec.absorption_mode == "free_single" for spec in specs_tuple),
     )
     warning_messages.extend(selection_warnings)
+    if reference_model in failures:
+        warning_messages.append(f"Reference candidate {reference_model} failed: {failures[reference_model]}")
     absorption = _absorption_comparisons(candidates, metrics)
     for key, result in candidates.items():
         result["metrics"] = {
@@ -3924,6 +3990,7 @@ def fit_xray_models(
         selection_metric=effective_metric,
         warnings=tuple(warning_messages),
         absorption_comparisons=absorption,
+        reference_key=reference_model,
     )
     json_path = output / "model_comparison.json"
     text_path = output / "model_comparison.txt"
@@ -3942,6 +4009,7 @@ def fit_xray_models(
         f"Adopted model: {adopted_key}",
         f"Reason: {adopted_reason}",
         f"Ranking metric: {effective_metric}",
+        *([f"Reference model: {reference_model}"] if reference_model else []),
         profile_error_line,
         f"Profile error delta statistic: {error_metadata['error_delta_stat']:g}",
         "",

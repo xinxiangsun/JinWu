@@ -28,6 +28,12 @@ classifiers = [
     "Development Status :: 3 - Alpha"
 ]
 
+[project.optional-dependencies]
+remote = ["eptatools>=0.4,<0.5"]
+
+[project.scripts]
+jinwu-ep = "jinwu.ep.daily:main"
+
 [project.urls]
 Homepage = "https://github.com/xinxiangsun/jinwu"
 Repository = "https://github.com/xinxiangsun/jinwu"
