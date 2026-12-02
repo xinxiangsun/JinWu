@@ -102,7 +102,7 @@ def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
     archive.mkdir()
     api = observe(
         "01709322835", instrument="wxt", ra_deg=1, dec_deg=2, cmos=1,
-        data_root=archive, output=tmp_path / "api", spectral_models="powerlaw_fixed_gal",
+        data_root=archive, output=tmp_path / "api", spectral_models="powerlaw_fixed_gal", cloud=False,
         lightcurve_model="broken_powerlaw", observable="flux",
     )
     assert api["status"] == "waiting_for_input"
@@ -114,7 +114,7 @@ def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
         "observe", "--instrument", "wxt", "--obsid", "01709322835", "--ra", "1", "--dec", "2",
         "--cmos", "1", "--data-root", str(archive), "--output", str(tmp_path / "cli"),
         "--spectral-model", "powerlaw_fixed_gal", "--lightcurve-model", "broken_powerlaw",
-        "--observable", "flux",
+        "--observable", "flux", "--no-cloud",
     ])
     assert code == 1
     cli_path = tmp_path / "cli" / "observation_result.json"
@@ -135,17 +135,23 @@ def test_tapipeline_submits_and_attaches_to_the_same_job(tmp_path, wxt_job):
         "observation": {
             "wxt_obsids": ["01709322835"],
             "wxt_cmos": {"01709322835": 1},
+            "cloud": True,
         },
     }
     assert TAPipeline is TApipeline
     pipeline = TApipeline(config, output=tmp_path)
-    local_only = pipeline.run(wait=False)
+    local_only = pipeline.run(cloud=False, wait=False)
     assert local_only["pending"][0]["state"] == "missing_local_products"
     assert not calls
-    first = pipeline.run(resume=True, submit_missing=True, wait=False)
+    first = pipeline.run(resume=True, wait=False)
     assert first["pending"][0]["job_id"] == job_id
+    assert "cloud" not in first["request"]["observation"]
     phase.state = "needs_review"
-    review = pipeline.run(resume=True, submit_missing=True, wait=False)
+    local_only = pipeline.run(cloud=False, resume=True, wait=False)
+    assert local_only["pending"][0]["state"] == "missing_local_products"
+    assert local_only["pending"][0]["job_id"] == job_id
+    assert calls == {"submit": 1}
+    review = pipeline.run(cloud=True, resume=True, wait=False)
     assert review["status"] == "waiting_for_input"
     assert review["pending"][0]["state"] == "needs_review"
     assert review["pending"][0]["job_id"] == job_id
@@ -192,3 +198,35 @@ review_pileup = "always"
         assert request["submit_kwargs"] == {"review_regions": True}
     else:
         assert request["submit_kwargs"] == {"review_pileup": "always"}
+
+
+
+def test_cli_cloud_overrides_config_and_preserves_recorded_job(tmp_path, wxt_job):
+    from jinwu.ep.daily import main
+
+    phase, calls, job_id = wxt_job
+    config = tmp_path / "observation.toml"
+    config.write_text("""
+[target]
+name = "Target"
+ra_deg = 1.0
+dec_deg = 2.0
+trigger_time_utc = "2026-11-22T08:59:00"
+output = "results"
+
+[observation]
+wxt_obsids = ["01709322835"]
+wxt_cmos = {"01709322835" = 1}
+cloud = false
+""")
+    args = ["run", str(config), "--no-wait"]
+    assert main([*args, "--cloud"]) == 1
+    assert calls == {"submit": 1}
+    phase.state = "needs_review"
+    assert main([*args, "--resume", "--no-cloud"]) == 1
+    assert calls == {"submit": 1}
+    assert main([*args, "--resume", "--submit-missing"]) == 1
+    report = json.loads((tmp_path / "results" / "observation_result.json").read_text())
+    assert report["pending"][0]["state"] == "needs_review"
+    assert report["pending"][0]["job_id"] == job_id
+    assert calls == {"submit": 1, "attach": 1, "download": 1}

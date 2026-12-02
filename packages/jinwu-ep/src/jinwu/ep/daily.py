@@ -28,7 +28,7 @@ def _observe(args):
         reference_model=args.reference_model, selection_metric=args.selection_metric,
         lightcurve_model=args.lightcurve_model, observable=args.observable,
         time_min_s=args.time_min, time_max_s=args.time_max, job_id=args.job_id,
-        submit_missing=args.submit_missing, wait=not args.no_wait,
+        cloud=args.cloud, submit_missing=args.submit_missing, wait=not args.no_wait,
         ssh_password=args.ssh_password, resume=args.resume,
     )
     return _print_observation(report)
@@ -36,7 +36,10 @@ def _observe(args):
 
 def _add_acquisition_arguments(parser):
     parser.add_argument("--resume", action="store_true", help="Continue in the same output directory and reuse recorded jobs")
-    parser.add_argument("--submit-missing", action="store_true", help="Request processing for missing observations via eptools")
+    cloud = parser.add_mutually_exclusive_group()
+    cloud.add_argument("--cloud", action=argparse.BooleanOptionalAction, default=None,
+                       help="Submit missing observations via eptools, or stay local with --no-cloud")
+    cloud.add_argument("--submit-missing", action="store_true", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--no-wait", action="store_true", help="Check saved jobs without waiting")
     parser.add_argument("--ssh-password", action="store_true", help="Prompt for the SSH password when connecting")
 
@@ -70,7 +73,7 @@ def _register_observe(subparsers):
 
 def _run(args):
     result = run_config(
-        args.config, output=args.output, submit_missing=args.submit_missing,
+        args.config, output=args.output, cloud=args.cloud, submit_missing=args.submit_missing,
         wait=not args.no_wait, ssh_password=args.ssh_password, resume=args.resume,
     )
     if result.observation is not None:

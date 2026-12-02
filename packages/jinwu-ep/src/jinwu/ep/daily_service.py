@@ -30,7 +30,8 @@ def run_config(
     *,
     output: str | Path | None = None,
     resume: bool = False,
-    submit_missing: bool = False,
+    cloud: bool | None = None,
+    submit_missing: bool | None = None,
     wait: bool = True,
     ssh_password: bool = False,
     source: bool = False,
@@ -40,7 +41,8 @@ def run_config(
 
     Relative paths resolve from the TOML directory or from the current working
     directory for a mapping. Source mode also writes the common evolution
-    products. Remote submission requires explicit opt-in.
+    products. Use cloud=True to submit missing products via eptools, or
+    cloud=False to stay local. The observation.cloud setting is a default.
     """
     if isinstance(config, Mapping):
         base = Path.cwd()
@@ -57,8 +59,16 @@ def run_config(
     else:
         raise ValueError("Set [target].output or pass --output")
 
-    acquisition = dict(submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
-                       resume=resume, wxt_pipelines=wxt_pipelines)
+    configured_cloud = config.get("observation", {}).get("cloud")
+    if any(value is not None and type(value) is not bool for value in (cloud, configured_cloud)):
+        raise ValueError("cloud must be a boolean")
+    if cloud is not None and submit_missing is not None and cloud != submit_missing:
+        raise ValueError("cloud and submit_missing have conflicting values")
+    if cloud is None and submit_missing is None:
+        cloud = configured_cloud
+    submit_missing = cloud if cloud is not None else bool(submit_missing)
+    acquisition = dict(submit_missing=submit_missing, local_only=cloud is False,
+                       wait=wait, ssh_password=ssh_password, resume=resume, wxt_pipelines=wxt_pipelines)
     if source or "transient" in config or "wxt_events" in config:
         report = _run_source(config, target, base, output, **acquisition)
         return DailyRun(int(report["status"] != "completed"), observation=report)
@@ -67,7 +77,7 @@ def run_config(
         return DailyRun(int(report["status"] != "completed"), observation=report)
     curve = _lightcurve_options(config)
     if submit_missing:
-        raise ValueError("--submit-missing requires an [observation] configuration")
+        raise ValueError("--cloud requires an [observation] configuration")
     if "events" not in config:
         result = _run_ta(config, target, base, output, resume)
         fits = _fit_curves(curve, _ta_curves(result, target, curve), output)
@@ -90,7 +100,7 @@ def run_config(
     return DailyRun(int(bool(status) or _curves_incomplete(fits)))
 
 
-def _run_source(config, target, base, output, *, submit_missing, wait, ssh_password, resume, wxt_pipelines):
+def _run_source(config, target, base, output, *, submit_missing, local_only, wait, ssh_password, resume, wxt_pipelines):
     config["observation"] = dict(config.get("observation", {}))
     transient = dict(config.get("transient", {}))
     if transient.keys() - {"fxt", "joint_flux_fit"}:
@@ -105,7 +115,7 @@ def _run_source(config, target, base, output, *, submit_missing, wait, ssh_passw
         raise ValueError("Select WXT region events or observation discovery for this analysis")
     config["transient"] = transient
     return _run_observation(
-        config, target, base, output, submit_missing=submit_missing,
+        config, target, base, output, submit_missing=submit_missing, local_only=local_only,
         wait=wait, ssh_password=ssh_password, resume=resume, wxt_pipelines=wxt_pipelines,
     )
 
@@ -284,7 +294,7 @@ def _curves_incomplete(results):
 
 
 def _run_observation(config, target, base, output, *,
-                     submit_missing=False, wait=True, ssh_password=False, resume=False,
+                     submit_missing=False, local_only=False, wait=True, ssh_password=False, resume=False,
                      wxt_pipelines=None):
     from jinwu.core.products import jsonable, write_json
     from .daily_fit import resolve_daily_fit_options
@@ -307,6 +317,7 @@ def _run_observation(config, target, base, output, *,
     # already produced fits from reuse with different science settings.
     observation = dict(config["observation"])
     observation.pop("jobs", None)
+    observation.pop("cloud", None)
     for key in ("data_root", "wxt_data_root", "fxt_data_root"):
         if key in observation:
             observation[key] = str(resolve_path(observation[key], base))
@@ -330,7 +341,7 @@ def _run_observation(config, target, base, output, *,
     if previous and (not resume or previous["request"] != request):
         raise ValueError("Use --resume with the original analysis settings or choose a new output directory")
     prepared = prepare_observation(
-        config, target, base, output, submit_missing=submit_missing,
+        config, target, base, output, submit_missing=submit_missing, local_only=local_only,
         wait=wait, ssh_password=ssh_password, resume=resume,
     )
     resolved = prepared["config"]

@@ -34,7 +34,8 @@ def observe(
     time_min_s: float | None = None,
     time_max_s: float | None = None,
     job_id: str | None = None,
-    submit_missing: bool = False,
+    cloud: bool | None = None,
+    submit_missing: bool | None = None,
     wait: bool = True,
     ssh_password: bool = False,
     resume: bool = False,
@@ -52,8 +53,10 @@ def observe(
     seconds relative to the curve's reference time. With no light-curve
     model the pipeline still produces its ordinary tables and plots.
 
-    `job_id` attaches to a known eptools job. `submit_missing` explicitly
-    allows new remote work. Set `wait=False` to check a job and return
+    `cloud=True` allows eptools to submit missing observations.
+    `cloud=False` uses local products, including verified downloads.
+    `job_id` attaches to a known eptools job when cloud access is enabled or unspecified.
+    Set `wait=False` to check a job and return
     without polling. Use `resume=True` and the original analysis settings
     when continuing in the same output directory.
 
@@ -95,6 +98,6 @@ def observe(
                   "time_min_s": time_min_s, "time_max_s": time_max_s} if lightcurve_model else {}
     config = {"target": target, "observation": observation, "fit": spectral, "lightcurve": lightcurve}
     return run_config(
-        config, output=output, submit_missing=submit_missing,
+        config, output=output, cloud=cloud, submit_missing=submit_missing,
         wait=wait, ssh_password=ssh_password, resume=resume,
     ).observation

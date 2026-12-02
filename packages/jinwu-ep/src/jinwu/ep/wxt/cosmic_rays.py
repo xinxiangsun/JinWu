@@ -1,7 +1,9 @@
-"""WXT single-frame diagnostics adapted from EPTA ``cosmicray2.py``.
+"""WXT single-frame diagnostics based on EPTA ``cosmicray2.py``.
 
-The local reference is ``/home/xinxiang/research/epta/cosmicray2.py``:
-match TIME/X/Y/PI to CMOSFRAM, screen source frame counts, inspect RAWXY.
+Method also in EPTools ``utils.check_cosmic_ray`` (Copyright (c) 2024 LAujust, MIT):
+https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/EPTools/utils.py#L332
+See the distributed ``LICENSE-EPTools.txt`` and ``NOTICE``.
+Match TIME/X/Y/PI to CMOSFRAM, screen source frame counts, inspect RAWXY.
 Screening alone never removes events or establishes a cosmic-ray origin.
 """
 
@@ -35,7 +37,7 @@ def screen_cosmic_ray_frames(
     result = {"status": "missing_cmosfram", "screening_threshold": int(threshold),
               "confirmed_frames": list(map(int, confirmed_frames)),
               "screening_is_classification": False, "outputs": {},
-              "reference": "EPTA cosmicray2.py; TIME/X/Y/PI to CMOSFRAM; RAWXY review"}
+              "reference": "EPTools utils.check_cosmic_ray (MIT); EPTA cosmicray2.py; TIME/X/Y/PI to CMOSFRAM; RAWXY review"}
     if unfiltered_event is None:
         result["reason"] = "No unfiltered event product containing CMOSFRAM"
         result["requires_review"] = bool(confirmed_frames)

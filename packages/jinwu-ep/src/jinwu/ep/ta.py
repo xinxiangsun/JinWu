@@ -1,4 +1,9 @@
-"""Public source configuration and prepared-observation entry for EP."""
+"""Public source configuration and prepared-observation entry for EP.
+
+Workflow reference: EPTools EPTA (Copyright (c) 2024 LAujust, MIT).
+https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/EPTools/ta.py#L99
+Attribution and license are included in ``NOTICE`` and ``LICENSE-EPTools.txt``.
+"""
 
 from __future__ import annotations
 
@@ -57,19 +62,24 @@ class TApipeline(PreparedTA):
         *,
         overwrite: bool = False,
         resume: bool = False,
-        submit_missing: bool = False,
+        cloud: bool | None = None,
+        submit_missing: bool | None = None,
         wait: bool = True,
         ssh_password: bool = False,
     ) -> TAResult | dict[str, Any]:
-        """Run analysis, optionally resuming the output or acquiring missing products."""
+        """Run analysis. Set cloud=True to submit missing observations via eptools.
+
+        Set cloud=False to use only local products, including verified downloads.
+        The observation.cloud setting applies when no Python override is given.
+        """
         if isinstance(self.input, TAInput):
-            if submit_missing or not wait or ssh_password:
+            if cloud or submit_missing or not wait or ssh_password:
                 raise ValueError("Remote acquisition options require a source observation configuration")
             return super().run(overwrite=overwrite or resume)
 
         result = run_config(
             self.input, output=self._configured_output, resume=resume or overwrite,
-            submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
+            cloud=cloud, submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
             source=True, wxt_pipelines=self.wxt_pipelines,
         )
         return result.observation

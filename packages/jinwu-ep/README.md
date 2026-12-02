@@ -77,8 +77,8 @@ jinwu-ep observe --instrument wxt --obsid 01709322835 --ra 17.796 --dec 1.79 \
   使用和排除的时间箱、预测表和 PNG。多仪器联合通量表采用共同时间参考。
   WXT 归档曲线和 TA 曲线分别拟合，FXT 净计数曲线按 A/B 分开拟合。
 
-本地无产品时可用 `--name` 和 `--job-id` 续用已有 eptools 任务，或明确加
-`--submit-missing` 请求处理。WXT 远端提交需明确 CMOS 和触发时刻。FXT 的远端客户端
+本地缺产品时加 `--cloud` 请求处理。已有任务可用 `--name` 和 `--job-id` 恢复。
+加 `--no-cloud` 时只使用本地数据及已验证的下载。WXT 远端提交需明确 CMOS 和触发时刻。FXT 的远端客户端
 按目标坐标和触发时刻查询，取回后再核对请求中的观测号。任务进入区域/堆积复核或等待验证码时，
 输出报告保留任务 ID 和状态。复核后沿用原分析参数与目录，加 `--resume` 继续。
 默认等当前远端阶段结束，`--no-wait` 可在检查状态后返回。
@@ -124,8 +124,8 @@ result["evolution"]
 
 `TApipeline` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
 可用的光子指数和吸收柱密度。CLI 使用 `jinwu-ep run target.toml`，在配置中加入
-`[transient]` 或 `[transient.fxt]`。本地目录可按仪器指定，或通过
-`run(submit_missing=True, wait=False)` 请求处理缺少的观测。
+`[transient]` 或 `[transient.fxt]`。本地目录可按仪器指定。
+在 Notebook 用 `run(cloud=True)` 请求处理缺少的观测，用 `run(cloud=False)` 仅使用本地数据。
 [完整配置和架构](../../docs/usage/transient_analysis.rst)
 
 ## 日常光谱模型
@@ -285,9 +285,10 @@ FXT 各观测单独比较候选，每个时间段联合 A/B 时共享该段的�
 ## 通过 eptools 提交 WXT / FXT
 
 安装 `jinwu-ep` 会同时安装远端客户端 `eptatools`，在 Python 中以 `eptools` 导入。
-同一份分析配置可用 `TApipeline(...).run(submit_missing=True, wait=False)` 或
-`jinwu-ep run target.toml --submit-missing --no-wait` 提交缺少本地产物的仪器任务。
-分析报告会记录任务 UUID，后续沿用输出目录并以 `resume=True` 或 `--resume` 继续。
+同一份分析配置只需切换 `cloud`。Notebook 使用 `TApipeline(...).run(cloud=True)`，
+终端使用 `jinwu-ep run target.toml --cloud`，或在 TOML 的 `[observation]` 设 `cloud = true`。
+启用后为缺少本地产物的观测提交任务。`cloud=False` 和 `--no-cloud` 只使用本地数据及已验证的下载。
+分析报告会记录任务 UUID，后续沿用输出目录及 `cloud` 设置，并以 `resume=True` 或 `--resume` 继续。
 
 如果只需要提交处理任务，在 `remote.toml` 填写通用的目标信息和所需仪器。以下观测号、坐标和时刻仅用于
 演示参数，实际提交前换成目标值。若处理普通定点观测，则将 `[remote.wxt]`
@@ -415,3 +416,9 @@ APEC表缺失时可以在`WXT(fitting=replace(WXT().fitting, apec_root="/path/ap
 
 当前自动流程针对已有L2/L3定点产品；FXT pile-up处理和slew时变响应保留为代办，
 本入口不自动生成校准后的挖孔响应或重建slew响应。
+
+## EPTools 署名
+
+WXT 单帧筛查参考 EPTools 的 `utils.check_cosmic_ray`，源级流程参考其 EPTA。
+上游署名为 Copyright (c) 2024 LAujust，MIT。完整许可和各引用位置随包分发。
+[MIT 许可](LICENSE-EPTools.txt) · [署名与来源](NOTICE)

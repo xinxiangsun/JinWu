@@ -163,7 +163,7 @@ def _verified_request(destination, target, pipeline, job_id, obsids, detectors):
 
 
 def observation_job(config, target, state_root, pipeline, obsids, detectors, *, job_id,
-                     submit_missing, wait, ssh_password):
+                     submit_missing, wait, ssh_password, local_only=False):
     """Attach/submit once, persist identity, and return verified local results or pause details."""
     import fcntl
     from types import SimpleNamespace
@@ -188,11 +188,16 @@ def observation_job(config, target, state_root, pipeline, obsids, detectors, *, 
             if old_job_id and job_id and job_id != old_job_id:
                 raise ValueError(f"{pipeline.upper()} output already tracks job {old_job_id}. Use a new output.")
             job_id = old_job_id or job_id
-        host = _hosts()[pipeline]
         if state.get("downloaded"):
             job_id = _job_uuid(job_id)
             destination = state_root / "downloads" / pipeline / job_id
             return destination, None, _verified_request(destination, target, pipeline, job_id, obsids, detectors)
+        if local_only:
+            return None, {
+                "pipeline": pipeline, "state": "missing_local_products", "obsids": list(obsids),
+                "job_id": job_id, "message": "Enable cloud processing to continue the recorded job.",
+            }, ()
+        host = _hosts()[pipeline]
         if state and not job_id:
             raise RuntimeError(
                 f"Previous {pipeline.upper()} submission did not record a job ID. "

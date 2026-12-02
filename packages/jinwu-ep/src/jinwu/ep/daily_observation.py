@@ -196,18 +196,18 @@ def _runner_fxt_products(root, obsids, output):
     return output
 
 
-def prepare_observation(config, target, base, output, *, submit_missing=False, wait=False,
+def prepare_observation(config, target, base, output, *, submit_missing=False, local_only=False, wait=False,
                         ssh_password=False, resume=False):
     """Resolve quoted EP observation IDs into the normal daily analysis inputs.
 
-    Job state is always reused from the selected output. The resume parameter
+    Verified downloads may be reused in local-only mode. The resume parameter
     controls the downstream daily command workspace.
     """
     from jinwu.core.products import write_json
 
     observation = config["observation"]
     allowed = {"data_root", "wxt_obsids", "fxt_obsids", "wxt_cmos", "jobs", "infer_target",
-               "galactic_nh_1e22", "group_min", "flux_bin_seconds", "wxt_data_root", "fxt_data_root"}
+               "galactic_nh_1e22", "group_min", "flux_bin_seconds", "wxt_data_root", "fxt_data_root", "cloud"}
     if unknown := set(observation) - allowed:
         raise ValueError(f"Unknown observation fields: {', '.join(sorted(unknown))}")
     requests = {kind: _obsids(observation.get(f"{kind}_obsids", []), f"{kind}_obsids")
@@ -243,8 +243,14 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
         persisted = (state_root / f"{kind}.json").is_file()
         products_root = root
         downloaded = False
-        uses_remote = attached is not None or persisted
-        if not uses_remote and root is not None:
+        uses_remote = not local_only and (attached is not None or persisted)
+        job_options = dict(job_id=attached, submit_missing=submit_missing, wait=wait,
+                           ssh_password=ssh_password, local_only=local_only)
+        job = None
+        if local_only and persisted:
+            job = observation_job(config, resolved_target, state_root, kind, obsids, detectors, **job_options)
+        has_cached_products = job is not None and job[0] is not None
+        if not (uses_remote or has_cached_products) and root is not None:
             if kind == "wxt":
                 larry, name = _local_larry(root, target, obsids, detectors, infer_target=infer_target)
                 found = _wxt_pointings(root, obsids, detectors) if not larry and root.is_dir() else []
@@ -268,10 +274,9 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
             if missing != obsids and not uses_remote:
                 raise ValueError(f"{kind.upper()} local products cover only part of the requested IDs. "
                                  "Use a complete archive or attach a job covering the full selection.")
-            result, status, declared = observation_job(
-                config, resolved_target, state_root, kind, obsids, detectors, job_id=attached,
-                submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
-            )
+            job = observation_job(config, resolved_target, state_root, kind, obsids, detectors, **job_options)
+        if missing and job is not None:
+            result, status, declared = job
             if status:
                 pending.append(status)
                 continue
@@ -291,7 +296,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
             if downloaded:
                 raise ValueError(f"Downloaded FXT products do not cover requested OBS_IDs: {', '.join(missing)}")
             pending.append({"pipeline": kind, "state": "missing_local_products", "obsids": list(missing),
-                            "message": "Set the data root or job UUID, or explicitly allow remote submission."})
+                            "message": "Set a local data root or enable cloud processing for missing products."})
             continue
         if kind == "wxt":
             if larry:

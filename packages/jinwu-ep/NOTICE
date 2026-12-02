@@ -1,0 +1,20 @@
+Third-party attribution for jinwu-ep
+
+EPTools (LAujust/EPTools)
+Copyright (c) 2024 LAujust
+License: MIT (unmodified license text in LICENSE-EPTools.txt)
+Source: https://github.com/LAujust/EPTools
+Reference revision checked: 1a2b6c0fa29da6f843767428c98214a950e4fcfb
+
+- src/jinwu/ep/wxt/cosmic_rays.py: WXT frame matching and inspection
+  follows the method in EPTools.utils.check_cosmic_ray, also used in the
+  original EPTA cosmicray2.py script.
+  https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/EPTools/utils.py#L332
+- src/jinwu/ep/ta.py and the transient analysis guide: workflow reference
+  for the single-target EPTA entry and checks. The guide also compares
+  against the EPTools XSELECT and PyXspec workflows.
+  https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/EPTools/ta.py#L99
+  https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/EPTools/analysis.py
+  https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/EPTools/fit.py
+
+The eptatools distribution (import eptools) is a separate dependency.

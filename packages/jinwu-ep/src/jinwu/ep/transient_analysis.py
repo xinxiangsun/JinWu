@@ -15,11 +15,12 @@ def analyze_transient(
     *,
     output: str | Path | None = None,
     resume: bool = False,
-    submit_missing: bool = False,
+    cloud: bool | None = None,
+    submit_missing: bool | None = None,
     wait: bool = True,
     ssh_password: bool = False,
 ) -> dict[str, Any]:
     """Run the EP source workflow through TApipeline."""
     return TApipeline(config, output=output).run(
-        resume=resume, submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
+        resume=resume, cloud=cloud, submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
     )

@@ -15,6 +15,7 @@ UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
    output = "analysis/EP261122b"
 
    [observation]
+   cloud = false
    wxt_obsids = ["01709322835"]
    fxt_obsids = ["01709322835"]
    wxt_data_root = "data/wxt"
@@ -37,8 +38,9 @@ UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
 
    from jinwu.ep import TApipeline
 
+   cloud = False
    pipeline = TApipeline("target.toml")
-   result = pipeline.run()
+   result = pipeline.run(cloud=cloud)
    result["evolution"]
 
 终端使用 ``jinwu-ep run target.toml``。配置中的相对路径从 TOML 所在目录解析。
@@ -57,18 +59,21 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
   指定共同父目录。WXT 也接受 Larry 归档 ZIP，FXT 可直接选二轮 ``l22`` 产物目录。
   观测号按 11 位字符串传入。已经明确选好输入时，也可直接用 ``[[wxt]]`` 或 ``[fxt]``
   指定该仪器的 ``root``，或者用 ``[wxt_events]`` 指定源和背景事件对。
-* **为缺少产物的观测提交处理。** 安装 ``jinwu-ep`` 时会装入
-  ``eptatools``（Python 导入名 ``eptools``）。在 Notebook 用
-  ``pipeline.run(submit_missing=True, wait=False)``，在终端用
-  ``jinwu-ep run target.toml --submit-missing --no-wait``。WXT 需给出 CMOS 和触发时刻，
-  FXT 按坐标和触发时刻查询并在取回后核对观测号。可混用一台仪器的本地目录和另一台
-  仪器的远端任务。同一仪器一次远端任务需覆盖本次配置选择的观测。
+* **用一个开关选择处理位置。** 安装 ``jinwu-ep`` 时会装入
+  ``eptatools``（Python 导入名 ``eptools``）。把 ``cloud`` 改为 ``True``，
+  即可为缺少产物的观测提交处理。``False`` 使用本地目录和已验证下载，
+  全程离线。也可在 ``[observation]`` 设 ``cloud = true`` 或 ``cloud = false``。
+  Python 的 ``cloud=`` 和 CLI 的 ``--cloud`` / ``--no-cloud`` 优先于 TOML。
+  省略开关时沿用原有的本地查询和已有任务恢复行为。
+  WXT 需提供 CMOS 和触发时刻，FXT 按坐标和触发时刻查询，在取回后核对观测号。
+  可以混用一台仪器的本地目录和另一台仪器的远端任务。同一仪器的远端任务需覆盖
+  本次配置选择的观测。
 * **恢复已有任务和取回产物。** 将 eptools UUID 写入 ``[observation.jobs]`` 的
   ``wxt`` 或 ``fxt`` 字段，沿用原参数和输出目录。任务若等待区域或堆积复核，
   ``result["pending"]`` 记录任务和状态。例如，向 WXT 任务提交复核文件可用
   ``jinwu-ep resume wxt JOB_ID --review-file background.reg``，FXT 使用 ``fxt``。
-  再用 ``pipeline.run(resume=True)`` 或 ``jinwu-ep run target.toml --resume`` 继续，
-  完成的产物会自动取回。
+  再用 ``pipeline.run(cloud=True, resume=True)`` 或 ``jinwu-ep run target.toml --cloud --resume``
+  继续，完成的产物会自动取回。``wait=False`` 或 ``--no-wait`` 可在查询状态后返回。
 
 仪器处理与源级汇总
 ------------------
@@ -117,5 +122,10 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
 物理拟合由对应波段的模型决定。
 
 `eptools <https://pypi.org/project/eptatools/>`__ 提供已支持的远端提交、暂停与下载，
-由 EP 产品获取层调用。`EPTools <https://github.com/LAujust/EPTools>`__ 的 EPTA、
-XSELECT 和 PyXspec 工作流提供单观测的独立对照。
+由 EP 产品获取层调用。
+
+EPTools（Copyright (c) 2024 LAujust，MIT）提供方法和流程参考。源级入口参考 EPTA，
+单观测对照参考其 XSELECT 和 PyXspec 工作流。WXT 单帧筛查参考 EPTools 的
+``utils.check_cosmic_ray`` 方法。JinWu EP 的分发包含署名和完整 MIT 许可文本。
+`EPTools 源码 <https://github.com/LAujust/EPTools/tree/1a2b6c0fa29da6f843767428c98214a950e4fcfb>`__ ·
+`上游 MIT 许可 <https://github.com/LAujust/EPTools/blob/1a2b6c0fa29da6f843767428c98214a950e4fcfb/LICENSE>`__。
