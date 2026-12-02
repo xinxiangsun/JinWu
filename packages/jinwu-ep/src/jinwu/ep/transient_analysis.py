@@ -26,18 +26,15 @@ def analyze_transient(
     wait: bool = True,
     ssh_password: bool = False,
 ) -> dict[str, Any]:
-    """Run the EP source workflow from a Python mapping or a TOML file.
+    """Run the EP source workflow through TApipeline."""
+    from .ta import TApipeline
 
-    Supply `target` (name, ICRS coordinates, optional UTC T0 and redshift),
-    `observation` (WXT and/or FXT IDs plus archives or eptools jobs), and
-    optional `fit` and `lightcurve` policies. `transient.fxt` can select
-    validated region-event re-extraction. `wxt_events` accepts a prepared
-    source/background event pair with explicit intervals.
+    return TApipeline(config, output=output).run(
+        resume=resume, submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
+    )
 
-    Mappings resolve paths from the current directory. TOML paths are
-    relative to the configuration file. The result includes a common-clock
-    evolution table and a PNG in addition to instrument products.
-    """
+
+def _run_source(config, *, output, resume, submit_missing, wait, ssh_password, wxt_pipelines):
     if isinstance(config, Mapping):
         base = Path.cwd()
         config = dict(config)
@@ -71,7 +68,7 @@ def analyze_transient(
         raise ValueError("transient.joint_flux_fit requires a flux lightcurve model")
     return _run_observation(
         config, target, base, output, curve, submit_missing=submit_missing,
-        wait=wait, ssh_password=ssh_password, resume=resume,
+        wait=wait, ssh_password=ssh_password, resume=resume, wxt_pipelines=wxt_pipelines,
     )
 
 

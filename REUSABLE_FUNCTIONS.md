@@ -186,6 +186,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | fit_daily_lightcurve | packages/jinwu-ep/src/jinwu/ep/daily_lightcurve.py | 拟合 EP 日常计数率或通量曲线中的分箱时间模型并保存诊断、预测与 PNG | 是 |
 | `prepare_observation` | `packages/jinwu-ep/src/jinwu/ep/daily_observation.py` | 按 EP 观测号查找本地 FITS 或 Larry 归档，续接 eptools 任务并核对下载产物身份，供日常分析入口复用 | 是 |
 | `observe` | `packages/jinwu-ep/src/jinwu/ep/observation.py` | Notebook 与 CLI 共用的按观测号 EP 分析入口，返回流程状态与产物索引 | 是 |
-| `analyze_transient` | `packages/jinwu-ep/src/jinwu/ep/transient_analysis.py` | 从源与 WXT/FXT 观测配置运行分析并生成共同时间轴的谱演化产物 | 是 |
+| `analyze_transient` | `packages/jinwu-ep/src/jinwu/ep/transient_analysis.py` | 委托 `TApipeline` 运行源分析的兼容函数 | 是 |
 | `spectral_evolution_row` / `collect_ta_spectral_evolution` / `collect_event_spectral_evolution` | `packages/jinwu-ep/src/jinwu/ep/evolution.py` | 从实际采用的 EP 能谱拟合提取时间分段的通量、光子指数及吸收约束 | 是 |
 | `plot_transient_evolution` | `packages/jinwu/src/jinwu/core/transient.py` | 在共同观测者时间轴绘制通量、光子指数和吸收柱密度 | 是 |
+| `TApipeline` | `packages/jinwu-ep/src/jinwu/ep/ta.py` | Notebook 与 CLI 的源级 WXT/FXT 分析入口，接受 TOML、映射及原有 `TAInput`，旧名 `TAPipeline` 作为别名 | 是 |

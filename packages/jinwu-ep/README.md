@@ -115,15 +115,18 @@ observable = "flux"
 ## 同一源的 WXT + FXT 分析
 
 ```python
-from jinwu.ep import analyze_transient
+from jinwu.ep import TApipeline
 
-result = analyze_transient("target.toml", output="analysis/EP261122b")
+pipeline = TApipeline("target.toml", output="analysis/EP261122b")
+result = pipeline.run()
 result["evolution"]
 ```
 
-`analyze_transient` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
+`TApipeline` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
 可用的光子指数和吸收柱密度。CLI 使用 `jinwu-ep run target.toml`，在配置中加入
-`[transient]` 或 `[transient.fxt]`。[完整配置和架构](../../docs/usage/transient_analysis.rst)
+`[transient]` 或 `[transient.fxt]`。本地目录可按仪器指定，或通过
+`run(submit_missing=True, wait=False)` 请求处理缺少的观测。
+[完整配置和架构](../../docs/usage/transient_analysis.rst)
 
 ## 日常光谱模型
 
@@ -353,11 +356,11 @@ SSH 使用本地 SSH 配置和密钥。默认别名为 `epserver`（WXT）和 `s
 obsid、CMOS和源；FXT可包含多次后随。输出目录必须独立于输入目录。
 
 ```python
-from jinwu.ep import TAInput, TAPipeline
+from jinwu.ep import TAInput, TApipeline
 from jinwu.ep.wxt import WXTPointingInput
 from jinwu.ep.fxt import FXTInput
 
-pipeline = TAPipeline(TAInput(
+pipeline = TApipeline(TAInput(
     target_id="EP_source", ra_deg=123.4, dec_deg=56.7,
     output_root="/path/to/new_analysis",
     trigger_time_utc="2026-01-19T00:00:00", redshift=None,
@@ -405,7 +408,7 @@ WXT首先生成源/背景区域及曝光诊断。检查后调用
 
 APEC表缺失时可以在`WXT(fitting=replace(WXT().fitting, apec_root="/path/apec_vX"))`
 中显式指定完整AtomDB文件前缀（对应`_line.fits`、`_coco.fits`），传给
-`TAPipeline(..., wxt_config=config)`；不改变用户的XSPEC环境默认设置。
+`TApipeline(..., wxt_config=config)`；不改变用户的XSPEC环境默认设置。
 只有L3谱时输出其拟合/通量，并明确时标、事件与宇宙线核查缺少输入。
 `overwrite=True`只允许重写选定分析目录，原始文件和既有分析结果保留。
 

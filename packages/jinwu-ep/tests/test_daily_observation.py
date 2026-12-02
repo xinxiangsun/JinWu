@@ -122,3 +122,30 @@ def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
     assert {key: value for key, value in cli.items() if key != "report"} == {
         key: value for key, value in api.items() if key != "report"
     }
+
+
+
+def test_tapipeline_submits_and_attaches_to_the_same_job(tmp_path, wxt_job):
+    from jinwu.ep import TApipeline, TAPipeline
+
+    phase, calls, job_id = wxt_job
+    config = {
+        "target": {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0},
+        "observation": {
+            "wxt_obsids": ["01709322835"],
+            "wxt_cmos": {"01709322835": 1},
+        },
+    }
+    assert TAPipeline is TApipeline
+    pipeline = TApipeline(config, output=tmp_path)
+    local_only = pipeline.run(wait=False)
+    assert local_only["pending"][0]["state"] == "missing_local_products"
+    assert not calls
+    first = pipeline.run(resume=True, submit_missing=True, wait=False)
+    assert first["pending"][0]["job_id"] == job_id
+    phase.state = "needs_review"
+    review = pipeline.run(resume=True, submit_missing=True, wait=False)
+    assert review["status"] == "waiting_for_input"
+    assert review["pending"][0]["state"] == "needs_review"
+    assert review["pending"][0]["job_id"] == job_id
+    assert calls == {"submit": 1, "attach": 1, "download": 1}

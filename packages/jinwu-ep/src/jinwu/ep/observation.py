@@ -105,12 +105,12 @@ def _path(value, base):
     return (base / path).resolve()
 
 
-def _run_ta(config, target, base, output, resume):
+def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None):
     from dataclasses import replace
 
     from jinwu.core.config import FXT, WXT
     from .daily_fit import resolve_daily_fit_options
-    from .ta import TAInput, TAPipeline
+    from .ta import TAInput, TApipeline
     from .wxt import WXTPointingInput
     from .fxt import FXTInput
 
@@ -150,12 +150,14 @@ def _run_ta(config, target, base, output, resume):
     if reference_model in fxt_options["candidate_keys"]:
         fxt_fit.setdefault("reference_model", reference_model)
     fxt_options["fit_options"] = fxt_fit
-    pipeline = TAPipeline(
+    pipeline = TApipeline(
         TAInput(target_id=name, output_root=output, **coordinates, wxt=wxt, fxt=fxt,
                 trigger_time_utc=target.get("trigger_time_utc"), redshift=target.get("redshift")),
         wxt_config=wxt_config, wxt_options=config.get("wxt_options"), fxt_options=fxt_options,
         flux_plot_formats=("png",),
     )
+    if wxt_pipelines is not None:
+        pipeline.wxt_pipelines = wxt_pipelines
     return pipeline.run(overwrite=resume)
 
 
@@ -262,7 +264,8 @@ def _curves_incomplete(results):
 
 
 def _run_observation(config, target, base, output, curve, *,
-                     submit_missing=False, wait=True, ssh_password=False, resume=False):
+                     submit_missing=False, wait=True, ssh_password=False, resume=False,
+                     wxt_pipelines=None):
     from jinwu.core.products import jsonable, write_json
     from .daily_fit import resolve_daily_fit_options
     from .daily_observation import prepare_observation
@@ -368,7 +371,9 @@ def _run_observation(config, target, base, output, curve, *,
         resolved = {**resolved, "fxt_options": ta_options}
         if transient is not None and resolved.get("fxt") and transient.get("fxt"):
             resolved["fxt"] = {**resolved["fxt"], **transient["fxt"]}
-        ta_result = _run_ta(resolved, analysis_target, base, output / "ta", resume)
+        ta_result = _run_ta(
+            resolved, analysis_target, base, output / "ta", resume, wxt_pipelines=wxt_pipelines,
+        )
         report["products"]["ta"] = ta_result.products["report"]
         report["ta_status"] = ta_result.status
         ta_incomplete = ta_result.status != "completed"

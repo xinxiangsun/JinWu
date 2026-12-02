@@ -22,7 +22,7 @@ from .wxt.pipeline import build_wxt_spectrum_manifest
 from .constants import EP_FLUX_BAND_KEV
 from .fit_kwargs import model_fit_options
 
-__all__ = ["TAInput", "TAPipeline", "TAResult", "combine_ta_flux_rows", "save_ta_flux_curve"]
+__all__ = ["TAInput", "TApipeline", "TAPipeline", "TAResult", "combine_ta_flux_rows", "save_ta_flux_curve"]
 
 TA_FLUX_BAND_KEV = EP_FLUX_BAND_KEV
 
@@ -177,22 +177,43 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
     return products
 
 
-class TAPipeline:
-    """Run instrument pipelines; retain review states and combine compatible flux.
+class TApipeline:
+    """Analyze one target from a TOML file, a matching mapping, or prepared inputs.
 
-    Absorption is shared between eligible WXT bins, including multiple WXT
-    observations, never across instruments. Thermal preference is a candidate,
-    external evidence for a physical identification.
+    Source configurations use ICRS coordinates in degrees, optional UTC T0
+    and redshift, WXT/FXT observations, and independent spectral and temporal
+    fit settings. Paths are relative to the TOML directory, or to the current
+    directory for a mapping. The output argument overrides the configured directory.
+
+    Prepared TAInput objects use the instrument constructor options and return
+    a TAResult. Source configurations return the observation report with
+    product paths, fit results, and pending review or acquisition state.
+    Access native WXT pointing review handles through wxt_pipelines.
     """
-    def __init__(self, input_data: TAInput, *, wxt_config: InstrumentConfig | None = None,
-                 fxt_options: Mapping[str, Any] | None = None, wxt_options: Mapping[str, Any] | None = None,
-                 flux_plot_formats: Sequence[str] = ("png", "pdf")):
+
+    def __init__(
+        self,
+        input_data: TAInput | Mapping[str, Any] | str | Path,
+        *,
+        output: str | Path | None = None,
+        wxt_config: InstrumentConfig | None = None,
+        fxt_options: Mapping[str, Any] | None = None,
+        wxt_options: Mapping[str, Any] | None = None,
+        flux_plot_formats: Sequence[str] | None = None,
+    ):
+        self.wxt_pipelines: dict[int, WXTPointingPipeline] = {}
         self.input = input_data
+        self._configured_output = output
+        if not isinstance(input_data, TAInput):
+            if any(option is not None for option in (wxt_config, fxt_options, wxt_options, flux_plot_formats)):
+                raise TypeError("Instrument constructor options require TAInput; use the source configuration")
+            return
+        if output is not None:
+            self.input = replace(input_data, output_root=output)
         self.wxt_config = wxt_config or WXT()
         self.fxt_options = dict(fxt_options or {})
         self.wxt_options = dict(wxt_options or {})
-        self.wxt_pipelines: dict[int, WXTPointingPipeline] = {}
-        self.flux_plot_formats = tuple(flux_plot_formats)
+        self.flux_plot_formats = tuple(flux_plot_formats if flux_plot_formats is not None else ("png", "pdf"))
         if not input_data.wxt and input_data.fxt is None:
             raise ValueError("TA needs at least one WXT or FXT input")
         if not np.isfinite(input_data.ra_deg) or not 0 <= input_data.ra_deg < 360 or not np.isfinite(input_data.dec_deg) or not -90 <= input_data.dec_deg <= 90:
@@ -266,7 +287,30 @@ class TAPipeline:
                        shape_status=comparison.adopted_fit.get("shape_status", {}).get("status"),
                        statistics_scope="all_WXT_bins", comparison_report=str(destination / "fit" / "model_comparison.json"))
 
-    def run(self, *, overwrite: bool = False) -> TAResult:
+    def run(
+        self,
+        *,
+        overwrite: bool = False,
+        resume: bool = False,
+        submit_missing: bool = False,
+        wait: bool = True,
+        ssh_password: bool = False,
+    ) -> TAResult | dict[str, Any]:
+        """Run analysis, optionally resuming the output or acquiring missing products."""
+        if isinstance(self.input, TAInput):
+            if submit_missing or not wait or ssh_password:
+                raise ValueError("Remote acquisition options require a source observation configuration")
+            return self._run_prepared(overwrite=overwrite or resume)
+
+        from .transient_analysis import _run_source
+
+        return _run_source(
+            self.input, output=self._configured_output, resume=resume or overwrite,
+            submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
+            wxt_pipelines=self.wxt_pipelines,
+        )
+
+    def _run_prepared(self, *, overwrite: bool) -> TAResult:
         output = Path(self.input.output_root).expanduser().resolve()
         inputs = (*self.input.wxt, *((self.input.fxt,) if self.input.fxt else ()))
         for instrument_input in inputs:
@@ -354,3 +398,6 @@ class TAPipeline:
                             "classification_status": "spectral_candidates_only; physical identification needs external evidence",
                             "environment": collect_runtime_environment()})
         return result
+
+
+TAPipeline = TApipeline

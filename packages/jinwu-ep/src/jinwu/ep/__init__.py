@@ -13,8 +13,8 @@ from . import fxt, wxt
 from .docker import FXTDockerRunner, WXTDockerRunner
 from .observation import observe
 from .transient_analysis import analyze_transient
-from .ta import TAInput, TAPipeline, TAResult, combine_ta_flux_rows, save_ta_flux_curve
+from .ta import TAInput, TApipeline, TAPipeline, TAResult, combine_ta_flux_rows, save_ta_flux_curve
 
-__all__ = ['wxt', 'fxt', 'TAInput', 'TAPipeline', 'TAResult',
+__all__ = ['wxt', 'fxt', 'TAInput', 'TApipeline', 'TAPipeline', 'TAResult',
            'combine_ta_flux_rows', 'save_ta_flux_curve',
            'FXTDockerRunner', 'WXTDockerRunner', 'observe', 'analyze_transient']
