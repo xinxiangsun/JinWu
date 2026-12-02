@@ -5,7 +5,9 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import subprocess
+import tomllib
 
+from packaging.requirements import Requirement
 import pytest
 
 
@@ -69,6 +71,20 @@ def _workflow_step_script(name: str) -> str:
 def test_publish_wheel_gate_includes_swift_contract_tests():
     script = _workflow_step_script("Run offline gate tests against installed wheels")
     assert "packages/jinwu-swift/tests" in script
+
+
+def test_ep_release_rejects_core_without_daily_fit_api():
+    core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
+    ep = tomllib.loads((ROOT / "packages/jinwu-ep/pyproject.toml").read_text())["project"]
+    ep_requirements = [Requirement(dependency) for dependency in ep["dependencies"]]
+    core_requirement = next(requirement for requirement in ep_requirements if requirement.name == "jinwu")
+    ep_requirement = Requirement(core["optional-dependencies"]["ep"][0])
+
+    assert core["version"] == ep["version"]
+    assert core["version"] in core_requirement.specifier
+    assert ep["version"] in ep_requirement.specifier
+    assert "0.3.5" not in core_requirement.specifier
+    assert "0.3.5" not in ep_requirement.specifier
 
 
 def _release_fixture(root: Path, version: str) -> None:

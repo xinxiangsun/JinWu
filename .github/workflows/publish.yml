@@ -118,19 +118,45 @@ jobs:
   wheel-gate:
     needs: [build-python]
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        install-environment: [venv, conda]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
+        if: matrix.install-environment == 'venv'
         with:
+          python-version: '3.12'
+      - uses: conda-incubator/setup-miniconda@v4
+        if: matrix.install-environment == 'conda'
+        with:
+          miniforge-version: latest
+          activate-environment: ${{ github.workspace }}/wheel-env
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
           name: python-dist
           path: dist/
-      - name: Install wheels into a clean venv
+      - name: Create a virtual environment
+        if: matrix.install-environment == 'venv'
+        run: python -m venv wheel-env
+      - name: Install wheels into a clean environment
         run: |
-          python -m venv wheel-env
-          wheel-env/bin/pip install -q dist/*.whl pytest
+          wheel-env/bin/python -m pip install -q dist/*.whl pytest
+          wheel-env/bin/python -m pip check
+      - name: Reject installing the new EP wheel with the old core
+        run: |
+          # 0.3.4 is the last published wheel without the spectral API.
+          wheel-env/bin/python -m pip download -q --only-binary=:all: --no-deps jinwu==0.3.4 -d old-core
+          if wheel-env/bin/python -m pip install --dry-run --no-index old-core/*.whl dist/jinwu_ep-*.whl > old-core.log 2>&1; then
+            cat old-core.log
+            echo "The new EP wheel accepted the old core."
+            exit 1
+          fi
+          cat old-core.log
+          grep -F 'ResolutionImpossible' old-core.log
+          grep -E 'jinwu[-_]ep [^ ]+ depends on jinwu[<>=]' old-core.log
       - name: Smoke — imports, entry-point discovery, wheel-layout code deps
         run: |
           wheel-env/bin/python - <<'PY'
