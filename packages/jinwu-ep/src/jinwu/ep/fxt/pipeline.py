@@ -53,6 +53,7 @@ class FXTInput(PipelineInput):
     ``spectra`` supplies already prepared inputs for nonstandard file names.
     ``response_compatible`` confirms that time subdivisions/regions may reuse
     those responses; it does not claim that pile-up has been corrected.
+    obsids restricts discovery to those exact observation identifiers.
     """
 
     ra_deg: float
@@ -67,6 +68,7 @@ class FXTInput(PipelineInput):
     response_compatible: bool = False
     pileup_reviewed: bool = False
     nondetection_obsids: tuple[str, ...] = ()
+    obsids: tuple[str, ...] = ()
 
 
 @dataclass(slots=True)
@@ -242,9 +244,22 @@ class FXTPipeline:
             raise ValueError("Use FXTPipeline arguments rather than duplicate controlled fit_options")
 
     def _discover(self, outdir: Path, overwrite: bool):
+        obsids = set(self.input.obsids)
         if self.input.spectra:
-            return list(self.input.spectra), []
+            missing = obsids - {item.obsid for item in self.input.spectra}
+            if missing:
+                raise ValueError(f"No FXT spectrum for requested observations: {sorted(missing)}")
+            return [item for item in self.input.spectra if not obsids or item.obsid in obsids], []
         catalog = scan(self.input.resolved_root(), instrument="FXT")
+        if obsids:
+            missing = obsids - {bundle.obsid for bundle in catalog.bundles if bundle.source_pha}
+            if missing:
+                raise ValueError(f"No FXT source spectrum for requested observations: {sorted(missing)}")
+            catalog.manifests = [
+                replace(item, bundles=[bundle for bundle in item.bundles if bundle.obsid in obsids])
+                for item in catalog.manifests
+                if any(bundle.obsid in obsids for bundle in item.bundles)
+            ]
         # Reject duplicate versions/regions before core preparation's last-wins pairing.
         seen = set()
         for bundle in catalog.bundles:

@@ -182,3 +182,6 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `build_wxt_spectrum_manifest` | `packages/jinwu-ep/src/jinwu/ep/wxt/pipeline.py` | 构造 WXT 单 bundle 的 DataFile/SpectrumBundle/Manifest，供 WXT pipeline 与 TA 共享拟合复用；DataFile detector 元数据显式控制 | 是 |
 | `run_products` / `replot_products` | `packages/jinwu-ep/src/jinwu/ep/daily_products.py` | 审计并拟合 Larry 现成 WXT T100 谱、校准校正光变；从已保存数组和标定无拟合重分箱 | 是 |
 | `fit_daily_models` | `packages/jinwu-ep/src/jinwu/ep/daily_fit.py` | 对已准备的 EP 谱比较六个幂律、折断幂律和吸收候选，分别保留参考与采用模型，供现成产品与事件入口复用 | 是 |
+| `resolve_daily_fit_options` | `packages/jinwu-ep/src/jinwu/ep/daily_fit.py` | 验证每日光谱候选、通量参考模型与信息准则，供本地观测、事件与 Larry 产品入口复用 | 是 |
+| fit_daily_lightcurve | packages/jinwu-ep/src/jinwu/ep/daily_lightcurve.py | 拟合 EP 日常计数率或通量曲线中的分箱时间模型并保存诊断、预测与 PNG | 是 |
+| `prepare_observation` | `packages/jinwu-ep/src/jinwu/ep/daily_observation.py` | 按 EP 观测号查找本地 FITS 或 Larry 归档，续接 eptools 任务并核对下载产物身份，供日常分析入口复用 | 是 |

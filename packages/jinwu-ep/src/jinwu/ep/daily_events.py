@@ -191,12 +191,15 @@ def _fit_review(fit):
 
 def _run_events(config, target, base, output):
     from jinwu.core.config import instrument
-    from .daily_fit import DAILY_MODEL_KEYS, DEFAULT_REFERENCE_MODEL, fit_daily_models
+    from .daily_fit import fit_daily_models, resolve_daily_fit_options
     from jinwu.core.spectrum_prep import prepare_spectra
 
     file_keys = ("source_event", "background_event", "source_pha", "background_pha", "rmf", "arf")
     required = {*file_keys, "intervals", "response_compatible"}
-    optional = {"time_basis", "energy_band_keV", "bin_seconds", "group_min", "nh_1e22", "reference_model"}
+    optional = {
+        "time_basis", "energy_band_keV", "bin_seconds", "group_min", "nh_1e22",
+        "models", "reference_model", "selection_metric",
+    }
     if unknown := config.keys() - required - optional:
         raise ValueError(f"Unknown [events] fields: {', '.join(sorted(unknown))}")
     if config.get("response_compatible") is not True:
@@ -226,9 +229,9 @@ def _run_events(config, target, base, output):
     redshift = float(target.get("redshift", 0.0))
     if not np.isfinite(redshift) or redshift < 0 or (nh is not None and (not np.isfinite(nh) or nh < 0)):
         raise ValueError("Galactic NH and redshift must be finite nonnegative")
-    reference_model = config.get("reference_model", DEFAULT_REFERENCE_MODEL)
-    if reference_model not in DAILY_MODEL_KEYS:
-        raise ValueError("reference_model must be one of the daily spectral candidates")
+    models, reference_model, selection_metric = resolve_daily_fit_options(
+        config.get("models"), config.get("reference_model"), config.get("selection_metric", "aic"),
+    )
     trigger = Time(target["trigger_time_utc"], scale="utc") if target.get("trigger_time_utc") else None
     trigger_met = float((trigger - _EP_EPOCH_TT).to_value("s")) if trigger is not None else None
     basis = config.get("time_basis", "met")
@@ -284,8 +287,9 @@ def _run_events(config, target, base, output):
         "energy_channel_rule": "RMF EBOUNDS fully contained in band at stored precision",
         "fit_grouping_order": "mask band before minimum-count grouping",
         "redshift": target.get("redshift"), "alpha": alpha, "backscal_source": "matching region reference PHA",
-        "fit_candidates": None if nh is None else DAILY_MODEL_KEYS,
+        "fit_candidates": None if nh is None else models,
         "fit_reference_model": None if nh is None else reference_model,
+        "fit_selection_metric": None if nh is None else selection_metric,
         "fit_statistic": None if nh is None else "W-stat (XSPEC cstat with Poisson background)",
         "absorption": None if nh is None else {
             "additional_absorber_redshift": redshift,
@@ -363,7 +367,8 @@ def _run_events(config, target, base, output):
                     raise RuntimeError("; ".join(prepared.diagnostics))
                 comparison = fit_daily_models(
                     prepared.spectra[0], outdir=directory / "fit",
-                    galactic_nh_1e22=nh, redshift=redshift, reference_model=reference_model,
+                    galactic_nh_1e22=nh, redshift=redshift, models=models,
+                    reference_model=reference_model, selection_metric=selection_metric,
                     flux_band_keV=band, plot_required=True,
                     srcname=target.get("name"), instname=f"{actual_instrument} {name}",
                 )

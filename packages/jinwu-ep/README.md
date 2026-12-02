@@ -15,6 +15,82 @@ Run through `exposure_arm_qc`, inspect the proposed source/background regions
 and exposure diagnostics, call `approve_regions()`, then resume. Supply an
 independent `output_root` so products do not land beside the input observation.
 
+## 按观测号运行
+
+在包含本次工作树的 `hea` 环境中安装入口和两个包：
+
+```bash
+conda activate hea
+python -m pip install -e ./packages/jinwu -e './packages/jinwu-ep[remote]'
+```
+
+`observe` 从指定的数据目录定位观测，自动把能谱拟合、计数和通量光变写入输出目录。
+例如对 EP261122b 的 Larry WXT 产品，比较两个谱模型，并给通量曲线拟合折断幂律：
+
+```bash
+jinwu-ep observe --instrument wxt --obsid 01709322835 --ra 17.796 --dec 1.79 \
+  --data-root /path/to/archive --output analysis/EP261122b \
+  --spectral-model powerlaw_fixed_gal --spectral-model powerlaw_free_nh \
+  --lightcurve-model broken_powerlaw --observable flux
+```
+
+- 观测号保持为 11 位字符串，多次传入 `--obsid` 可选择多个观测。坐标为 ICRS 十进制度。
+  有多个 WXT CMOS 时可逐个给出 `--cmos`。准备一个独立的输出目录。
+  FXT 联合拟合保留 A/B 各自的背景和响应。
+  可选 `--trigger-time-utc`、`--redshift`、`--group-min`。对 FXT 或 Larry 产品，
+  `--galactic-nh` 可给出固定柱密度（单位为 10²² cm⁻²）。
+- `--spectral-model` 可以只选一个或重复指定多个。省略时比较下节的六个候选。
+  `--selection-metric` 选择 `aic`、`aicc`、`bic`。默认以候选中的
+  `powerlaw_fixed_gal` 为参考，若该候选未选则用第一个所选模型。
+  可通过 `--reference-model` 指定参与比较的一个候选。Larry 用参考谱定标光变，
+  TA 通量行保存实际采用的谱模型。
+- `--lightcurve-model` 独立选择 `powerlaw`、`broken_powerlaw` 或
+  `smoothly_broken_powerlaw`。光变拟合可用去吸收通量（默认）或净计数率
+  （`--observable count_rate`）。`--time-min` / `--time-max` 限制参与拟合的
+  整个时间箱，单位为相对该曲线参考时刻的秒。输入数据不足时，仍保留谱和光变，
+  时间拟合报告写出原因。
+  时间模型拟合对每箱取模型平均，保留有符号的净计数率，通量上限不参与拟合。
+  时间拟合产物里的 `requires_review` 提示误差近似、参数触边或其他需检查的条件。
+  省略时间模型时生成曲线和表格。
+- `observation_result.json` 索引各分析产物。时间拟合位于 `temporal/`，包括拟合参数、
+  使用和排除的时间箱、预测表和 PNG。多仪器联合通量表采用共同时间参考。
+  WXT 归档曲线和 TA 曲线分别拟合，FXT 净计数曲线按 A/B 分开拟合。
+
+本地无产品时可用 `--name` 和 `--job-id` 续用已有 eptools 任务，或明确加
+`--submit-missing` 请求处理。WXT 远端提交需明确 CMOS 和触发时刻。FXT 的远端客户端
+按目标坐标和触发时刻查询，取回后再核对请求中的观测号。任务进入区域/堆积复核或等待验证码时，
+输出报告保留任务 ID 和状态。复核后沿用原分析参数与目录，加 `--resume` 继续。
+默认等当前远端阶段结束，`--no-wait` 可在检查状态后返回。
+WXT 转动段涉及多个 CMOS 时，可在 TOML 中按下方远端示例明确写出观测、CMOS 和时序角色。
+
+也可用 `jinwu-ep run event.toml` 保存配置并运行一个或多个仪器：
+
+```toml
+[target]
+name = "EP261122b"
+ra_deg = 17.796
+dec_deg = 1.79
+trigger_time_utc = "2026-11-22T09:01:06"
+output = "analysis/EP261122b"
+
+[observation]
+data_root = "input"
+wxt_obsids = ["01709322835"]
+# fxt_obsids = ["01709322835"]
+group_min = 2
+
+[fit]
+models = ["powerlaw_fixed_gal", "powerlaw_free_nh"]
+reference_model = "powerlaw_fixed_gal"
+selection_metric = "aic"
+
+[lightcurve]
+model = "broken_powerlaw"
+observable = "flux"
+# time_min_s = 10.0
+# time_max_s = 300.0
+```
+
 ## 日常光谱模型
 
 `jinwu-ep products` 和启用拟合的 `jinwu-ep run` 默认比较六个 XSPEC 候选。
@@ -36,12 +112,7 @@ profile Δstat=1，记录误差状态和触边诊断。比较表保留 AIC、AIC
 
 ## Larry 现成 WXT 产品
 
-需要 `hea` 环境中的 HEASoft 和 PyXspec。先从本仓库根目录安装当前工作树：
-
-```bash
-conda activate hea
-python -m pip install -e ./packages/jinwu -e ./packages/jinwu-ep
-```
+使用已准备好的 Larry ZIP 或目录时，可直接运行 `products`。
 
 以 Larry 导出的 `EP261122b.zip` 为例，将文件放在当前目录：
 

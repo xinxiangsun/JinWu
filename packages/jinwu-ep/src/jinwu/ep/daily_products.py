@@ -13,9 +13,10 @@ from zipfile import ZipFile
 
 import numpy as np
 
+from .daily_fit import DEFAULT_REFERENCE_MODEL, fit_daily_models, resolve_daily_fit_options
+
 
 _BAND = (0.5, 4.0)
-_CALIBRATION_MODEL = "powerlaw_fixed_gal"
 _SEGMENT = re.compile(r"all|peak|split_[0-9]+")
 
 
@@ -273,11 +274,10 @@ def _load_light_curve(path, bounds, audit, alpha):
     }
 
 
-def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts):
+def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_options):
     from astropy.io import fits
     from jinwu.core.spectrum_prep import PreparedSpectrum
     from jinwu.ftools.grppha_hsp import grppha_hsp
-    from .daily_fit import fit_daily_models
 
     output.mkdir()
     local_paths = {key: output / path.name for key, path in paths.items()}
@@ -317,12 +317,13 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts):
         emax=float(audit["ehi"][in_band].max()) + 1e-5, flux_band_keV=_BAND,
         explicit_bindings=True, stat_method="cstat",
         abundance="wilm", cross_section="vern", galactic_nh_1e22=nh, redshift=redshift,
-        error_delta_stat=1, srcname=name, instname="WXT", plot_formats=(),
+        error_delta_stat=1, srcname=name, instname="WXT", plot_formats=(), **fit_options,
     )
-    result = comparison.candidates.get(_CALIBRATION_MODEL)
+    result = comparison.reference_fit
+    reference_model = comparison.reference_key
     if result is None:
-        raise RuntimeError(f"The fixed Galactic power law failed for {paths['source_pha']}: "
-                           f"{comparison.failures.get(_CALIBRATION_MODEL)}")
+        raise RuntimeError(f"Reference model {reference_model} failed for {paths['source_pha']}: "
+                           f"{comparison.failures.get(reference_model)}")
     fit_on, fit_off = int(audit["on"][selected].sum()), int(audit["off"][selected].sum())
     net_counts = fit_on - audit["alpha"] * fit_off
     plots = {}
@@ -335,7 +336,7 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts):
         _plot_fit(candidate, figure, name, min_counts)
         plots[key] = str(figure.relative_to(output.parent))
     figure = output / "spectrum.png"
-    shutil.copyfile(output.parent / plots[_CALIBRATION_MODEL], figure)
+    shutil.copyfile(output.parent / plots[reference_model], figure)
     return {
         "obsid": audit["obsid"], "exposure_s": audit["exposure_s"], "alpha_ogip": audit["alpha"],
         "detnam": audit["detnam"], "input_warnings": audit["warnings"],
@@ -346,14 +347,14 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts):
         "fit_band_keV_effective": next(iter(result["noticed_energy_ranges"].values())),
         "statistic": result["statistics"], "effective_statistic": result["effective_statistic"], "model": result["model"],
         "reference_shape_status": result["shape_status"],
-        "photon_index": result["parameters"]["powerlaw.PhoIndex"], "flux_unabsorbed": result["flux_unabs"],
+        "photon_index": result["parameters"].get("powerlaw.PhoIndex"), "flux_unabsorbed": result["flux_unabs"],
         "fit_json": str(Path(result["fit_products"]["result_json"]).relative_to(output.parent)),
         "spectrum_plot": str(figure.relative_to(output.parent)),
         "model_comparison_json": str(Path(comparison.comparison_json).relative_to(output.parent)),
         "model_comparison_txt": str(Path(comparison.comparison_txt).relative_to(output.parent)),
         "candidate_spectrum_plots": plots, "candidate_failures": comparison.failures,
         "adopted_model": comparison.adopted_key, "adopted_model_reason": comparison.adopted_reason,
-        "reference_model": _CALIBRATION_MODEL,
+        "reference_model": reference_model, "selection_metric": comparison.selection_metric,
         "group_min": min_counts, "grppha_command": command,
     }
 
@@ -487,9 +488,15 @@ def _render_curves(native, summary, output, count, flux, style):
     fig.savefig(output / "count_rate.png", dpi=300)
     plt.close(fig)
 
-    fig, (ax, gamma, nh) = plt.subplots(3, 1, figsize=(8, 6), sharex=True,
-                                        height_ratios=(3, 1, 1), layout="constrained")
-    calibration_title = "T100 spectral calibration"
+    reference_model = summary["calibration"]["reference_model"]
+    show_galactic_powerlaw = reference_model == DEFAULT_REFERENCE_MODEL
+    if show_galactic_powerlaw:
+        fig, (ax, gamma, nh) = plt.subplots(3, 1, figsize=(8, 6), sharex=True,
+                                            height_ratios=(3, 1, 1), layout="constrained")
+    else:
+        fig, ax = plt.subplots(figsize=(8, 3.5), layout="constrained")
+        ax.set_xlabel(time_label)
+    calibration_title = "T100 spectral calibration" if show_galactic_powerlaw else f"T100 {reference_model}"
     if summary["calibration"].get("status") == "requires_review":
         calibration_title += " (requires review)"
     ax.set(title=title + f" · {calibration_title}",
@@ -501,24 +508,24 @@ def _render_curves(native, summary, output, count, flux, style):
         ax.set_yscale("log")
     else:
         ax.axhline(0, color="0.7", lw=0.75)
-    index = summary["t100"]["photon_index"]
     end = float(native["edges"][-1])
-    value = index["value"]
-    gamma.set_ylabel(r"$\Gamma$")
-    gamma.hlines(value, 0, end, color="#126682")
-    if index.get("error_status") == "ok":
-        lo, hi = index["error_lo"], index["error_hi"]
-        gamma.fill_between([0, end], value - lo, value + hi, alpha=0.16, color="#126682")
-        gamma.text(0.015, 0.85, rf"T100 fit  ${value:.2f}^{{+{hi:.2f}}}_{{-{lo:.2f}}}$",
-                   transform=gamma.transAxes, va="top")
-    else:
-        gamma.text(0.015, 0.85, f"T100 fit  {value:.2f}", transform=gamma.transAxes, va="top")
-    nh.set(ylabel=r"$N_{\rm H,int}$", xlabel=time_label, yticks=[0], ylim=(-0.5, 0.8))
-    nh.hlines(0, 0, end, color="0.4", ls="--")
-    nh.text(0.015, 0.9, rf"Galactic-only model  $N_{{\rm H,Gal}}={summary['galactic_nh_1e22_cm2']:g}"
-            r"\times 10^{22}\,\rm cm^{-2}$", transform=nh.transAxes, va="top")
-    for panel in (ax, gamma, nh):
-        panel.set_xlim(0, end)
+    ax.set_xlim(0, end)
+    if show_galactic_powerlaw:
+        index = summary["t100"]["photon_index"]
+        value = index["value"]
+        gamma.set_ylabel(r"$\Gamma$")
+        gamma.hlines(value, 0, end, color="#126682")
+        if index.get("error_status") == "ok":
+            lo, hi = index["error_lo"], index["error_hi"]
+            gamma.fill_between([0, end], value - lo, value + hi, alpha=0.16, color="#126682")
+            gamma.text(0.015, 0.85, rf"T100 fit  ${value:.2f}^{{+{hi:.2f}}}_{{-{lo:.2f}}}$",
+                       transform=gamma.transAxes, va="top")
+        else:
+            gamma.text(0.015, 0.85, f"T100 fit  {value:.2f}", transform=gamma.transAxes, va="top")
+        nh.set(ylabel=r"$N_{\rm H,int}$", xlabel=time_label, yticks=[0], ylim=(-0.5, 0.8))
+        nh.hlines(0, 0, end, color="0.4", ls="--")
+        nh.text(0.015, 0.9, rf"Galactic-only model  $N_{{\rm H,Gal}}={summary['galactic_nh_1e22_cm2']:g}"
+                r"\times 10^{22}\,\rm cm^{-2}$", transform=nh.transAxes, va="top")
     if trigger is not None:
         ax.axvline(trigger, color="#895330", ls="--", linewidth=1, zorder=0, label="Trigger")
         ax.legend(loc="upper right")
@@ -539,12 +546,14 @@ def _write_json(path, data):
 
 
 def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=None, segment=None,
-                 bin_width=5.0, flux_bin_width=None, trigger_offset=None):
+                 bin_width=5.0, flux_bin_width=None, trigger_offset=None,
+                 models=None, reference_model=None, selection_metric="aic"):
     """Analyze a Larry WXT ZIP or extracted tree. Time widths and offsets are in seconds.
 
     The 0.5–4 keV observer-frame flux is unabsorbed and conditional on a
-    fixed Galactic power-law T100 spectrum. The comparison uses Galactic
-    NH in 10^22 cm^-2 and the supplied redshift for intrinsic absorbers.
+    T100 reference spectrum. The comparison uses Galactic NH in 10^22 cm^-2
+    and the supplied redshift for intrinsic absorbers. By default, compare six
+    candidates with AIC and use the fixed Galactic power law for calibration.
     """
     from jinwu.core.time import Time
 
@@ -553,6 +562,8 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
         raise ValueError("The minimum group count must be at least one")
     if segment is not None and not _SEGMENT.fullmatch(segment):
         raise ValueError("Expected --segment all, peak or split_NNN")
+    models, reference_model, selection_metric = resolve_daily_fit_options(models, reference_model, selection_metric)
+    fit_options = {"models": models, "reference_model": reference_model, "selection_metric": selection_metric}
     style = {"bin_seconds": bin_width, "flux_bin_seconds": flux_bin_width, "trigger_offset_s": trigger_offset}
     with _bundle(path) as root:
         name, metadata, spectra, npz = _discover(root, target)
@@ -588,12 +599,14 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
         count, flux = _light_curve_tables(native, alpha, bin_width, flux_bin_width)
 
         output.mkdir(parents=True, exist_ok=False)
-        t100 = _fit_spectrum(paths, audit, output / "T100", f"{name}_T100", nh, source_redshift, min_counts)
+        t100 = _fit_spectrum(paths, audit, output / "T100", f"{name}_T100", nh, source_redshift, min_counts,
+                             **fit_options)
         t100["input_files"] = {role: str(file.relative_to(root)) for role, file in paths.items()}
         t100["segment"] = paths["source_pha"].parent.name
         extra = None
         if alternate_audit is not None:
-            extra = _fit_spectrum(alternate, alternate_audit, output / segment, f"{name}_{segment}", nh, source_redshift, min_counts)
+            extra = _fit_spectrum(alternate, alternate_audit, output / segment, f"{name}_{segment}", nh,
+                                  source_redshift, min_counts, **fit_options)
             extra["input_files"] = {role: str(file.relative_to(root)) for role, file in alternate.items()}
             extra["time_range_since_t0_s"] = (alternate_audit["gti"][[0, -1], [0, 1]] - bounds[0]).tolist()
 
@@ -610,15 +623,15 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
             "t0_utc": metadata["T0"], "t100_utc": metadata["T100"], "alpha_npz": alpha,
             "observer_band_keV": list(_BAND), "galactic_nh_1e22_cm2": float(nh),
             "absorber_redshift": float(source_redshift), "redshift_source": redshift_source,
-            "t100": t100, "requested_segment": segment, "additional_spectrum": extra,
+            "fit_options": fit_options, "t100": t100, "requested_segment": segment, "additional_spectrum": extra,
             "calibration": {
-                "reference_model": _CALIBRATION_MODEL,
+                "reference_model": reference_model,
                 "status": "requires_review" if calibration_review else "constrained",
                 "review_reasons": calibration_review,
                 "mean_flux_erg_cm2_s": fit_flux,
                 "mean_corrected_rate_ct_s": mean_rate,
                 "flux_per_arf_corrected_count_erg_cm2": fit_flux / mean_rate,
-                "method": "Fixed Galactic power-law T100 unabsorbed fit flux divided by mean T100 ARF-corrected net count rate",
+                "method": "T100 reference model unabsorbed fit flux divided by mean T100 ARF-corrected net count rate",
                 "assumption": "T100 spectral shape applies to all light-curve bins",
                 "counting_errors": ("Approximate conditional Poisson counting errors using mean event weights "
                                     "per native bin and region; exclude weight scatter, repair and common calibration uncertainty"),
@@ -669,11 +682,18 @@ def register_products_parser(subparsers):
     products.add_argument("--nh", type=float, help="Override the fixed Galactic NH in 10^22 cm^-2.")
     products.add_argument("--redshift", type=float, help="Override results.csv z for intrinsic absorbers (default if absent: 0).")
     products.add_argument("--segment", help="Additionally fit all, peak or split_NNN, if distinct from T100.")
+    products.add_argument("--model", dest="models", action="append",
+                          help="XSPEC candidate key. Repeat to compare models (default: six daily candidates).")
+    products.add_argument("--reference-model",
+                          help="Requested model for flux calibration (default: fixed Galactic power law or first candidate).")
+    products.add_argument("--selection-metric", choices=("aic", "aicc", "bic"), default="aic",
+                          help="Information criterion for candidate comparison (default: aic).")
 
     def run(args):
         run_products(args.path, args.output, target=args.target, min_counts=args.min_counts,
                      nh=args.nh, redshift=args.redshift, segment=args.segment, bin_width=args.bin_width,
-                     flux_bin_width=args.flux_bin_width, trigger_offset=args.trigger_offset)
+                     flux_bin_width=args.flux_bin_width, trigger_offset=args.trigger_offset,
+                     models=args.models, reference_model=args.reference_model, selection_metric=args.selection_metric)
 
     def redraw(args):
         replot_products(args.path, args.output, bin_width=args.bin_width,
