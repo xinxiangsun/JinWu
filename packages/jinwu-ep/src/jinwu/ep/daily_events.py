@@ -17,7 +17,7 @@ from jinwu.core.products import (
 )
 from jinwu.core.time import Time, TimeDelta
 
-from .observation import _path
+from .daily_common import resolve_path
 
 
 @dataclass(frozen=True)
@@ -204,7 +204,7 @@ def _run_events(config, target, base, output):
         raise ValueError(f"Unknown [events] fields: {', '.join(sorted(unknown))}")
     if config.get("response_compatible") is not True:
         raise ValueError("Set events.response_compatible=true for matching unchanged regions and valid interval responses")
-    paths = {key: _path(config[key], base) for key in file_keys}
+    paths = {key: resolve_path(config[key], base) for key in file_keys}
     if any(path.is_relative_to(output) for path in paths.values()):
         raise ValueError("Select an output directory outside the input files")
     roles = ("source", "background")

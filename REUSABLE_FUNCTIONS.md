@@ -190,3 +190,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `spectral_evolution_row` / `collect_ta_spectral_evolution` / `collect_event_spectral_evolution` | `packages/jinwu-ep/src/jinwu/ep/evolution.py` | 从实际采用的 EP 能谱拟合提取时间分段的通量、光子指数及吸收约束 | 是 |
 | `plot_transient_evolution` | `packages/jinwu/src/jinwu/core/transient.py` | 在共同观测者时间轴绘制通量、光子指数和吸收柱密度 | 是 |
 | `TApipeline` | `packages/jinwu-ep/src/jinwu/ep/ta.py` | Notebook 与 CLI 的源级 WXT/FXT 分析入口，接受 TOML、映射及原有 `TAInput`，旧名 `TAPipeline` 作为别名 | 是 |
+| `run_config` | `packages/jinwu-ep/src/jinwu/ep/daily_service.py` | 统一调度 TOML 或映射配置到源级、旧观测、已选产品或显式事件工作流 | 是 |
+| `open_archive` / `iter_larry_cases` | `packages/jinwu-ep/src/jinwu/ep/daily_archive.py` | 从 Larry ZIP 或目录读出可用的产品树与目标元数据，供观测定位与拟合复用 | 是 |
+| `resolve_path` / `load_toml` / `normalize_cmos` / `same_target_coordinates` | `packages/jinwu-ep/src/jinwu/ep/daily_common.py` | EP 日常配置路径和观测身份共用规则 | 是 |
+| `save_transient_evolution` | `packages/jinwu-ep/src/jinwu/ep/evolution.py` | 将 TA、事件与 Larry 的源级谱演化产物汇总到同一 T0 和观测者系通量图表 | 是 |

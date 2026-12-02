@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
-import math
 from pathlib import Path
 import re
 
-from .daily_remote import _observation_job
+from .daily_archive import is_larry_target_name, iter_larry_cases, open_archive
+from .daily_common import normalize_cmos, resolve_path, same_target_coordinates
+from .daily_remote import observation_job, verify_source
 
 
 def _obsids(value, field):
@@ -17,13 +18,6 @@ def _obsids(value, field):
     if len(set(value)) != len(value):
         raise ValueError(f"observation.{field} contains a duplicate ID")
     return tuple(value)
-
-
-def _cmos(value):
-    value = str(value).upper().removeprefix("CMOS")
-    if not value.isdecimal() or not 1 <= int(value) <= 48:
-        raise ValueError("WXT CMOS number must be between 1 and 48")
-    return f"CMOS{int(value)}"
 
 
 def _scan(root, pipeline):
@@ -48,7 +42,7 @@ def _wxt_pointings(root, obsids, detectors):
         candidates = [
             item for item in catalog.manifests
             if item.obsid == obsid and item.detector
-            and (obsid not in detectors or _cmos(item.detector) == detectors[obsid])
+            and (obsid not in detectors or normalize_cmos(item.detector) == detectors[obsid])
             and _usable_pointing(item)
         ] if catalog else []
         if len(candidates) > 1:
@@ -81,71 +75,47 @@ def _usable_pointing(manifest):
     )
 
 
-def _same_coordinates(record, target):
-    if not record or any(record.get(key) in (None, "") for key in ("ra", "dec")):
-        return False
-    ra_delta = (float(record["ra"]) - float(target["ra_deg"]) + 180.0) % 360.0 - 180.0
-    return abs(ra_delta) <= 1e-6 and math.isclose(
-        float(record["dec"]), float(target["dec_deg"]), abs_tol=1e-6, rel_tol=0,
-    )
-
-
 def _larry(root, target, obsids, detectors, *, infer_target, declared=()):
     from astropy.io import fits
-    import csv
 
     matches = []
-    for metadata in sorted(root.rglob("results.csv")):
-        if ".observation" in metadata.relative_to(root).parts:
+    for case, name, row, metadata in iter_larry_cases(root, exclude_observation_state=True):
+        if (not infer_target and name != target["name"]) or not is_larry_target_name(name):
             continue
-        case = metadata.parent.parent
-        if not (case / "spec_new").is_dir() or not (case / "lc_data_new").is_dir():
+        spectra = case / "spec_new" / name
+        headers = [fits.getheader(path, "SPECTRUM") for path in sorted(spectra.glob("*/src*.pha"))]
+        wxt = [hdr for hdr in headers if str(hdr.get("INSTRUME", "")).upper() == "WXT"]
+        observed = {_header_obsid(hdr) for hdr in wxt}
+        if not observed or not observed <= set(obsids) or not set(obsids) <= observed | set(declared):
             continue
-        with metadata.open(encoding="utf-8-sig", newline="") as stream:
-            for row in csv.DictReader(stream):
-                name = row.get("") or row.get("target") or row.get("name")
-                if not name or (not infer_target and name != target["name"]):
-                    continue
-                if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name):
-                    continue
-                spectra = case / "spec_new" / name
-                headers = [fits.getheader(path, "SPECTRUM") for path in sorted(spectra.glob("*/src*.pha"))]
-                wxt = [hdr for hdr in headers if str(hdr.get("INSTRUME", "")).upper() == "WXT"]
-                observed = {_header_obsid(hdr) for hdr in wxt}
-                if not observed or not observed <= set(obsids) or not set(obsids) <= observed | set(declared):
-                    continue
-                if not _same_coordinates(row, target):
-                    raise ValueError(f"Larry results for {name} in {metadata} use RA={row.get('ra')}°, "
-                                     f"Dec={row.get('dec')}°. Input uses RA={target['ra_deg']}°, "
-                                     f"Dec={target['dec_deg']}°. Use the extraction coordinates to reuse these products.")
-                if not declared and any(
-                    _header_obsid(hdr) in detectors and
-                    str(hdr.get("DETNAM", "")).upper() != detectors[_header_obsid(hdr)]
-                    for hdr in wxt
-                ):
-                    continue
-                matches.append((case, name))
+        if not same_target_coordinates(row, target):
+            raise ValueError(f"Larry results for {name} in {metadata} use RA={row.get('ra')}°, "
+                             f"Dec={row.get('dec')}°. Input uses RA={target['ra_deg']}°, "
+                             f"Dec={target['dec_deg']}°. Use the extraction coordinates to reuse these products.")
+        if not declared and any(
+            _header_obsid(hdr) in detectors and
+            str(hdr.get("DETNAM", "")).upper() != detectors[_header_obsid(hdr)]
+            for hdr in wxt
+        ):
+            continue
+        matches.append((case, name))
     if len(matches) > 1:
         raise ValueError(f"Multiple matching Larry WXT archives: {[str(case) for case, _ in matches]}")
     return matches[0] if matches else (None, None)
 
 
-
 def _local_larry(root, target, obsids, detectors, *, infer_target):
-    from .daily_products import _bundle
-
     if root.is_dir():
         provenance = root / "artifacts" / "provenance" / "request.json"
         declared = ()
         if provenance.is_file():
             import json
-            from .daily_remote import _verify_source
 
             request = json.loads(provenance.read_text(encoding="utf-8"))
             if request.get("pipeline") == "wxt":
                 source = request["source"]
                 verified_target = {**target, "name": source["name"]} if infer_target else target
-                declared = _verify_source(source, verified_target, "wxt", obsids, detectors)
+                declared = verify_source(source, verified_target, "wxt", obsids, detectors)
         case, name = _larry(root, target, obsids, detectors, infer_target=infer_target, declared=declared)
         if case:
             return case, name
@@ -154,13 +124,14 @@ def _local_larry(root, target, obsids, detectors, *, infer_target):
         archives = (root,)
     matches = []
     for archive in archives:
-        with _bundle(archive) as extracted:
+        with open_archive(archive) as extracted:
             case, name = _larry(extracted, target, obsids, detectors, infer_target=infer_target)
         if case:
             matches.append((archive, name))
     if len(matches) > 1:
         raise ValueError(f"Multiple matching Larry WXT ZIPs in {root}")
     return matches[0] if matches else (None, None)
+
 
 def _fxt_products(root, obsids):
     catalog = _scan(root, "fxt")
@@ -232,7 +203,6 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
     Job state is always reused from the selected output. The resume parameter
     controls the downstream daily command workspace.
     """
-    from .observation import _path
     from jinwu.core.products import write_json
 
     observation = config["observation"]
@@ -251,7 +221,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
     jobs = observation.get("jobs", {})
     if any(kind not in requests or not requests[kind] for kind in jobs):
         raise ValueError("An attached job requires observation IDs for its pipeline")
-    detectors = {obsid: _cmos(value) for obsid, value in observation.get("wxt_cmos", {}).items()}
+    detectors = {obsid: normalize_cmos(value) for obsid, value in observation.get("wxt_cmos", {}).items()}
     if set(detectors) - set(requests["wxt"]):
         raise ValueError("observation.wxt_cmos keys must be requested WXT observation IDs")
     output = Path(output)
@@ -266,7 +236,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
         if not obsids:
             continue
         value = observation.get(f"{kind}_data_root", observation.get("data_root"))
-        root = _path(value, base) if value is not None else None
+        root = resolve_path(value, base) if value is not None else None
         if root is not None and not root.is_dir() and not (root.is_file() and root.suffix.lower() == ".zip"):
             raise FileNotFoundError(f"Expected an observation data directory or Larry ZIP: {root}")
         attached = jobs.get(kind)
@@ -298,7 +268,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, w
             if missing != obsids and not uses_remote:
                 raise ValueError(f"{kind.upper()} local products cover only part of the requested IDs. "
                                  "Use a complete archive or attach a job covering the full selection.")
-            result, status, declared = _observation_job(
+            result, status, declared = observation_job(
                 config, resolved_target, state_root, kind, obsids, detectors, job_id=attached,
                 submit_missing=submit_missing, wait=wait, ssh_password=ssh_password,
             )

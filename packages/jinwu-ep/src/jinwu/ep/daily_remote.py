@@ -8,6 +8,8 @@ from getpass import getpass
 from pathlib import Path
 from uuid import UUID
 
+from .daily_common import load_toml, normalize_cmos, same_target_coordinates
+
 
 _PIPELINES = ("wxt", "fxt")
 
@@ -61,10 +63,8 @@ def _remote_request(client_class, pipeline, fields, target):
 
 
 def _submit(args):
-    from .daily import _load_config
-
     client_class, _ = _eptools()
-    config = _load_config(args.config)
+    config = load_toml(args.config)
     remote, target = config.get("remote", {}), config.get("target", {})
     unknown = remote.keys() - set(_PIPELINES)
     if unknown:
@@ -102,7 +102,7 @@ def _job_command(args):
     return 0
 
 
-def _register_remote_parsers(subparsers):
+def register_remote_parsers(subparsers):
     submit = subparsers.add_parser("submit", help="Submit WXT or FXT work via eptools")
     submit.add_argument("config", type=Path, help="Event TOML with [remote.wxt] and/or [remote.fxt]")
     submit.add_argument("--pipeline", choices=_PIPELINES)
@@ -139,10 +139,8 @@ def _job_uuid(value):
     return identifier
 
 
-def _verify_source(source, target, pipeline, obsids, detectors):
-    from .daily_observation import _cmos, _same_coordinates
-
-    if source.get("name") != target["name"] or not _same_coordinates(source, target):
+def verify_source(source, target, pipeline, obsids, detectors):
+    if source.get("name") != target["name"] or not same_target_coordinates(source, target):
         raise ValueError(f"{pipeline.upper()} eptools request target/coordinates differ from the observation input")
     if target.get("trigger_time_utc") and source.get("t0"):
         from jinwu.core.time import Time
@@ -158,7 +156,7 @@ def _verify_source(source, target, pipeline, obsids, detectors):
     if set(declared) != set(obsids):
         raise ValueError(f"WXT eptools request observation IDs differ: {declared} vs {obsids}")
     for obsid, expected in detectors.items():
-        available = {_cmos(item["cmos_id"]) for item in entries if item["obs_id"] == obsid}
+        available = {normalize_cmos(item["cmos_id"]) for item in entries if item["obs_id"] == obsid}
         if expected not in available:
             raise ValueError(f"WXT eptools request does not include {obsid}/{expected}")
     return declared
@@ -169,10 +167,10 @@ def _verified_request(destination, target, pipeline, job_id, obsids, detectors):
     request = json.loads(path.read_text(encoding="utf-8"))
     if request.get("job_id") != job_id or request.get("pipeline") != pipeline:
         raise ValueError(f"Downloaded eptools provenance does not match {pipeline} job {job_id}")
-    return _verify_source(request["source"], target, pipeline, obsids, detectors)
+    return verify_source(request["source"], target, pipeline, obsids, detectors)
 
 
-def _observation_job(config, target, state_root, pipeline, obsids, detectors, *, job_id,
+def observation_job(config, target, state_root, pipeline, obsids, detectors, *, job_id,
                      submit_missing, wait, ssh_password):
     """Attach/submit once, persist identity, and return verified local results or pause details."""
     import fcntl
@@ -225,7 +223,7 @@ def _observation_job(config, target, state_root, pipeline, obsids, detectors, *,
                     raise ValueError("Remote WXT submission requires a CMOS number for each WXT observation")
                 fields.update(obs_id=list(obsids), cmos_id=[detectors[obsid][4:] for obsid in obsids])
             source, options = _remote_request(client_class, pipeline, fields, target)
-            _verify_source(source.to_dict(), target, pipeline, obsids, detectors)
+            verify_source(source.to_dict(), target, pipeline, obsids, detectors)
             client = _client(args, pipeline, submitting=True)
             # The upstream client returns its generated UUID after launch. In
             # that gap a crash must never make a retry submit a second job.

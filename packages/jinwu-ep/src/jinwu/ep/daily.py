@@ -3,18 +3,10 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
-import tomllib
 
-from .observation import (
-    _curves_incomplete, _fit_curves, _lightcurve_options, _path, _run_observation, _run_ta, _ta_curves, observe,
-)
-
-
-def _load_config(path):
-    with path.expanduser().open("rb") as handle:
-        return tomllib.load(handle)
+from .daily_service import run_config
+from .observation import observe
 
 
 def _print_observation(report):
@@ -77,63 +69,19 @@ def _register_observe(subparsers):
 
 
 def _run(args):
-    base = args.config.expanduser().resolve().parent
-    config = _load_config(args.config)
-    target = config.get("target", {})
-    if args.output is not None:
-        output = args.output.expanduser().resolve()
-    elif "output" in target:
-        output = _path(target["output"], base)
-    else:
-        raise ValueError("Set [target].output or pass --output")
-    if "transient" in config or "wxt_events" in config:
-        from .ta import TApipeline
-
-        return _print_observation(TApipeline(args.config, output=output).run(
-            submit_missing=args.submit_missing, wait=not args.no_wait,
-            ssh_password=args.ssh_password, resume=args.resume,
-        ))
-    curve = _lightcurve_options(config)
-    if "observation" in config:
-        report = _run_observation(
-            config, target, base, output, curve, submit_missing=args.submit_missing,
-            wait=not args.no_wait, ssh_password=args.ssh_password, resume=args.resume,
-        )
-        return _print_observation(report)
-    if args.submit_missing:
-        raise ValueError("--submit-missing requires an [observation] configuration")
-    if "events" not in config:
-        result = _run_ta(config, target, base, output, args.resume)
-        print(f"{result.status} {result.products['report']}")
-        fits = _fit_curves(curve, _ta_curves(result, target, curve), output)
-        return int(result.status != "completed" or _curves_incomplete(fits))
-    if "wxt" in config or "fxt" in config:
-        raise ValueError("Set [events] or use [[wxt]] / [fxt] with run")
-    if args.resume:
-        raise ValueError("Select a new --output directory for explicit event extraction")
-    from .daily_events import _run_events
-
-    events = dict(config["events"])
-    for key, value in config.get("fit", {}).items():
-        events.setdefault(key, value)
-    status = _run_events(events, target, base, output)
-    fits = {}
-    if curve:
-        result = json.loads((output / "event_result.json").read_text())
-        sources = {}
-        if curve["observable"] == "count_rate":
-            for name, segment in result["segments"].items():
-                reference = {"time_reference_ep_s": (result["trigger_met_s"] if result["trigger_met_s"] is not None
-                                                     else segment["interval_met_s"][0]),
-                             "time_reference_utc": result["trigger_time_utc"]}
-                sources[name] = (Path(segment["lightcurve"]["net_ecsv"]),
-                                 {"band_keV": result["energy_band_keV"], **reference})
-        fits = _fit_curves(curve, sources, output)
-    return int(bool(status) or _curves_incomplete(fits))
+    result = run_config(
+        args.config, output=args.output, submit_missing=args.submit_missing,
+        wait=not args.no_wait, ssh_password=args.ssh_password, resume=args.resume,
+    )
+    if result.observation is not None:
+        return _print_observation(result.observation)
+    if result.prepared is not None:
+        print(f"{result.prepared.status} {result.prepared.products['report']}")
+    return result.exit_code
 
 
 def main(argv=None):
-    from .daily_remote import _register_remote_parsers
+    from .daily_remote import register_remote_parsers
 
     parser = argparse.ArgumentParser(prog="jinwu-ep", description="Einstein Probe daily analysis")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -146,7 +94,7 @@ def main(argv=None):
     from .daily_products import register_products_parser
 
     register_products_parser(subparsers)
-    _register_remote_parsers(subparsers)
+    register_remote_parsers(subparsers)
     args = parser.parse_args(argv)
     try:
         return args.handler(args) or 0

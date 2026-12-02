@@ -58,7 +58,7 @@ def wxt_job(monkeypatch):
 
 
 def _connect(output, *, submit=False, job_id=None):
-    return daily_remote._observation_job(
+    return daily_remote.observation_job(
         {"observation": {}}, {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0},
         output, "wxt", ("01709322835",), {"01709322835": "CMOS1"},
         job_id=job_id, submit_missing=submit, wait=False, ssh_password=False,

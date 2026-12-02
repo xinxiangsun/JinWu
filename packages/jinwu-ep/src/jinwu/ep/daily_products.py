@@ -2,17 +2,15 @@
 
 from __future__ import annotations
 
-from contextlib import chdir, contextmanager
-import csv
+from contextlib import chdir
 import json
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import re
 import shutil
-from tempfile import TemporaryDirectory
-from zipfile import ZipFile
 
 import numpy as np
 
+from .daily_archive import is_larry_target_name, iter_larry_cases, open_archive
 from .daily_fit import DEFAULT_REFERENCE_MODEL, fit_daily_models, resolve_daily_fit_options
 
 
@@ -20,45 +18,13 @@ _BAND = (0.5, 4.0)
 _SEGMENT = re.compile(r"all|peak|split_[0-9]+")
 
 
-@contextmanager
-def _bundle(path):
-    if path.is_dir():
-        yield path
-        return
-    if not path.is_file() or path.suffix.lower() != ".zip":
-        raise ValueError(f"Expected a Larry ZIP or extracted product directory: {path}")
-    with TemporaryDirectory(prefix="jinwu-wxt-products-") as temporary, ZipFile(path) as archive:
-        root = Path(temporary)
-        for entry in archive.infolist():
-            member = PurePosixPath(entry.filename)
-            if entry.is_dir() or member.suffix.lower() not in {".csv", ".npz", ".pha", ".rmf", ".arf"}:
-                continue
-            if any(part.startswith(".") or part == "__MACOSX" for part in member.parts):
-                continue
-            if member.is_absolute() or "\\" in entry.filename:
-                raise ValueError(f"Invalid ZIP member: {entry.filename}")
-            destination = root.joinpath(*member.parts)
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            with archive.open(entry) as src, destination.open("xb") as dst:
-                shutil.copyfileobj(src, dst)
-        yield root
-
-
 def _discover(root, target):
-    matches = []
-    for metadata in root.rglob("results.csv"):
-        case = metadata.parent.parent
-        if not (case / "spec_new").is_dir() or not (case / "lc_data_new").is_dir():
-            continue
-        with metadata.open(encoding="utf-8-sig", newline="") as stream:
-            for row in csv.DictReader(stream):
-                name = row.get("") or row.get("target") or row.get("name")
-                if name and (target is None or target == name):
-                    matches.append((case, name, row))
+    matches = [(case, name, row) for case, name, row, _ in iter_larry_cases(root)
+               if target is None or target == name]
     if len(matches) != 1:
         raise ValueError(f"Expected one Larry target in {root}; found {[row[1] for row in matches]}. Use --target to select one.")
     case, name, row = matches[0]
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._+-]*", name):
+    if not is_larry_target_name(name):
         raise ValueError(f"Invalid target name in results.csv: {name!r}")
     spectra = case / "spec_new" / name
     light_curves = sorted((case / "lc_data_new").glob("*.npz"))
@@ -565,7 +531,7 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
     models, reference_model, selection_metric = resolve_daily_fit_options(models, reference_model, selection_metric)
     fit_options = {"models": models, "reference_model": reference_model, "selection_metric": selection_metric}
     style = {"bin_seconds": bin_width, "flux_bin_seconds": flux_bin_width, "trigger_offset_s": trigger_offset}
-    with _bundle(path) as root:
+    with open_archive(path) as root:
         name, metadata, spectra, npz = _discover(root, target)
         bounds = np.asarray(Time([metadata["T0"], metadata["T100"]], format="isot", scale="utc").ep)
         if not np.all(np.isfinite(bounds)) or bounds[1] <= bounds[0]:

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import csv
 import json
 import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
+from jinwu.core.time import Time
+
 if TYPE_CHECKING:
-    from .ta import TAResult
+    from .ta_prepared import TAResult
 
 __all__ = [
     "collect_event_spectral_evolution", "collect_ta_spectral_evolution", "spectral_evolution_row",
@@ -374,3 +377,106 @@ def collect_event_spectral_evolution(
                                               "observer_frame_effective")
         result.append(row)
     return sorted(result, key=lambda row: row["t_center"])
+
+
+def _larry_evolution(report, anchor):
+    from .ta_prepared import combine_ta_flux_rows
+
+    summary = json.loads(report.read_text())
+    lightcurve = report.with_name("flux_curve.csv")
+    t100 = summary["t100"]
+    base = {
+        "instrument": "WXT", "obsid": t100["obsid"], "t0_utc": summary["t0_utc"],
+        "time_reference": "seconds_since_t0", "flux_band_keV": summary["observer_band_keV"],
+        "flux_frame": "observer", "flux_kind": "unabsorbed",
+        "flux_unit": "erg cm^-2 s^-1", "model_key": t100["reference_model"],
+        "status": "conditional_on_T100_spectrum", "is_upper_limit": False,
+    }
+    flux_rows = []
+    with lightcurve.open(newline="") as stream:
+        for index, fields in enumerate(csv.DictReader(stream)):
+            start, stop = float(fields["start_s"]), float(fields["stop_s"])
+            value = float(fields["unabsorbed_flux_erg_cm2_s"])
+            error = float(fields["approx_counting_error_erg_cm2_s"])
+            exposure = float(fields["exposure_s"])
+            # Keep the original signed quantities in the Larry table; only
+            # positive measurements enter the common log-scale flux panel.
+            if not math.isfinite(value) or value <= 0 or exposure <= 0:
+                continue
+            flux_rows.append(dict(
+                base, segment=f"larry-{index:03d}", t_start=start, t_stop=stop,
+                t_center=(start + stop) / 2, flux=value, exposure_s=exposure,
+                error_minus=error if math.isfinite(error) else None,
+                error_plus=error if math.isfinite(error) else None,
+                error_kind="approximate_counting_error_with_shared_calibration",
+            ))
+    rows = []
+    for row in combine_ta_flux_rows(flux_rows, trigger_time_utc=anchor):
+        item = spectral_evolution_row(row, provenance={
+            "lightcurve": str(lightcurve), "calibration": str(report),
+        })
+        item["flux"]["status"] = "conditional_flux"
+        rows.append(item)
+    compare_path = report.parent / t100["model_comparison_json"]
+    fit = json.loads(compare_path.read_text())["candidates"][t100["reference_model"]]
+    anchor_time = Time(anchor, scale="utc")
+    start = float((Time(summary["t0_utc"], scale="utc") - anchor_time).to_value("s"))
+    stop = float((Time(summary["t100_utc"], scale="utc") - anchor_time).to_value("s"))
+    support = dict(base, segment="T100", status="T100_calibration_support",
+                   t0_utc=anchor, t_start=start, t_stop=stop, t_center=(start + stop) / 2,
+                   statistics_scope="T100", target_redshift=summary.get("absorber_redshift"))
+    rows.append(spectral_evolution_row(support, fit=fit, provenance={"report": str(compare_path)}))
+    return rows
+
+
+def _flux_inputs(rows):
+    inputs = []
+    for row in rows:
+        flux = row.get("flux")
+        if not flux or flux["status"] == "conditional_flux":
+            continue
+        inputs.append({
+            **row, "flux": flux["value"], "is_upper_limit": flux["upper_limit"],
+            "error_minus": flux["error_minus"], "error_plus": flux["error_plus"],
+            "error_status": flux["source_status"], "confidence": flux["confidence"],
+        })
+    return inputs
+
+
+def check_independent_flux_intervals(path):
+    rows = json.loads(path.read_text())
+    latest = {}
+    for row in sorted(rows, key=lambda row: row["t_start"]):
+        key = row["instrument"], row["obsid"]
+        if row["t_start"] < latest.get(key, -math.inf) - 1e-6:
+            raise ValueError(f"Overlapping flux intervals for {key}; choose disjoint segments for joint fitting")
+        latest[key] = row["t_stop"]
+
+
+def save_transient_evolution(output, target, ta_result, larry_report, event_report):
+    from jinwu.core.transient import plot_transient_evolution
+    from jinwu.core.products import write_json
+
+    directory = output / "evolution"
+    rows = collect_ta_spectral_evolution(ta_result) if ta_result else []
+    anchor = target.get("trigger_time_utc") or (rows[0]["t0_utc"] if rows else None)
+    events = []
+    if event_report:
+        events = collect_event_spectral_evolution(event_report, t0_utc=anchor)
+        if anchor is None and events:
+            anchor = events[0]["t0_utc"]
+        rows.extend(events)
+    if larry_report:
+        rows.extend(_larry_evolution(larry_report, anchor))
+    rows.sort(key=lambda row: (row["t_start"], row["instrument"], row["segment"]))
+    result = {"table": str(write_json(directory / "spectral_evolution.json", rows)),
+              "t0_utc": anchor, "rows": len(rows)}
+    if rows:
+        result["plot"] = str(plot_transient_evolution(rows, directory / "spectral_evolution.png",
+                                                      title=target["name"]))
+        fitted = _flux_inputs(rows)
+        if fitted:
+            result["fit_flux_rows"] = str(write_json(directory / "fit_flux_rows.json", fitted))
+        if event_flux := _flux_inputs(events):
+            result["event_flux_rows"] = str(write_json(directory / "event_flux_rows.json", event_flux))
+    return result
