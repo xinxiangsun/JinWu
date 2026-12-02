@@ -115,6 +115,6 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
 滤镜、测光系统、消光和单位单独保留。各波段的物理量和能带不同，是否联合做
 物理拟合由对应波段的模型决定。
 
-`eptools <https://pypi.org/project/eptatools/>`_ 提供已支持的远端提交、暂停与下载，
-由 EP 产品获取层调用。`EPTools <https://github.com/LAujust/EPTools>`_ 的 EPTA、
+`eptools <https://pypi.org/project/eptatools/>`__ 提供已支持的远端提交、暂停与下载，
+由 EP 产品获取层调用。`EPTools <https://github.com/LAujust/EPTools>`__ 的 EPTA、
 XSELECT 和 PyXspec 工作流提供单观测的独立对照。
