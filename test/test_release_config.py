@@ -83,8 +83,8 @@ def test_ep_release_rejects_core_without_daily_fit_api():
     assert core["version"] == ep["version"]
     assert core["version"] in core_requirement.specifier
     assert ep["version"] in ep_requirement.specifier
-    assert "0.3.5" not in core_requirement.specifier
-    assert "0.3.5" not in ep_requirement.specifier
+    assert "0.3.6" not in core_requirement.specifier
+    assert "0.3.6" not in ep_requirement.specifier
 
 
 def _release_fixture(root: Path, version: str) -> None:

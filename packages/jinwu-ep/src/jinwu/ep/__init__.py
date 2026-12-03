@@ -10,11 +10,13 @@ Submodules:
 from __future__ import annotations
 
 from . import fxt, wxt
-from .docker import FXTDockerRunner, WXTDockerRunner
+from .docker import FXTDockerRunner, LocalDockerConfig, WXTDockerRunner
 from .observation import observe
+from .remote_config import HostProfile, RemoteConfig
 from .transient_analysis import analyze_transient
-from .ta import TAInput, TApipeline, TAPipeline, TAResult, combine_ta_flux_rows, save_ta_flux_curve
+from .ta import TAInput, TApipeline, TAPipeline, TAResult, WXTEventInput, combine_ta_flux_rows, save_ta_flux_curve
 
-__all__ = ['wxt', 'fxt', 'TAInput', 'TApipeline', 'TAPipeline', 'TAResult',
+__all__ = ['wxt', 'fxt', 'TAInput', 'TApipeline', 'TAPipeline', 'TAResult', 'WXTEventInput',
            'combine_ta_flux_rows', 'save_ta_flux_curve',
-           'FXTDockerRunner', 'WXTDockerRunner', 'observe', 'analyze_transient']
+           'FXTDockerRunner', 'WXTDockerRunner', 'LocalDockerConfig',
+           'observe', 'analyze_transient', 'RemoteConfig', 'HostProfile']

@@ -19,6 +19,7 @@ from astropy.cosmology import Planck18 as cosmo
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
 from jinwu.core.heasoft import HeasoftEnvManager as hem
 from jinwu.core.utils import li_ma_snr
+from jinwu.core.xspec_session import xspec_session
 
 try:
     import xspec as xs
@@ -349,6 +350,7 @@ class RedshiftExtrapolator():
         
         return redshift_count > 0 and hasattr(last_comp, 'norm')
 
+    @xspec_session()
     def init_model(self):
         """初始化模型"""
         self._set_model()
@@ -596,6 +598,7 @@ class RedshiftExtrapolator():
         snr2 = np.where(np.isfinite(snr2) & (snr2 > 0), snr2, 0.0)
         return np.sqrt(snr2)
 
+    @xspec_session()
     def compute_grid(self, z_grid, band=(0.5, 4.0)):
         """
         基于给定红移网格，计算每个z在指定能段内的观测/物理量。
@@ -773,12 +776,14 @@ class RedshiftExtrapolator():
         z_grid = np.linspace(z0, z0 + width, npts)
         return self.compute_grid(z_grid, band=band)
 
+    @xspec_session()
     def compute(self, snr_target=7.0):
         """计算满足指定SNR阈值的红移估计值"""
         if not hasattr(self, "_m1"):
             self.init_model()
         return self.find_redshift_for_snr(snr_target=snr_target)
 
+    @xspec_session()
     def find_redshift_for_snr(self, snr_target=7.0, zmin=None, zmax=None, tol=1e-5, max_depth=50, depth=0, max_expand=6):
         """递归网格 + 动态扩展红移参数上限 (直接修改XSPEC参数 top/max) 查找 SNR=目标 对应红移。
 

@@ -21,6 +21,7 @@ import numpy as np
 
 from astropy.io import fits
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
+from jinwu.core.xspec_session import xspec_session
 from pathlib import Path
 
 # 统一的数值类型别名（兼容 numpy 数值类型）
@@ -106,6 +107,7 @@ class XspecSession:
 		if not _HAVE_XSPEC:
 			raise RuntimeError("pyxspec is not available; ensure HEASoft/XSPEC is installed and on PYTHONPATH")
 
+	@xspec_session()
 	def compute_K(self, cfg: KConfig) -> Tuple[float, float, float]:
 		# 环境设置 | Set XSPEC globals
 		xspec.Xset.abund = cfg.xspec_abund  # type: ignore

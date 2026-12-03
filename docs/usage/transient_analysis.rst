@@ -5,47 +5,70 @@
 数据目录可以按仪器指定。亦可复用已经保存的 eptools 任务。下例时间以给定
 UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
 
-.. code-block:: toml
-
-   [target]
-   name = "EP261122b"
-   ra_deg = 17.796
-   dec_deg = 1.79
-   trigger_time_utc = "2026-11-22T08:59:07.850"
-   output = "analysis/EP261122b"
-
-   [observation]
-   cloud = false
-   wxt_obsids = ["01709322835"]
-   fxt_obsids = ["01709322835"]
-   wxt_data_root = "data/wxt"
-   fxt_data_root = "data/fxt"
-   galactic_nh_1e22 = 0.0311
-
-   [transient.fxt]
-   response_compatible = true
-   segment_seconds = 350.0
-   segment_window_s = [300.0, 1350.0]
-
-   [fit]
-   models = ["powerlaw_fixed_gal", "powerlaw_free_single"]
-
-   [lightcurve]
-   model = "powerlaw"
-   observable = "flux"
-
 .. code-block:: python
 
    from jinwu.ep import TApipeline
 
+   name = "EP261122b"
+   obsid = "01709322835"
    cloud = False
-   pipeline = TApipeline("target.toml")
+   pipeline = TApipeline.for_target(
+       name=name, ra_deg=17.796, dec_deg=1.79,
+       trigger_time_utc="2026-11-22T08:59:07.850",
+       wxt_obsids=obsid, fxt_obsids=obsid,
+       wxt_data_root="data/wxt", fxt_data_root="data/fxt",
+       galactic_nh_1e22=0.0311, output=f"analysis/{name}",
+       fxt_response_compatible=True, fxt_segment_seconds=350.0,
+       fxt_segment_window_s=(300.0, 1350.0),
+       spectral_models=("powerlaw_fixed_gal", "powerlaw_free_single"),
+       lightcurve_model="powerlaw",
+   )
    result = pipeline.run(cloud=cloud)
-   result["evolution"]
 
-终端使用 ``jinwu-ep run target.toml``。配置中的相对路径从 TOML 所在目录解析。
-Python 调用也接受含同名字段的字典，路径相对当前工作目录。
-可在构造时用 ``output=`` 指定另一个输出目录，用 ``run(resume=True)`` 恢复任务。
+单仪器观测可使用 ``observe(...)``。从已分好区域的 WXT 事件重抽谱时，将
+``WXTEventInput(source_event=..., background_event=..., source_pha=..., background_pha=...,
+rmf=..., arf=..., intervals=..., response_compatible=True)`` 赋给 ``wxt_events``。
+多个时段的边界相对于 EP MET，或以 ``time_basis="trigger"`` 表示相对于 UTC T0 秒数。
+
+CLI 文件兼容入口
+----------------
+
+.. code-block:: json
+
+   {
+     "target": {
+       "name": "EP261122b",
+       "ra_deg": 17.796,
+       "dec_deg": 1.79,
+       "trigger_time_utc": "2026-11-22T08:59:07.850",
+       "output": "analysis/EP261122b"
+     },
+     "observation": {
+       "cloud": false,
+       "wxt_obsids": ["01709322835"],
+       "fxt_obsids": ["01709322835"],
+       "wxt_data_root": "data/wxt",
+       "fxt_data_root": "data/fxt",
+       "galactic_nh_1e22": 0.0311
+     },
+     "transient": {
+       "fxt": {
+         "response_compatible": true,
+         "segment_seconds": 350.0,
+         "segment_window_s": [300.0, 1350.0]
+       }
+     },
+     "fit": {"models": ["powerlaw_fixed_gal", "powerlaw_free_single"]},
+     "lightcurve": {"model": "powerlaw", "observable": "flux"}
+   }
+
+将示例保存为 ``target.json``，在终端运行 ``jinwu-ep run target.json``。也可继续使用原有 TOML。
+文件内相对路径从配置文件所在目录解析，Python 具名参数中的路径相对当前工作目录。
+用 ``run(resume=True)`` 恢复任务。
+同一科学配置可在 Python 与 CLI 之间续跑，输出目录和云端连接设置不计入科学请求。
+Larry 和显式 WXT 事件阶段通过文件指纹验证已完成产物。一次执行中断或文件发生变化时，
+续跑会在同一分析目录建立带编号的新尝试，报告指向新的产物目录。此前无内容清单的
+旧产物作为历史保留，首次续跑创建一次可验证的新尝试。
 定点 WXT 需要手动复核区域时，可访问 ``pipeline.wxt_pipelines`` 中相应的分析对象。
 
 已经构造 ``TAInput`` 的调用可以使用 ``TApipeline(TAInput(...)).run()``，返回
@@ -57,30 +80,112 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
 * **手动指定本地目录。** 用 ``observation.wxt_data_root`` 和
   ``observation.fxt_data_root`` 分别指向观测产物目录，也可以用 ``observation.data_root``
   指定共同父目录。WXT 也接受 Larry 归档 ZIP，FXT 可直接选二轮 ``l22`` 产物目录。
-  观测号按 11 位字符串传入。已经明确选好输入时，也可直接用 ``[[wxt]]`` 或 ``[fxt]``
-  指定该仪器的 ``root``，或者用 ``[wxt_events]`` 指定源和背景事件对。
+  观测号按 11 位字符串传入。已经明确选好输入时，也可直接在 ``wxt`` 列表或 ``fxt``
+  对象中指定该仪器的 ``root``，或者用 ``wxt_events`` 指定源和背景事件对。
 * **用一个开关选择处理位置。** 安装 ``jinwu-ep`` 时会装入
   ``eptatools``（Python 导入名 ``eptools``）。把 ``cloud`` 改为 ``True``，
   即可为缺少产物的观测提交处理。``False`` 使用本地目录和已验证下载，
-  全程离线。也可在 ``[observation]`` 设 ``cloud = true`` 或 ``cloud = false``。
-  Python 的 ``cloud=`` 和 CLI 的 ``--cloud`` / ``--no-cloud`` 优先于 TOML。
+  全程离线。也可在配置文件中设置 ``observation.cloud``。
+  Python 的 ``cloud=`` 和 CLI 的 ``--cloud`` / ``--no-cloud`` 优先于文件中的设置。
   省略开关时沿用原有的本地查询和已有任务恢复行为。
   WXT 需提供 CMOS 和触发时刻，FXT 按坐标和触发时刻查询，在取回后核对观测号。
   可以混用一台仪器的本地目录和另一台仪器的远端任务。同一仪器的远端任务需覆盖
   本次配置选择的观测。
-* **恢复已有任务和取回产物。** 将 eptools UUID 写入 ``[observation.jobs]`` 的
+* **恢复已有任务和取回产物。** 将 eptools UUID 写入 ``observation.jobs`` 的
   ``wxt`` 或 ``fxt`` 字段，沿用原参数和输出目录。任务若等待区域或堆积复核，
   ``result["pending"]`` 记录任务和状态。例如，向 WXT 任务提交复核文件可用
   ``jinwu-ep resume wxt JOB_ID --review-file background.reg``，FXT 使用 ``fxt``。
-  再用 ``pipeline.run(cloud=True, resume=True)`` 或 ``jinwu-ep run target.toml --cloud --resume``
+  再用 ``pipeline.run(cloud=True, resume=True)`` 或 ``jinwu-ep run target.json --cloud --resume``
   继续，完成的产物会自动取回。``wait=False`` 或 ``--no-wait`` 可在查询状态后返回。
+
+独立的远程连接配置
+------------------
+
+将本机的 SSH 设置保存在独立的 ``connections.json``。同一份事件配置可交给使用不同
+服务器、账号或 SSH 别名的合作者。事件中的 ``remote.wxt`` 和 ``remote.fxt``
+继续用于仪器的任务参数。
+
+.. code-block:: json
+
+   {
+     "hosts": {
+       "wxt": {
+         "alias": "wxt-example",
+         "hostname": "wxt.example.org",
+         "port": 2222,
+         "username": "wxt-user",
+         "key_filename": "keys/wxt"
+       },
+       "fxt": "fxt-example"
+     },
+     "remote_job_roots": {
+       "wxt": "/srv/eptools/wxt-jobs"
+     }
+   }
+
+``hosts`` 与 ``remote_job_roots`` 均可省略，也可只设置一台仪器。仪器的主机配置
+接受 SSH 别名或对象。显式 ``alias`` 优先于 ``EPTAT_WXT_HOST`` / ``EPTAT_FXT_HOST``，
+未设置时默认分别为 ``epserver`` / ``server``。eptools 使用 ``~/.ssh/config``
+补充省略的连接字段。未设置的任务根目录沿用 eptools 默认值，显式根目录须是远端
+共享目录的绝对 POSIX 路径。JSON 中的相对 ``key_filename`` 从 JSON 所在目录解析，
+传入 Python 字典时从当前工作目录解析。
+
+Python 的 ``TApipeline.run`` 和 ``observe`` 接受 ``remote_config``。
+多个事件可重复传入同一个配置对象。
+
+.. code-block:: python
+
+   from jinwu.ep import HostProfile, RemoteConfig
+
+   wxt_host = HostProfile(alias="wxt-example", port=2222, key_filename="keys/wxt")
+   connection = RemoteConfig.from_hosts(wxt=wxt_host, fxt="fxt-example",
+                                        wxt_job_root="/srv/eptools/wxt-jobs")
+   result = pipeline.run(cloud=True, remote_config=connection)
+
+已有文件可用 ``RemoteConfig.load`` 读取。CLI 的
+``run``、``observe``、``submit``、``status``、``download``、
+``resume`` 和 ``captcha`` 均支持 ``--remote-config connections.json``。
+
+.. code-block:: bash
+
+   jinwu-ep run target.json --cloud --remote-config connections.json
+   jinwu-ep resume wxt JOB_ID --review-file background.reg --remote-config connections.json
+
+可用 ``--ssh-password``（Python 中为 ``ssh_password=True``）交互输入 SSH 密码。
+连接配置也可提供 ``hosts.<instrument>.password``。FXT 数据中心账号与密码
+通过原有的 ``EPTAT_EP_USERNAME``、``EPTAT_EP_PASSWORD`` 或提交前的提示提供。
+恢复源分析时，任务状态核对主机名、端口、SSH 账号和任务根目录。旧状态按已记载
+的 SSH 别名恢复，随后记下当前连接身份。分析报告与任务状态均只记录所需的
+非密码字段。使用 ``cloud=False`` 或 ``--no-cloud`` 时，直接从本地输入和已验证
+的下载继续工作。
+
+本机 Docker 归约
+----------------
+
+``LocalDockerConfig`` 为两台仪器复用本地工作目录和 Docker context。图像使用
+已载入的镜像标签，CALDB 由 runner 只读挂载。原始观测与输出使用工作目录中的不同路径。
+
+.. code-block:: python
+
+   from jinwu.ep import LocalDockerConfig
+
+   local = LocalDockerConfig(
+       workspace="/shared/ep", context="desktop-linux",
+       wxt_image="wxt:local", wxt_caldb="/caldb/wxt",
+       fxt_image="fxt:local", fxt_caldb="/caldb/fxt",
+   )
+   local.wxt_runner().run_pipeline("raw/wxt-obs", "reduced/wxt-obs")
+   local.fxt_runner().run_chain("raw/fxt-obs", "reduced/fxt-obs")
+
+归约完成并核对仪器需要的区域、响应与复核设置后，将本机产物目录分别传给
+``wxt_data_root`` 和 ``fxt_data_root``，使用 ``pipeline.run(cloud=False)`` 做后续分析。
 
 仪器处理与源级汇总
 ------------------
 
 * WXT 定点事件适用原有时标、Bayesian Blocks 和分段抽谱流程。已分好区域的
-  WXT 事件可将当前 ``[events]`` 配置改为 ``[wxt_events]`` 与 FXT 一起处理，
-  分段边界由 ``[wxt_events.intervals]`` 给出。Larry 已归档光变按 T100 谱定标，
+  WXT 事件可将当前 ``events`` 配置改为 ``wxt_events`` 与 FXT 一起处理，
+  分段边界由 ``wxt_events.intervals`` 给出。Larry 已归档光变按 T100 谱定标，
   T100 谱形在图中仅显示一次。
 * FXT 对同一时段保留 FXTA/B 各自的响应和本底。``segment_seconds`` 按源区、
   背景区及参与模块的共同有效时段切分，保存 GTI 及实际分段。明确指定的
@@ -92,15 +197,23 @@ Python 调用也接受含同名字段的字典，路径相对当前工作目录�
   只在联立拟合的支持窗中展示一次。折断幂律的两段指数在候选谱报告中查阅。
   EP 的共同展示通量采用观测者系 0.5–4 keV 去吸收定义。
 * 独立设定时间模型。默认按光变产品拟合。使用
-  ``[transient].joint_flux_fit = true`` 可对互不重叠的分段谱通量启用共同拟合，
+  ``transient.joint_flux_fit`` 可对互不重叠的分段谱通量启用共同拟合，
   此时 Larry 的条件定标通量仅保留在图和表中。各拟合继续记录误差近似和上限使用规则。
+  对已有分箱的其他仪器可直接调用
+  ``jinwu.core.temporal_fit.fit_binned_lightcurve``。输入依次为箱起止时间、测量值、
+  下误差、上误差和曝光时间，时间量均为秒。可选的 GTI 与箱边界使用同一时间轴。
+  ``save_binned_lightcurve_fit`` 输出逐箱预测和 PNG。
+  EP 的常规时序模型用于通量。计数率保留图和表，横纵轴均为线性，无需拟合。
+  通量图的横纵轴采用对数刻度，范围触及零的轴使用对称对数刻度。
 
 扩展边界
 --------
 
-源级入口编排观测、共同时间轴和汇总。具体仪器的归约、时标、统计量及响应规则
-由原有 ``InstrumentPipeline`` 插件持有。已归约的多仪器谱可使用
-``SourceAnalysisPipeline`` 的 OGIP、同历元时窗、响应、单位与拟合契约。
+通用分析由 ``jinwu.core`` 提供。通用分阶段基类是 ``InstrumentPipeline``，
+``SourceAnalysisPipeline`` 消费已归约的 OGIP 谱和带单位光变，复用
+``fit_prepared``、``fit_binned_lightcurve`` 与 ``plotstyle``。
+EP 的源级入口也调用这些共享拟合与绘图接口。EP 插件负责观测查找、时间基准、
+事件归约、响应选择及仪器定标，``RemoteConfig`` 和 eptools 只由 EP 侧使用。
 同历元联合和同一源不同历元的汇总各有自己的选择规则。
 
 实现原型时比较了直接扩展 EP 的 TA、由源级入口编排现有仪器流程、将原始数据

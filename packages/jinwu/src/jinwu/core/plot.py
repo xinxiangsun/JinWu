@@ -20,10 +20,6 @@ from pathlib import Path
 import re
 import warnings
 
-try:  # Most plotting helpers do not require PyXspec.
-    import xspec
-except ImportError:  # pragma: no cover - exercised in XSPEC-free environments
-    xspec = None
 import numpy as np
 import matplotlib.pyplot as plt
 from astropy.io import fits
@@ -36,6 +32,7 @@ from matplotlib.figure import Figure
 
 from .plotstyle import PALETTE, SERIES_COLORS, apply_style, format_log_axis, paper_figsize, save_figure
 from .utils import format_math_label
+from .xspec_session import xspec_session
 
 """在运行期尝试导入实际数据类；若失败，则使用哑类以便 isinstance 不抛错。"""
 try:  # runtime import; avoids typing.Any isinstance crash
@@ -662,6 +659,10 @@ def plot_lightcurve(
     grid: bool = True,
     out: Optional[PathLike] = None,
     flux_array: Optional[np.ndarray] = None,
+    fmt: str = "-",
+    show_bin_width: bool = False,
+    stairs: bool = False,
+    **artist_kwargs: Any,
 ) -> Union[Axes, List[Axes]]:
     """绘制光变曲线（单能段或多能段）。
 
@@ -677,6 +678,12 @@ def plot_lightcurve(
     - grid: 是否显示网格线；默认跟随统一样式（rcParams），False 显式关闭
     - out: 若提供路径，则保存图片
     - flux_array: 若 ykind='flux' 需要手动提供 flux 数组；自动反演为未来实现
+    - fmt: Matplotlib format for points or lines. Additional artist keywords
+      are passed to Matplotlib.
+    - show_bin_width: draw horizontal error bars using the data object's
+      explicit bin bounds, or its bin widths in seconds if bounds are absent.
+    - stairs: draw the bin values on their recorded intervals, leaving gaps
+      between disjoint bins. Requires bin geometry in the lightcurve object.
     - HDUList 转换 counts/rate 需要 TIMEDEL（秒），有 FRACEXP 时乘有效曝光比例。
       缺少曝光时明确报错；LightcurveData 保留原生单位回退行为。
 
@@ -715,6 +722,7 @@ def plot_lightcurve(
         instrume: Optional[str] = None,
         binsize: Optional[float] = None,
         lc_kind: Optional[str] = None,
+        bin_edges: tuple[np.ndarray, np.ndarray] | None = None,
     ):
         """绘制光变曲线数据点和误差棒
         
@@ -730,10 +738,25 @@ def plot_lightcurve(
         - binsize: bin 宽度（秒），若提供则在标签中标注
         - lc_kind: 光变曲线类型（'src'/'bkg'/'net'），用于标注
         """
-        if yerr is not None:
-            ax_.errorbar(t, y, yerr=yerr, fmt="-", lw=1.0, color=color, label=lab)
+        kwargs = dict(artist_kwargs)
+        if not {"lw", "linewidth"} & kwargs.keys():
+            kwargs["lw"] = 1.0
+        if stairs and bin_edges is not None:
+            lo, hi = bin_edges
+            for indices in np.split(np.arange(t.size), np.flatnonzero(lo[1:] != hi[:-1]) + 1):
+                if indices.size:
+                    ax_.stairs(y[indices], np.r_[lo[indices], hi[indices[-1]]],
+                               baseline=None, color=color, label=lab, **kwargs)
+                    lab = None
         else:
-            ax_.plot(t, y, "-", lw=1.0, color=color, label=lab)
+            xerr = None
+            if show_bin_width and bin_edges is not None:
+                lo, hi = bin_edges
+                xerr = (t - lo, hi - t)
+            if yerr is not None or xerr is not None:
+                ax_.errorbar(t, y, yerr=yerr, xerr=xerr, fmt=fmt, color=color, label=lab, **kwargs)
+            else:
+                ax_.plot(t, y, fmt, color=color, label=lab, **kwargs)
         
         # 构造 X 轴标签：包含 TIMEZERO 对应的 UTC 信息
         xlabel_parts = ["Time since"]
@@ -935,6 +958,18 @@ def plot_lightcurve(
         instrume = binsize_val = lc_kind = timezero_obj_lc = None
         label_eff = label
 
+    bin_edges = None
+    if show_bin_width or stairs:
+        if lc is not None:
+            lo, hi = getattr(lc, "bin_lo", None), getattr(lc, "bin_hi", None)
+            bin_width = getattr(lc, "bin_width", None)
+            if lo is not None and hi is not None:
+                bin_edges = (np.asarray(lo, float), np.asarray(hi, float))
+            elif bin_width is not None:
+                bin_edges = (t - np.asarray(bin_width, float) / 2, t + np.asarray(bin_width, float) / 2)
+        if bin_edges is None:
+            raise ValueError("Lightcurve bin widths or explicit edges are required for this display")
+
     # 对象与原始 HDU 使用同一套单位选择和误差传播。
     eff_kind = ('rate' if is_rate else 'counts') if ykind == 'auto' else ykind
     if eff_kind == 'flux' and flux_array is None:
@@ -991,7 +1026,7 @@ def plot_lightcurve(
             yerri = yerr.reshape(-1) if yerr is not None else None
         _draw(axis, t, yi, yerri, (label_eff or f"Band {i+1}") if split_bands else label_eff,
               tz, ylab, timezero_obj=timezero_obj_lc, instrume=instrume,
-              binsize=binsize_val, lc_kind=lc_kind)
+              binsize=binsize_val, lc_kind=lc_kind, bin_edges=bin_edges)
         if lc is not None:
             if split_bands:
                 axis.legend(loc="upper right", fontsize=9)
@@ -1799,6 +1834,7 @@ def _parse_plot_panels(plottype: str) -> list[str]:
     return panels or ["ldata", "eeufspec", "delchi"]
 
 
+@xspec_session()
 def plotfit(
     srcname: str,
     instname: str,

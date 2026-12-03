@@ -6,6 +6,7 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal
 
+from .remote_config import RemoteConfigInput
 from .daily_service import run_config
 
 __all__ = ["observe"]
@@ -38,6 +39,7 @@ def observe(
     submit_missing: bool | None = None,
     wait: bool = True,
     ssh_password: bool = False,
+    remote_config: RemoteConfigInput | None = None,
     resume: bool = False,
 ) -> dict[str, Any]:
     """Analyze EP observations from Python, with the same settings as the CLI.
@@ -48,14 +50,14 @@ def observe(
     are discovered by observation ID. A supplied Galactic column is in
     10^22 cm^-2. The default spectrum comparison uses the six daily models.
 
-    Choose a separate `lightcurve_model` for unabsorbed flux (default) or
-    signed net count rate. Time limits select whole bins and are observer
-    seconds relative to the curve's reference time. With no light-curve
-    model the pipeline still produces its ordinary tables and plots.
+    Choose a separate `lightcurve_model` for unabsorbed flux. Time limits
+    select whole bins in observer seconds relative to the curve's reference
+    time. Count-rate tables and linear plots are produced independently.
 
     `cloud=True` allows eptools to submit missing observations.
     `cloud=False` uses local products, including verified downloads.
     `job_id` attaches to a known eptools job when cloud access is enabled or unspecified.
+    Use `remote_config` to supply a RemoteConfig, mapping, or JSON path.
     Set `wait=False` to check a job and return
     without polling. Use `resume=True` and the original analysis settings
     when continuing in the same output directory.
@@ -99,5 +101,5 @@ def observe(
     config = {"target": target, "observation": observation, "fit": spectral, "lightcurve": lightcurve}
     return run_config(
         config, output=output, cloud=cloud, submit_missing=submit_missing,
-        wait=wait, ssh_password=ssh_password, resume=resume,
+        wait=wait, ssh_password=ssh_password, resume=resume, remote_config=remote_config,
     ).observation

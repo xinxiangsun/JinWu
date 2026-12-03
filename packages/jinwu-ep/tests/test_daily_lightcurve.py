@@ -6,7 +6,9 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from jinwu.core.products import NetLightcurve, save_net_lightcurve
+from jinwu.core.data import LightcurveData
+from jinwu.core.products import NetLightcurve, load_net_lightcurve, save_net_lightcurve
+from jinwu.core.temporal_fit import fit_binned_lightcurve
 from jinwu.ep.daily_lightcurve import fit_daily_lightcurve
 
 
@@ -73,6 +75,12 @@ def test_count_curve_rebases_time_and_keeps_signed_measurements(tmp_path):
         np.zeros_like(time), rate, err, 1.0, timezero,
     )
     source = save_net_lightcurve(counts, tmp_path / "count")["net_ecsv"]
+    curve = load_net_lightcurve(source).as_lightcurve(reference_time=reference)
+    assert isinstance(curve, LightcurveData)
+    np.testing.assert_array_equal(curve.absolute_time, time + timezero)
+    np.testing.assert_array_equal(curve.bin_exposure, width)
+    np.testing.assert_array_equal(curve.rate, rate)
+    np.testing.assert_array_equal(curve.rate_err, err)
     output = tmp_path / "fit"
     result = fit_daily_lightcurve(source, output, model="powerlaw", observable="count_rate",
                                    time_reference_ep_s=reference, time_min_s=15.)
@@ -93,3 +101,27 @@ def test_empty_flux_records_insufficient_data(tmp_path):
     assert result["status"] == "insufficient_data"
     assert result["fitted_bins"] == 0
     assert sorted(p.name for p in output.iterdir()) == ["fit.json"]
+
+
+def test_core_fit_averages_over_supplied_gtis():
+    start = np.array([1., 4., 10., 24.])
+    stop = 2 * start
+    good_stop = 1.25 * start
+    value = 4 * np.log(good_stop / start) / (good_stop - start)
+    bins = np.column_stack((start, stop, value, 0.05 * value, 0.05 * value, good_stop - start))
+    gtis = np.column_stack((start, good_stop))
+
+    fit = fit_binned_lightcurve(bins, model="powerlaw", gtis=gtis)
+    assert fit.summary["status"] == "completed"
+    assert fit.summary["partial_bins_assuming_uniform_exposure"] == 0
+    assert fit.summary["parameters"]["index"]["value"] == pytest.approx(-1.)
+    np.testing.assert_allclose(fit.predictions, value, rtol=1e-7)
+    good = good_stop - start
+    overlapping = np.concatenate((
+        np.column_stack((start + 0.4 * good, good_stop)),
+        np.column_stack((start, start + 0.75 * good)),
+    ))
+    fit = fit_binned_lightcurve(bins, model="powerlaw", gtis=overlapping)
+    np.testing.assert_allclose(fit.predictions, value, rtol=1e-7)
+    with pytest.raises(ValueError, match="Binned exposure disagrees"):
+        fit_binned_lightcurve(bins, model="powerlaw", gtis=np.column_stack((start, stop)))

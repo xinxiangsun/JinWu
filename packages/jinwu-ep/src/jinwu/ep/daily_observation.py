@@ -197,7 +197,7 @@ def _runner_fxt_products(root, obsids, output):
 
 
 def prepare_observation(config, target, base, output, *, submit_missing=False, local_only=False, wait=False,
-                        ssh_password=False, resume=False):
+                        ssh_password=False, resume=False, remote_config=None):
     """Resolve quoted EP observation IDs into the normal daily analysis inputs.
 
     Verified downloads may be reused in local-only mode. The resume parameter
@@ -245,7 +245,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, l
         downloaded = False
         uses_remote = not local_only and (attached is not None or persisted)
         job_options = dict(job_id=attached, submit_missing=submit_missing, wait=wait,
-                           ssh_password=ssh_password, local_only=local_only)
+                           ssh_password=ssh_password, local_only=local_only, remote_config=remote_config)
         job = None
         if local_only and persisted:
             job = observation_job(config, resolved_target, state_root, kind, obsids, detectors, **job_options)

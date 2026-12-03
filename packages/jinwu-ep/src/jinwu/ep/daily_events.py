@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from pathlib import Path
 import re
 import shutil
@@ -10,6 +9,7 @@ import shutil
 import numpy as np
 from astropy.io import fits
 
+from jinwu.core.data import EventData
 from jinwu.core.gti import exposure_per_bins, merge_gti
 from jinwu.core.instruments import DataFile, Manifest, SpectrumBundle
 from jinwu.core.products import (
@@ -17,16 +17,7 @@ from jinwu.core.products import (
 )
 from jinwu.core.time import Time, TimeDelta
 
-from .daily_common import resolve_path
-
-
-@dataclass(frozen=True)
-class _RegionEvents:
-    time: np.ndarray
-    pi: np.ndarray
-    gti_start: np.ndarray
-    gti_stop: np.ndarray
-    header: fits.Header
+from .daily_common import EVENT_INPUT_PATHS, resolve_path
 
 
 _EP_EPOCH_TT = Time(0, format="ep").tt
@@ -63,14 +54,15 @@ def _ep_met_offset(header):
     return float(header.get("TIMEZERO", 0))
 
 
-def _read_region_events(path):
+def _read_region_events(path) -> EventData:
     with fits.open(path) as hdus:
         events, gti = hdus["EVENTS"], hdus["GTI"]
         header = _inherit_header(hdus[0].header, events.header)
         gti_header = _inherit_header(header, gti.header)
         offset = _ep_met_offset(header)
         gti_offset = _ep_met_offset(gti_header)
-        time = np.asarray(events.data["TIME"], dtype=float) + offset
+        raw_time = np.asarray(events.data["TIME"], dtype=float)
+        time = raw_time + offset
         pi = np.asarray(events.data["PI"], dtype=int)
         start = np.asarray(gti.data["START"], dtype=float) + gti_offset
         stop = np.asarray(gti.data["STOP"], dtype=float) + gti_offset
@@ -84,7 +76,13 @@ def _read_region_events(path):
         raise ValueError(f"Event exposure differs from GTI duration in {path}; provide live-time calibrated products")
     index = np.searchsorted(start, time, side="right") - 1
     valid = (index >= 0) & (time <= stop[index])
-    return _RegionEvents(time[valid], pi[valid], start, stop, header)
+    time = time[valid]
+    return EventData(
+        path=Path(path), header=dict(header), meta=None, headers_dump=None,
+        time=time, time_raw=raw_time[valid], time_rel=time, timezero=0.0, timezero_obj=_EP_EPOCH_TT,
+        pi=pi[valid], gti_start=start, gti_stop=stop, gti=list(zip(start, stop, strict=True)),
+        telescop="EP",
+    )
 
 
 def _reference_pha(path, events, channels):
@@ -194,7 +192,7 @@ def _run_events(config, target, base, output):
     from .daily_fit import fit_daily_models, resolve_daily_fit_options
     from jinwu.core.spectrum_prep import prepare_spectra
 
-    file_keys = ("source_event", "background_event", "source_pha", "background_pha", "rmf", "arf")
+    file_keys = EVENT_INPUT_PATHS
     required = {*file_keys, "intervals", "response_compatible"}
     optional = {
         "time_basis", "energy_band_keV", "bin_seconds", "group_min", "nh_1e22",

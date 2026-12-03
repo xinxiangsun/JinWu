@@ -122,6 +122,8 @@ class PipelineRunState:
 
 
 _PIPELINES: dict[str, type["InstrumentPipeline[Any, Any]"]] = {}
+_MANIFEST_SCHEMA = 3
+_OutputFingerprints = dict[str, str | dict[str, str]]
 
 
 def register_pipeline(key: str):
@@ -136,12 +138,16 @@ def register_pipeline(key: str):
     occurs on decoration; no pipeline stages execute."""
 
     normalized = key.strip().lower()
+    if not normalized:
+        raise ValueError("Pipeline key cannot be empty")
 
     def decorator(cls):
         """登记或复用类 / Register the class, or return its same-source predecessor.
 
         修改进程注册表；返回实际注册类，键冲突抛 ValueError。
         Mutate the process registry; return the registered class or raise on collision."""
+        if not inspect.isclass(cls) or not callable(getattr(cls, "run", None)):
+            raise TypeError(f"Pipeline {normalized!r} must register a class with a run method")
         existing = _PIPELINES.get(normalized)
         if existing is not None and existing is not cls:
             if inspect.getsourcefile(existing) == inspect.getsourcefile(cls):
@@ -257,18 +263,33 @@ def module_source_path(module: Any) -> Path:
     return Path(path)
 
 
-def _output_fingerprints(outputs: Mapping[str, str]) -> dict[str, str]:
-    """为实际输出文件建立指纹映射 / Hash outputs that currently identify files.
-
-    outputs 为名称到路径字符串的映射。跳过目录及不存在路径；不递归校验
-    目录内容。返回 {name: SHA256}，文件读取错误上抛。
-    Return {name: SHA256} for existing files, skipping directories/missing paths.
-    Directory contents are not recursively validated; file-read errors propagate."""
-    fingerprints: dict[str, str] = {}
+def _output_fingerprints(
+    outputs: Mapping[str, str], recorded: _OutputFingerprints | None = None,
+) -> _OutputFingerprints:
+    """Snapshot output files, then verify only recorded members on resume."""
+    fingerprints: _OutputFingerprints = {}
     for key, value in outputs.items():
         path = Path(value)
         if path.is_file():
             fingerprints[key] = _file_fingerprint(path)
+        elif path.is_dir():
+            if recorded is None:
+                members = (
+                    item.relative_to(path) for item in path.rglob("*")
+                    if item.is_file() and ".pipeline" not in item.relative_to(path).parts
+                )
+            else:
+                previous = recorded.get(key)
+                if not isinstance(previous, dict):
+                    # Old file-only manifests have no recorded directory members.
+                    fingerprints[key] = {}
+                    continue
+                members = (Path(name) for name in previous)
+            fingerprints[key] = {
+                member.as_posix(): _file_fingerprint(path / member) for member in members
+                if not member.is_absolute() and ".." not in member.parts
+                and (path / member).is_file()
+            }
     return fingerprints
 
 
@@ -294,6 +315,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         )
         self._manifest_dir = self.workspace / ".pipeline"
         self._state = PipelineRunState(PipelineStatus.PENDING, None, ())
+        self._output_snapshots: dict[str, _OutputFingerprints] = {}
 
     @abstractmethod
     def validate_input(self) -> None:
@@ -392,17 +414,12 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         stage: PipelineStage,
         context: Mapping[str, StageResult],
     ) -> str:
-        """对上游结果及输出文件建立指纹 / Hash declared upstream results and file outputs.
-
-        按 stage.dependencies 从 context 取 StageResult，并加入已存在输出文件
-        内容哈希；缺少依赖会抛 KeyError，目录内容不递归哈希。
-        Read declared dependencies from context and hash results plus existing output
-        files. Missing dependencies raise KeyError; directories are not recursively hashed."""
+        """Hash declared upstream results and their verified output snapshots."""
         return _fingerprint(
             {
                 name: {
                     "result": context[name],
-                    "outputs": _output_fingerprints(context[name].outputs),
+                    "outputs": self._output_snapshots[name],
                 }
                 for name in stage.dependencies
             }
@@ -492,21 +509,29 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         stage: PipelineStage,
         context: Mapping[str, StageResult],
     ) -> StageResult | None:
-        """读取可复用的完成阶段 / Load a valid completed-stage cache, otherwise None.
-
-        要求输入、配置、上游、代码、外部输入与输出文件指纹一致，且所有声明
-        输出路径存在。needs_review 和非 completed 状态始终重跑。文件缺失、
-        JSON 读取失败或指纹不匹配返回 None；部分非法 payload 仍可能抛异常。
-        Require matching input/config/upstream/code/external/output fingerprints and
-        existing output paths. Only completed stages are reusable; review stages rerun.
-        Missing/unreadable/stale manifests return None; malformed payload types/statuses
-        can still raise. Existing directory outputs are not content-hashed."""
+        """Load a completed stage with valid identity and output fingerprints."""
         path = self._stage_path(stage.name)
         if not path.is_file():
             return None
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return None
+        if not isinstance(payload, dict) or payload.get("schema_version") not in (2, _MANIFEST_SCHEMA):
+            return None
+        if payload.get("stage") != stage.name:
+            return None
+        result = payload.get("result")
+        recorded = payload.get("output_fingerprints")
+        if not isinstance(result, dict) or not isinstance(recorded, dict):
+            return None
+        if result.get("status") != PipelineStatus.COMPLETED.value:
+            return None
+        outputs, data, message = result.get("outputs"), result.get("data"), result.get("message")
+        if (not isinstance(outputs, dict)
+                or any(not isinstance(value, str) or not value for value in outputs.values())
+                or not isinstance(data, dict)
+                or (message is not None and not isinstance(message, str))):
             return None
         if payload.get("input_fingerprint") != self._input_fingerprint():
             return None
@@ -522,23 +547,14 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
             return None
         if payload.get("stage_input_fingerprint") != self._stage_input_fingerprint(stage):
             return None
-        result_payload = payload.get("result", {})
-        status = PipelineStatus(result_payload.get("status", PipelineStatus.FAILED.value))
-        # Review stages are intentionally re-executed so an approval marker can
-        # advance the pipeline without changing the immutable input model.
-        if status != PipelineStatus.COMPLETED:
+        try:
+            actual = _output_fingerprints(outputs, recorded)
+        except OSError:
             return None
-        outputs = {str(key): str(value) for key, value in result_payload.get("outputs", {}).items()}
-        if any(not Path(path_value).exists() for path_value in outputs.values()):
+        if actual.keys() != outputs.keys() or actual != recorded:
             return None
-        if payload.get("output_fingerprints", {}) != _output_fingerprints(outputs):
-            return None
-        return StageResult(
-            status=status,
-            outputs=outputs,
-            data=dict(result_payload.get("data", {})),
-            message=result_payload.get("message"),
-        )
+        self._output_snapshots[stage.name] = actual
+        return StageResult(outputs=outputs, data=data, message=message)
 
     def _write_stage_manifest(
         self,
@@ -548,14 +564,15 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
     ) -> None:
         """原子替换阶段清单 / Write a stage manifest through a temporary sibling file.
 
-        创建 .pipeline 目录，记录 schema=2、结果、运行环境和各类指纹；
+        创建 .pipeline 目录，记录清单版本、结果、运行环境和各类指纹；
         临时文件写完后 replace 目标 JSON。返回 None；指纹/I/O 异常向上传递。
-        Create manifest directory and store schema 2, result, runtime and fingerprints.
+        Create manifest directory and store the version, result, runtime and fingerprints.
         Write a temporary sibling then replace target. Return None; hashing/I/O errors
         propagate. This records status and does not independently validate science."""
         self._manifest_dir.mkdir(parents=True, exist_ok=True)
+        fingerprints = _output_fingerprints(result.outputs)
         payload = {
-            "schema_version": 2,
+            "schema_version": _MANIFEST_SCHEMA,
             "stage": stage.name,
             "input_fingerprint": self._input_fingerprint(),
             "stage_config_fingerprint": self._stage_config_fingerprint(stage),
@@ -563,7 +580,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
             "stage_code_fingerprint": self._stage_code_fingerprint(stage),
             "stage_input_fingerprint": self._stage_input_fingerprint(stage),
             "result": _jsonable(result),
-            "output_fingerprints": _output_fingerprints(result.outputs),
+            "output_fingerprints": fingerprints,
             "runtime": {
                 "python": platform.python_version(),
                 "platform": platform.platform(),
@@ -577,6 +594,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
             handle.write("\n")
             temporary = Path(handle.name)
         temporary.replace(target)
+        self._output_snapshots[stage.name] = fingerprints
 
     @contextmanager
     def stage_environment(self, stage_name: str) -> Iterator[dict[str, str]]:
@@ -627,20 +645,29 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         Returned statuses other than completed/needs_review raise RuntimeError. Manifest
         writing and result-building errors also propagate. Completion describes workflow
         execution; scientific acceptance belongs to the concrete stages."""
+        stages = tuple(self.stages)
+        stage_names: set[str] = set()
+        for stage in stages:
+            name = stage.name
+            if not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
+                raise ValueError(f"Invalid pipeline stage name {name!r}")
+            if name in stage_names:
+                raise ValueError(f"Duplicate pipeline stage {name!r}")
+            missing = set(stage.dependencies) - stage_names
+            if missing:
+                raise RuntimeError(f"Stage {name!r} has undeclared or out-of-order dependencies: {sorted(missing)}")
+            stage_names.add(name)
+        if until is not None and until not in stage_names:
+            raise ValueError(f"Unknown pipeline stage {until!r}")
+
         self.validate_input()
         self.workspace.mkdir(parents=True, exist_ok=True)
         use_resume = self.config.execution.resume if resume is None else bool(resume)
         context: dict[str, StageResult] = {}
+        self._output_snapshots.clear()
         completed: list[str] = []
 
-        stage_names = {stage.name for stage in self.stages}
-        if until is not None and until not in stage_names:
-            raise ValueError(f"Unknown pipeline stage {until!r}")
-
-        for stage in self.stages:
-            missing = [name for name in stage.dependencies if name not in context]
-            if missing:
-                raise RuntimeError(f"Stage {stage.name} has missing dependencies: {missing}")
+        for stage in stages:
             self._state = PipelineRunState(
                 PipelineStatus.RUNNING, stage.name, tuple(completed)
             )
@@ -656,6 +683,10 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
                     )
                     raise
                 self._write_stage_manifest(stage, result, context)
+            if stage.name not in self._output_snapshots:
+                # Subclass cache hooks can provide a result without using the
+                # built-in reader or writer.
+                self._output_snapshots[stage.name] = _output_fingerprints(result.outputs)
             context[stage.name] = result
 
             if result.status == PipelineStatus.NEEDS_REVIEW:
@@ -674,7 +705,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
 
         final_status = (
             PipelineStatus.COMPLETED
-            if not self.stages or completed[-1] == self.stages[-1].name
+            if not stages or completed[-1] == stages[-1].name
             else PipelineStatus.PENDING
         )
         self._state = PipelineRunState(final_status, None, tuple(completed))

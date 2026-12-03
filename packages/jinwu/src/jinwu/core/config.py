@@ -6,6 +6,8 @@ import math
 from pathlib import Path
 from typing import Any, ClassVar, Iterator, Literal, Mapping
 
+from .xspec_session import xspec_session
+
 __all__ = [
     "XSPEC_COSMO_PLANCK18",
     "EnergyBandConfig",
@@ -1484,6 +1486,7 @@ def get_fit_settings() -> FitConfig:
     return _FIT_SETTINGS
 
 
+@xspec_session()
 def set_fit_settings(
     settings: FitConfig | None = None, /, **overrides: Any
 ) -> FitConfig:
@@ -1517,8 +1520,7 @@ def set_fit_settings(
 
 def reset_fit_settings() -> None:
     """Restore the process-wide fit settings to the packaged defaults."""
-    global _FIT_SETTINGS
-    _FIT_SETTINGS = FitConfig()
+    set_fit_settings(FitConfig())
 
 
 def set_fit_method(method: Literal["mle", "chain", "bxa"]) -> FitConfig:
@@ -1536,11 +1538,13 @@ def fit_settings(**overrides: Any) -> Iterator[FitConfig]:
     """Temporarily override the process-wide fit settings within a ``with`` block.
 
     The previous settings are restored on exit, even if the block raises.
+    Run fits that use the override on the thread that enters the block. Other
+    JinWu fits wait until the settings are restored.
     """
-    global _FIT_SETTINGS
-    previous = _FIT_SETTINGS
-    set_fit_settings(**overrides)
-    try:
-        yield _FIT_SETTINGS
-    finally:
-        _FIT_SETTINGS = previous
+    with xspec_session():
+        previous = _FIT_SETTINGS
+        selected = set_fit_settings(**overrides)
+        try:
+            yield selected
+        finally:
+            set_fit_settings(previous)

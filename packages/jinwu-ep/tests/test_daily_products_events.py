@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import tomllib
 from types import SimpleNamespace
 from zipfile import ZipFile
 
@@ -246,7 +247,8 @@ def _write_events(path, times, pi):
     })
 
 
-def test_explicit_events_write_ogip_spectra_and_clipped_gti(tmp_path):
+@pytest.mark.parametrize("config_format", ["json", "toml"])
+def test_explicit_events_write_ogip_spectra_and_clipped_gti(tmp_path, config_format):
     _write_events(tmp_path / "source.evt", [
         100.25, 100.5, 101.5, 102.5, 103.5, 104.5, 105, 108, 110.5, 110.75, 111.5,
     ], [2, 2, 1, 3, 2, 4, 2, 2, 3, 2, 2])
@@ -257,19 +259,21 @@ def test_explicit_events_write_ogip_spectra_and_clipped_gti(tmp_path):
         _write_pha(tmp_path / f"{role}.pha", [0] * 4, backscal, ([100, 104], [103, 111]),
                    quality=quality, areascal=areascal)
     _write_responses(tmp_path)
-    config = tmp_path / "events.toml"
-    config.write_text(
-        '[target]\nname = "EP-test"\n'
+    config = tmp_path / f"events.{config_format}"
+    contents = (
+        '[target]\nname = "EP-test"\noutput = "products"\n'
         '[events]\nsource_event = "source.evt"\nbackground_event = "background.evt"\n'
         'source_pha = "source.pha"\nbackground_pha = "background.pha"\n'
         'rmf = "response.rmf"\narf = "area.arf"\n'
         'response_compatible = true\nenergy_band_keV = [0.5, 4.0]\nbin_seconds = 1.5\n'
-        '[events.intervals]\nfirst = [100.5, 105.0]\nsecond = [105.0, 110.5]\n',
-        encoding="utf-8",
+        '[events.intervals]\nfirst = [100.5, 105.0]\nsecond = [105.0, 110.5]\n'
     )
+    if config_format == "json":
+        contents = json.dumps(tomllib.loads(contents))
+    config.write_text(contents, encoding="utf-8")
 
     output = tmp_path / "products"
-    assert main(["run", str(config), "--output", str(output)]) == 0
+    assert main(["run", str(config)]) == 0
     report = json.loads((output / "event_result.json").read_text())
     assert report["status"] == "completed"
     assert report["alpha"] == pytest.approx(0.2)

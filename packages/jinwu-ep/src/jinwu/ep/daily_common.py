@@ -1,9 +1,11 @@
 """Shared configuration and observation identity rules for the EP workflow."""
 
 from pathlib import Path
+import json
 import math
 import tomllib
 
+EVENT_INPUT_PATHS = ("source_event", "background_event", "source_pha", "background_pha", "rmf", "arf")
 
 def resolve_path(value, base):
     """Resolve a configured path relative to its owning directory."""
@@ -14,6 +16,18 @@ def load_toml(path):
     """Read a TOML configuration from a local path."""
     with Path(path).expanduser().open("rb") as stream:
         return tomllib.load(stream)
+
+
+def load_event_config(path):
+    """Read an event configuration from JSON or a legacy TOML file."""
+    path = Path(path).expanduser()
+    if path.suffix.lower() == ".json":
+        with path.open(encoding="utf-8") as stream:
+            config = json.load(stream)
+        if not isinstance(config, dict):
+            raise ValueError(f"Event configuration must contain a JSON object: {path}")
+        return config
+    return load_toml(path)
 
 
 def normalize_cmos(value):

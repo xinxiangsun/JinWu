@@ -197,3 +197,14 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `ftgrouppha` | `packages/jinwu/src/jinwu/core/heasoft_grouping.py` | 调用 HEASoft 计算最小计数分组，保留 OGIP 原始数据和元数据，供谱准备及文件级接口复用 | 是 |
 | `group_pha_python` / `group_min_counts_python` | `packages/jinwu/src/jinwu/core/grouping.py` | 纯 Python 设置 PHA 分组标志或物理合并通道，独立于 FITS 写出及 HEASoft | 是 |
 | `heasoft_tool_environment` | `packages/jinwu/src/jinwu/core/heasoft.py` | 构造具有独立 PFILES、无需交互的外部工具环境，供流程与分组复用 | 是 |
+| `fit_binned_lightcurve` / `save_binned_lightcurve_fit` | `packages/jinwu/src/jinwu/core/temporal_fit.py` | 在时间箱或 GTI 上积分拟合计数率和通量，输出逐箱预测及统一风格 PNG | 是 |
+| `RemoteConfig.load` / `resolve_remote_connection` | `packages/jinwu-ep/src/jinwu/ep/remote_config.py` | 读取可在多次 EP 分析间复用的 eptools SSH 配置，解析仪器连接与续接身份 | 是 |
+| `load_event_config` | `packages/jinwu-ep/src/jinwu/ep/daily_common.py` | 读取结构一致的 JSON 或 TOML 事件配置，供分析与提交入口复用 | 是 |
+| `set_log_axis` | `packages/jinwu/src/jinwu/core/plotstyle.py` | 根据时间箱或误差范围设置 log/symlog 轴，保留跨零观测 | 是 |
+| `TApipeline.for_target` / `WXTEventInput` | `packages/jinwu-ep/src/jinwu/ep/ta.py` | 用具名参数配置 WXT/FXT 源分析及 WXT 事件分段 | 是 |
+| `RemoteConfig.from_hosts` | `packages/jinwu-ep/src/jinwu/ep/remote_config.py` | 用具名参数配置两台仪器的 SSH 连接与远程任务根目录 | 是 |
+| `LocalDockerConfig` | `packages/jinwu-ep/src/jinwu/ep/docker.py` | 用具名参数配置并复用本机 WXT/FXT 镜像、CALDB 与运行目录 | 是 |
+| `larry_input_files` | `packages/jinwu-ep/src/jinwu/ep/daily_archive.py` | 枚举选定 Larry 源的归档或输入文件，供日常阶段计算指纹 | 是 |
+| `xspec_session` | `packages/jinwu/src/jinwu/core/xspec_session.py` | 串行保护同一进程内的 PyXspec 拟合、回放或绘图操作 | 是 |
+| `NetLightcurve.as_lightcurve` | `packages/jinwu/src/jinwu/core/products.py` | 将源、缩放背景或净计数率投影到具有标准时间、曝光及绘图接口的 `LightcurveData` | 是 |
+| `plot_flux_points` | `packages/jinwu/src/jinwu/core/products.py` | 按 `FluxPoint` 的时间跨度、不对称误差及显式上限绘制同一标定的通量序列 | 是 |

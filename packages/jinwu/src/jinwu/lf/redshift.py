@@ -38,6 +38,7 @@ from pathlib import Path
 
 from jinwu.lf.specfake import XspecKFactory
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
+from jinwu.core.xspec_session import xspec_session
 from jinwu.core.utils import TriggerDecider, BackgroundSimple
 from jinwu.background.backprior import BackgroundPrior, BackgroundCountsPosterior
 from astropy.cosmology import Planck18 as cosmo
@@ -616,6 +617,7 @@ class RedshiftTriggerExtrapolator:
         
         return self._normalized_profile
     
+    @xspec_session()
     def _parse_model_structure(self) -> None:
         """Introspect XSPEC model and populate ``self._model_structure``.
 

@@ -161,8 +161,9 @@ jobs:
         run: |
           wheel-env/bin/python - <<'PY'
           import inspect
-          from importlib.metadata import entry_points, version
+          from importlib.metadata import entry_points, requires, version
           from pathlib import Path
+          from packaging.requirements import Requirement
 
           import jinwu.core
           import jinwu.ep.wxt.pipeline
@@ -174,6 +175,9 @@ jobs:
 
           names = sorted(e.name for e in entry_points(group="jinwu.instruments"))
           assert {"ep", "swift", "fermi", "gw", "gecam"} <= set(names), f"missing entry points: {names}"
+          ep_requires = map(Requirement, requires("jinwu-ep"))
+          core_specifier = next(req.specifier for req in ep_requires if req.name == "jinwu")
+          assert "0.3.6" not in core_specifier and version("jinwu") in core_specifier
 
           from jinwu.core import timescale
           p = Path(inspect.getsourcefile(timescale))

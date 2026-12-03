@@ -33,6 +33,7 @@ from astropy.modeling.fitting import LMLSQFitter, TRFLSQFitter
 from jinwu.core.data import LightcurveData
 from jinwu.core.config import FitConfig, get_fit_settings
 from jinwu.core.utils import format_math_label
+from jinwu.core.xspec_session import xspec_session
 
 if TYPE_CHECKING:
     from jinwu.core.datasets import LightcurveDataset
@@ -1612,6 +1613,7 @@ def _xspec_fit_dof(value) -> int | None:
 
 # 方法：调用 XSPEC 内置 MCMC（chain 命令）对当前全部自由参数采样：algorithm='gw' 为 XSPEC 默认的 Goodman-Weare 仿射不变集成采样器（多游走者）、'mh' 为 Metropolis-Hastings；burn/runLength/walkers 默认值与 XSPEC 一致（walkers=10、gw）
 # 参考：Goodman & Weare 2010, Commun. Appl. Math. Comput. Sci. 5, 65（GW 集成采样）；XSPEC manual chain 命令；本地 HEASoft 6.37 源码 Xspec/src/XSUser/Handler/xsChain.cxx:41,47（默认 walkers=10、type='gw'）与 636-641（mh=Metropolis-Hastings / gw=Goodman-Weare）
+@xspec_session()
 def run_xspec_chain(
     *,
     chain_path: str | Path,
@@ -2657,6 +2659,7 @@ def _write_prepared_report(
     return path
 
 
+@xspec_session()
 def fit_prepared(
     prepared,
     *,
@@ -3292,6 +3295,7 @@ def fit_prepared(
                 xspec.Xset.delModelString("APECROOT")
 
 
+@xspec_session()
 def fit_spectral(
     prepared,
     *,
@@ -3800,6 +3804,7 @@ def _write_xray_failure_log(
     return log_path
 
 
+@xspec_session()
 def fit_xray_models(
     prepared,
     *,
@@ -4092,6 +4097,7 @@ def _fit_catalog_input(catalogs, *, prepare_outdir: Path | None):
     )
 
 
+@xspec_session()
 def fit(
     *catalogs: Catalog,
     outdir: str | Path | None = None,

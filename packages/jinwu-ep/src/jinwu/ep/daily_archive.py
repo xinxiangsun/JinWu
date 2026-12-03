@@ -8,6 +8,7 @@ import shutil
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+LARRY_PRODUCT_SUFFIXES = {".csv", ".npz", ".pha", ".rmf", ".arf"}
 
 @contextmanager
 def open_archive(path):
@@ -22,7 +23,7 @@ def open_archive(path):
         root = Path(temporary)
         for entry in archive.infolist():
             member = PurePosixPath(entry.filename)
-            if entry.is_dir() or member.suffix.lower() not in {".csv", ".npz", ".pha", ".rmf", ".arf"}:
+            if entry.is_dir() or member.suffix.lower() not in LARRY_PRODUCT_SUFFIXES:
                 continue
             if any(part.startswith(".") or part == "__MACOSX" for part in member.parts):
                 continue
@@ -48,6 +49,23 @@ def iter_larry_cases(root, *, exclude_observation_state=False):
                 name = row.get("") or row.get("target") or row.get("name")
                 if name:
                     yield case, name, row, metadata
+
+
+def larry_input_files(path, target):
+    """List the archive or source metadata, spectra, and light-curve inputs."""
+    path = Path(path)
+    if path.is_file():
+        return (path,)
+    files = set()
+    for case, name, _, metadata in iter_larry_cases(path, exclude_observation_state=True):
+        if name != target:
+            continue
+        files.add(metadata)
+        files.update(item for item in (case / "spec_new" / name).rglob("*")
+                     if item.is_file() and item.suffix.lower() in LARRY_PRODUCT_SUFFIXES)
+        files.update(item for item in (case / "lc_data_new").glob("*.npz")
+                     if item.is_file() and item.stem.startswith(name + "_lc_"))
+    return tuple(sorted(files))
 
 
 def is_larry_target_name(name):

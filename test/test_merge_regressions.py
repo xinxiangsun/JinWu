@@ -1,7 +1,10 @@
 """Regression contracts for scientific and data failures fixed before beta -> master."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
 from dataclasses import replace
 from pathlib import Path
+from threading import Event
 from types import SimpleNamespace
 
 import astropy.units as u
@@ -11,6 +14,7 @@ from astropy.io import fits
 from astropy.table import QTable, Table
 
 from jinwu.background.backprior import BackgroundSpectralPrior
+from jinwu.core import fit
 from jinwu.core.config import BATSurvey, GECAM, GBM, SwiftBATSurveyConfig, UpperLimitConfig, instrument
 from jinwu.core.data import EventData, LightcurveData, PhaData, RmfData
 from jinwu.core.io import read_evt, read_pha, write_evt, write_pha, write_rmf
@@ -20,6 +24,7 @@ from jinwu.core.spectrum_prep import _stage_ancillary_file
 from jinwu.core.time import Time
 from jinwu.core.time import extract_time_interval
 from jinwu.core.xselect import extract_image
+from jinwu.core.xspec_session import xspec_session
 from jinwu.gw.gracedb import normalize_superevent_id
 from jinwu.gw.models import scalar_time
 from jinwu.fermi.gbm.pipeline import _as_scalar_time
@@ -822,3 +827,120 @@ def test_file_ftgrouppha_keeps_input_metadata_and_quality(tmp_path, monkeypatch)
                         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="FATAL"))
     assert not heasoft_grouping.ftgrouppha(source, output, 5)["success"]
     assert output.read_bytes() == saved
+
+
+def test_mle_to_chain_holds_one_reentrant_session(monkeypatch, tmp_path):
+    in_fit = Event()
+    attempted = Event()
+    operations = []
+
+    def compete():
+        attempted.set()
+        with xspec_session():
+            operations.append("next fit")
+
+    def mle(*args, **kwargs):
+        with xspec_session():
+            operations.append("fit")
+        in_fit.set()
+        assert attempted.wait(timeout=2)
+        return {}
+
+    def chain(**kwargs):
+        with xspec_session():
+            operations.append("chain")
+        return 1
+
+    monkeypatch.setattr(fit, "fit_prepared", mle)
+    monkeypatch.setattr(fit, "run_xspec_chain", chain)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        result = pool.submit(fit.fit_spectral, None, method="chain", outdir=tmp_path)
+        assert in_fit.wait(timeout=2)
+        contender = pool.submit(compete)
+        assert result.result(timeout=3)["xspec_chain"] == 1
+        contender.result(timeout=3)
+    assert operations == ["fit", "chain", "next fit"]
+
+
+def test_fit_settings_override_is_restored_before_the_next_session():
+    from jinwu.core.config import fit_settings, get_fit_settings
+
+    original = get_fit_settings()
+    method = "chain" if original.method == "mle" else "mle"
+    attempted = Event()
+
+    def fit_in_other_thread():
+        attempted.set()
+        with xspec_session():
+            return get_fit_settings()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match="stop fit"):
+            with fit_settings(method=method):
+                following_fit = pool.submit(fit_in_other_thread)
+                assert attempted.wait(timeout=2)
+                with pytest.raises(TimeoutError):
+                    following_fit.result(timeout=0.1)
+                assert get_fit_settings().method == method
+                raise RuntimeError("stop fit")
+        assert following_fit.result(timeout=3) is original
+
+
+def test_model_comparison_resolves_outputs_inside_xspec_lock(monkeypatch, tmp_path):
+    original = tmp_path / "work"
+    temporary = tmp_path / "fit_session"
+    original.mkdir()
+    temporary.mkdir()
+    monkeypatch.chdir(original)
+    started = Event()
+
+    def fail_fit(*args, **kwargs):
+        raise RuntimeError("simulated failed fit")
+
+    def compare():
+        started.set()
+        with pytest.raises(RuntimeError, match="simulated failed fit"):
+            fit.fit_xray_models(None, outdir="comparison", candidate_keys=("powerlaw_fixed_gal",),
+                                galactic_nh_1e22=0.03)
+
+    monkeypatch.setattr(fit, "fit_prepared", fail_fit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with xspec_session(), chdir(temporary):
+            following_fit = pool.submit(compare)
+            assert started.wait(timeout=2)
+            with pytest.raises(TimeoutError):
+                following_fit.result(timeout=0.1)
+        following_fit.result(timeout=3)
+    assert (original / "comparison" / "models" / "powerlaw_fixed_gal" / "fit_failure.json").is_file()
+    assert not (temporary / "comparison").exists()
+
+
+def test_fakeit_k_cannot_clear_another_xspec_session(monkeypatch):
+    from jinwu.lf import specfake
+
+    started = Event()
+    reset = Event()
+
+    def clear():
+        reset.set()
+        raise RuntimeError("simulated XSPEC reset")
+
+    monkeypatch.setattr(specfake, "_HAVE_XSPEC", True)
+    monkeypatch.setattr(specfake, "xspec", SimpleNamespace(Xset=SimpleNamespace()), raising=False)
+    monkeypatch.setattr(specfake, "AllData", SimpleNamespace(clear=clear), raising=False)
+    config = specfake.KConfig(arf="a", rmf="r", background=None, model="powerlaw",
+                              params=(2.0, 1.0), band=(0.5, 4.0), exposure=10.0,
+                              back_exposure=None, xspec_abund="wilm", xspec_xsect="vern")
+
+    def fakeit():
+        started.set()
+        with pytest.raises(RuntimeError, match="simulated XSPEC reset"):
+            specfake.XspecSession().compute_K(config)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with xspec_session():
+            following_fit = pool.submit(fakeit)
+            assert started.wait(timeout=2)
+            assert not reset.wait(timeout=0.1)
+        following_fit.result(timeout=3)
+    assert reset.is_set()

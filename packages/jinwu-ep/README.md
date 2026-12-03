@@ -66,11 +66,11 @@ jinwu-ep observe --instrument wxt --obsid 01709322835 --ra 17.796 --dec 1.79 \
   可通过 `--reference-model` 指定参与比较的一个候选。Larry 用参考谱定标光变，
   TA 通量行保存实际采用的谱模型。
 - `--lightcurve-model` 独立选择 `powerlaw`、`broken_powerlaw` 或
-  `smoothly_broken_powerlaw`。光变拟合可用去吸收通量（默认）或净计数率
-  （`--observable count_rate`）。`--time-min` / `--time-max` 限制参与拟合的
+  `smoothly_broken_powerlaw`。EP 日常时间拟合使用去吸收通量。计数率输出图和表，
+  图使用线性横纵轴，通常无需拟合。`--time-min` / `--time-max` 限制参与拟合的
   整个时间箱，单位为相对该曲线参考时刻的秒。输入数据不足时，仍保留谱和光变，
   时间拟合报告写出原因。
-  时间模型拟合对每箱取模型平均，保留有符号的净计数率，通量上限不参与拟合。
+  时间模型拟合对每箱取模型平均，通量上限不参与拟合。
   时间拟合产物里的 `requires_review` 提示误差近似、参数触边或其他需检查的条件。
   省略时间模型时生成曲线和表格。
 - `observation_result.json` 索引各分析产物。时间拟合位于 `temporal/`，包括拟合参数、
@@ -82,51 +82,77 @@ jinwu-ep observe --instrument wxt --obsid 01709322835 --ra 17.796 --dec 1.79 \
 按目标坐标和触发时刻查询，取回后再核对请求中的观测号。任务进入区域/堆积复核或等待验证码时，
 输出报告保留任务 ID 和状态。复核后沿用原分析参数与目录，加 `--resume` 继续。
 默认等当前远端阶段结束，`--no-wait` 可在检查状态后返回。
-WXT 转动段涉及多个 CMOS 时，可在 TOML 中按下方远端示例明确写出观测、CMOS 和时序角色。
+WXT 转动段涉及多个 CMOS 时，可按下方远端示例明确写出观测、CMOS 和时序角色。
 
-也可用 `jinwu-ep run event.toml` 保存配置并运行一个或多个仪器：
+将以下配置保存为 `event.json`，用 `jinwu-ep run event.json` 运行。原有 TOML 事件文件仍可使用。
 
-```toml
-[target]
-name = "EP261122b"
-ra_deg = 17.796
-dec_deg = 1.79
-trigger_time_utc = "2026-11-22T09:01:06"
-output = "analysis/EP261122b"
-
-[observation]
-data_root = "input"
-wxt_obsids = ["01709322835"]
-# fxt_obsids = ["01709322835"]
-group_min = 2
-
-[fit]
-models = ["powerlaw_fixed_gal", "powerlaw_free_nh"]
-reference_model = "powerlaw_fixed_gal"
-selection_metric = "aic"
-
-[lightcurve]
-model = "broken_powerlaw"
-observable = "flux"
-# time_min_s = 10.0
-# time_max_s = 300.0
+```json
+{
+  "target": {
+    "name": "EP261122b",
+    "ra_deg": 17.796,
+    "dec_deg": 1.79,
+    "trigger_time_utc": "2026-11-22T09:01:06",
+    "output": "analysis/EP261122b"
+  },
+  "observation": {
+    "data_root": "input",
+    "wxt_obsids": ["01709322835"],
+    "group_min": 2
+  },
+  "fit": {
+    "models": ["powerlaw_fixed_gal", "powerlaw_free_nh"],
+    "reference_model": "powerlaw_fixed_gal",
+    "selection_metric": "aic"
+  },
+  "lightcurve": {
+    "model": "broken_powerlaw",
+    "observable": "flux"
+  }
+}
 ```
+
+`observation.fxt_obsids` 可加入 FXT 观测，`lightcurve.time_min_s` 和 `lightcurve.time_max_s`
+可限定参与拟合的时间箱。文件内的相对路径以配置文件目录为基准。
 
 ## 同一源的 WXT + FXT 分析
 
 ```python
 from jinwu.ep import TApipeline
 
-pipeline = TApipeline("target.toml", output="analysis/EP261122b")
-result = pipeline.run()
+pipeline = TApipeline.for_target(
+    name="EP261122b", ra_deg=17.796, dec_deg=1.79,
+    trigger_time_utc="2026-11-22T08:59:07.850",
+    wxt_obsids="01709322835", fxt_obsids="01709322835",
+    wxt_data_root="data/wxt", fxt_data_root="data/fxt",
+    output="analysis/EP261122b", lightcurve_model="powerlaw",
+)
+result = pipeline.run(cloud=False)
 result["evolution"]
 ```
 
 `TApipeline` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
-可用的光子指数和吸收柱密度。CLI 使用 `jinwu-ep run target.toml`，在配置中加入
-`[transient]` 或 `[transient.fxt]`。本地目录可按仪器指定。
+可用的光子指数和吸收柱密度。CLI 使用 `jinwu-ep run target.json`，并在同一文件中设置
+`transient` 对象以启用联合分析。FXT 的分段等设置可放在 `transient.fxt`。本地目录可按仪器指定。
 在 Notebook 用 `run(cloud=True)` 请求处理缺少的观测，用 `run(cloud=False)` 仅使用本地数据。
 [完整配置和架构](../../docs/usage/transient_analysis.rst)
+
+从本机原始观测开始时，可用 `LocalDockerConfig(workspace=..., context=..., wxt_image=...,
+wxt_caldb=..., fxt_image=..., fxt_caldb=...)` 创建 WXT/FXT runner，归约后将产物路径
+传给 `wxt_data_root` 或 `fxt_data_root`。
+
+已有 WXT/FXT 净计数率 ECSV 或 FITS 时，Notebook 可以直接复用 JinWu 的
+`LightcurveData` 绘图接口。读入后保留时间基准、分箱、有效曝光和计数率误差。
+
+```python
+from jinwu.core.products import load_net_lightcurve
+
+curve = load_net_lightcurve("analysis/count_rate.ecsv").as_lightcurve()
+ax = curve.plot(fmt=".", show_bin_width=True)
+```
+
+如需与其他曲线对齐，可在 `as_lightcurve(reference_time=..., timezero_obj=...)`
+传入同一任务时钟的参考秒数及对应的 `Time` 对象。
 
 ## 日常光谱模型
 
@@ -193,48 +219,51 @@ jinwu-ep replot analysis/EP261122b -o analysis/EP261122b_10s \
 
 ## 用 WXT 源区和背景区事件抽取分段谱
 
-将所选事件、同区域的参考 PHA 和相容的响应放到 `event.toml` 旁的 `input/`。
+将所选事件、同区域的参考 PHA 和相容的响应放到 `event.json` 旁的 `input/`。
 下面以 EP260119a 的 T90、T100 为示例，按实际文件名修改路径。
 
-```toml
-[target]
-name = "EP260119a"
-trigger_time_utc = "2026-01-19T00:13:08.8249"
-output = "analysis/EP260119a_event"
-
-[events]
-source_event = "input/source.evt"
-background_event = "input/background.evt"
-source_pha = "input/source.pha"
-background_pha = "input/background.pha"
-rmf = "input/source.rmf"
-arf = "input/source.arf"
-response_compatible = true
-time_basis = "trigger"
-nh_1e22 = 0.0145
-
-[events.intervals]
-T90 = [7.047505, 133.902595]
-T100 = [0.0, 140.950100]
+```json
+{
+  "target": {
+    "name": "EP260119a",
+    "trigger_time_utc": "2026-01-19T00:13:08.8249",
+    "output": "analysis/EP260119a_event"
+  },
+  "events": {
+    "source_event": "input/source.evt",
+    "background_event": "input/background.evt",
+    "source_pha": "input/source.pha",
+    "background_pha": "input/background.pha",
+    "rmf": "input/source.rmf",
+    "arf": "input/source.arf",
+    "response_compatible": true,
+    "time_basis": "trigger",
+    "nh_1e22": 0.0145,
+    "intervals": {
+      "T90": [7.047505, 133.902595],
+      "T100": [0.0, 140.950100]
+    }
+  }
+}
 ```
 
 ```bash
-jinwu-ep run event.toml
+jinwu-ep run event.json
 ```
 
-TOML 内的路径相对配置文件。也可通过 `--output` 从命令行指定新目录。窗口使用
-触发后的观测者系 SI 秒，或用 `time_basis = "met"` 直接填写 EP MET 秒。
+也可通过 `--output` 从命令行指定新目录。窗口使用触发后的观测者系 SI 秒，
+或将 `time_basis` 设为 `"met"` 后直接填写 EP MET 秒。
 输出 PHA 和 GTI 使用同一 EP TT 参考历元与 `TIMEZERO=0`。
 每个窗口从源区和背景区事件计数，要求裁剪后两者拥有相同的正 GTI 曝光。
 同区域参考 PHA 提供 BACKSCAL、AREASCAL 和坏道信息。确认区域保持不变且所选窗口
-均可使用相应 RMF/ARF 后，设置 `response_compatible = true`。该入口接受一对匹配的
+均可使用相应 RMF/ARF 后，将 `response_compatible` 设为 `true`。该入口接受一对匹配的
 WXT 或 FXT 源区/背景区事件，需另外处理的响应先在仪器流程生成。
 
 `energy_band_keV` 可改光变选道、光谱拟合与通量积分的名义能段，`group_min` 可改
 最小源区计数分组。`bin_seconds` 可改计数光变的固定箱宽（默认 10 秒）。给出
-`nh_1e22` 后各时间窗独立比较六个候选，红移可在 `[target]` 中通过 `redshift`
-给出。省略 NH 时只抽谱和计数光变。拟合时 `[fit].reference_model` 默认
-`powerlaw_fixed_gal`，也可为该事件入口指定 `[events].reference_model`。
+`nh_1e22` 后各时间窗独立比较六个候选，红移可在 `target.redshift` 给出。
+省略 NH 时只抽谱和计数光变。拟合时 `fit.reference_model` 默认
+`powerlaw_fixed_gal`，也可为该事件入口指定 `events.reference_model`。
 `event_result.json` 保存各窗 GTI 曝光、计数、`fit_status`、`reference_flux`
 和 `adopted_flux`，候选结果和失败原因见 `model_comparison`。
 `reference_fit_review` 和 `adopted_fit_review` 分别记录自由度、谱形诊断与通量
@@ -244,93 +273,80 @@ WXT 或 FXT 源区/背景区事件，需另外处理的响应先在仪器流程�
 
 ## 用已下载 WXT/FXT 观测运行 TA
 
-```toml
-[target]
-name = "EP_example"
-ra_deg = 123.4
-dec_deg = 56.7
-trigger_time_utc = "2026-01-19T00:00:00"
-output = "analysis/EP_example_ta"
-
-[[wxt]]
-root = "input/wxt"
-obsid = "00000000001"
-detector = "32"
-source_id = "s1"
-
-[fxt]
-root = "input/fxt"
-
-[fit]
-reference_model = "powerlaw_fixed_gal"
+```json
+{
+  "target": {
+    "name": "EP_example",
+    "ra_deg": 123.4,
+    "dec_deg": 56.7,
+    "trigger_time_utc": "2026-01-19T00:00:00",
+    "output": "analysis/EP_example_ta"
+  },
+  "wxt": [
+    {"root": "input/wxt", "obsid": "00000000001", "detector": "32", "source_id": "s1"}
+  ],
+  "fxt": {"root": "input/fxt"},
+  "fit": {"reference_model": "powerlaw_fixed_gal"}
+}
 ```
 
 ```bash
-jinwu-ep run ta.toml
+jinwu-ep run ta.json
 ```
 
-`[[wxt]]` 可重复，也可仅配置一个仪器。输出目录放在输入产品树之外。
+`wxt` 数组可包含多个观测，也可仅配置一个仪器。输出目录放在输入产品树之外。
 WXT 区域复核使用下文 Python API 的 `approve_regions()`。复核 daily 已生成的区域时，
 在原 TA 输出目录下对应的 `wxt/obsNNN` 工作区检查区域和曝光诊断，然后对同一工作区
 调用该 API。批准对应当前 `regions/regions.json`，之后运行
-`jinwu-ep run ta.toml --resume`。查看 `ta_result.json` 中各仪器状态，尤其是等待复核或
+`jinwu-ep run ta.json --resume`。查看 `ta_result.json` 中各仪器状态，尤其是等待复核或
 尚未有通量测量的情况。
 
 daily TA 默认用六候选，符合条件的 WXT 分时谱共享吸收，每个时间箱独立拟合谱形和通量。
 FXT 各观测单独比较候选，每个时间段联合 A/B 时共享该段的谱参数。
 合并曲线采用观测者系 0.5–4 keV 去吸收通量，绘图输出 PNG。参考候选同时保留在比较产物中。
-`[fxt_options]` 可指定 FXT 候选和拟合设置，FXT 非探测、响应兼容性和 pile-up 约束
+`fxt_options` 可指定 FXT 候选和拟合设置，FXT 非探测、响应兼容性和 pile-up 约束
 见下方 TA Python API 小节。slew 时变响应和 pile-up 校准需要相应仪器流程。
 
 ## 通过 eptools 提交 WXT / FXT
 
 安装 `jinwu-ep` 会同时安装远端客户端 `eptatools`，在 Python 中以 `eptools` 导入。
 同一份分析配置只需切换 `cloud`。Notebook 使用 `TApipeline(...).run(cloud=True)`，
-终端使用 `jinwu-ep run target.toml --cloud`，或在 TOML 的 `[observation]` 设 `cloud = true`。
+终端使用 `jinwu-ep run target.json --cloud`，或将文件中的 `observation.cloud` 设为 `true`。
 启用后为缺少本地产物的观测提交任务。`cloud=False` 和 `--no-cloud` 只使用本地数据及已验证的下载。
 分析报告会记录任务 UUID，后续沿用输出目录及 `cloud` 设置，并以 `resume=True` 或 `--resume` 继续。
 
-如果只需要提交处理任务，在 `remote.toml` 填写通用的目标信息和所需仪器。以下观测号、坐标和时刻仅用于
-演示参数，实际提交前换成目标值。若处理普通定点观测，则将 `[remote.wxt]`
-改为只填写一个 `obs_id` 和 `cmos_id`，并删除各 `[[remote.wxt.observations]]`。
+如果只需要提交处理任务，在 `request.json` 填写通用的目标信息和所需仪器。以下观测号、坐标和时刻仅用于
+演示参数，实际提交前换成目标值。若处理普通定点观测，在 `remote.wxt` 中改用单个 `obs_id` 和
+`cmos_id`，并删除 `observations` 和 `auto_obs`。
 
-```toml
-[target]
-name = "EP_example"
-ra_deg = 123.4
-dec_deg = 56.7
-trigger_time_utc = "2026-01-19T00:00:00"
-
-[remote.wxt]
-auto_obs = true
-
-[[remote.wxt.observations]]
-obs_id = "00000000001"
-cmos_id = "32"
-role = "pre_pointed"
-
-[[remote.wxt.observations]]
-obs_id = "00000000002"
-cmos_id = "14"
-role = "post_pointed"
-
-[[remote.wxt.observations]]
-obs_id = "00000000002"
-cmos_id = "37"
-role = "post_pointed"
-
-[remote.wxt.options]
-review_regions = true
-
-[remote.fxt.options]
-review_pileup = "if_bright"
+```json
+{
+  "target": {
+    "name": "EP_example",
+    "ra_deg": 123.4,
+    "dec_deg": 56.7,
+    "trigger_time_utc": "2026-01-19T00:00:00"
+  },
+  "remote": {
+    "wxt": {
+      "auto_obs": true,
+      "observations": [
+        {"obs_id": "00000000001", "cmos_id": "32", "role": "pre_pointed"},
+        {"obs_id": "00000000002", "cmos_id": "14", "role": "post_pointed"},
+        {"obs_id": "00000000002", "cmos_id": "37", "role": "post_pointed"}
+      ],
+      "options": {"review_regions": true}
+    },
+    "fxt": {"options": {"review_pileup": "if_bright"}}
+  }
+}
 ```
 
 ```bash
-jinwu-ep submit remote.toml --pipeline wxt --dry-run
-jinwu-ep submit remote.toml --pipeline fxt --dry-run
+jinwu-ep submit request.json --pipeline wxt --dry-run
+jinwu-ep submit request.json --pipeline fxt --dry-run
 # 确认请求参数后才实际提交。
-jinwu-ep submit remote.toml --pipeline wxt
+jinwu-ep submit request.json --pipeline wxt
 jinwu-ep status wxt "$JOB_ID"
 # needs_review 时下载诊断，检查后准备 DS9 FK5 背景区域文件。
 jinwu-ep download wxt "$JOB_ID" --output analysis/wxt_review
@@ -341,16 +357,44 @@ jinwu-ep download wxt "$JOB_ID" --output analysis/remote_wxt
 
 初次提交返回 `JOB_ID`，将其设为后续命令中的同名 shell 变量。
 `--dry-run` 在本地验证请求参数并输出 JSON，无需连接服务器或输入凭据。
-省略 `--pipeline` 会处理 TOML 中列出的全部远程仪器。FXT 改用 `--pipeline fxt` 和 `status fxt` 等
+省略 `--pipeline` 会处理配置文件中列出的全部远程仪器。FXT 改用 `--pipeline fxt` 和 `status fxt` 等
 对应命令。若需堆积审核，下载并核对 `artifacts/review/obs_with_bright_source.csv`，
 用审核后的 CSV 恢复任务。若需验证码，先下载最新验证码图片，再运行
 `jinwu-ep captcha fxt "$JOB_ID"`。
 
 SSH 使用本地 SSH 配置和密钥。默认别名为 `epserver`（WXT）和 `server`（FXT），可用
-`EPTAT_WXT_HOST`、`EPTAT_FXT_HOST` 指定自己的别名。需要 SSH 密码时，加
+`EPTAT_WXT_HOST`、`EPTAT_FXT_HOST` 指定自己的别名。也可将 SSH 连接与服务器任务目录保存为 `connections.json`。
+
+```json
+{
+  "hosts": {
+    "wxt": {"alias": "my-wxt-ssh-alias"},
+    "fxt": {"alias": "my-fxt-ssh-alias"}
+  },
+  "remote_job_roots": {
+    "wxt": "/srv/example/wxt-jobs",
+    "fxt": "/srv/example/fxt-jobs"
+  }
+}
+```
+
+Notebook 可直接传入具名连接参数，同一个对象可用于多个事件：
+
+```python
+from jinwu.ep import HostProfile, RemoteConfig
+
+wxt_host = HostProfile(alias="my-wxt-ssh-alias", port=2222)
+remote = RemoteConfig.from_hosts(wxt=wxt_host, fxt="my-fxt-ssh-alias")
+result = pipeline.run(cloud=True, remote_config=remote)
+```
+
+CLI 使用 `jinwu-ep run target.json --cloud --remote-config connections.json`。
+对独立提交、查询、下载和复核命令也可传同一 `--remote-config`。
+
+需要 SSH 密码时，加
 `--ssh-password` 交互输入。提交 FXT 数据中心下载时另需 EP 数据中心凭据，可在提示
 中输入，或由运行环境提供 `EPTAT_EP_USERNAME`、`EPTAT_EP_PASSWORD`。凭据留在本机
-运行环境，TOML 仅保存科学参数和流程选项。
+运行环境。连接配置还可设置主机名、端口、用户名和私钥路径。详见[远程连接配置](../../docs/usage/transient_analysis.rst)。
 
 ## TA Python API
 

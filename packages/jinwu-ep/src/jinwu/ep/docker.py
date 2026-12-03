@@ -4,11 +4,12 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 from jinwu.core.docker import DockerMount, DockerRunner
 
-__all__ = ["WXTDockerRunner", "FXTDockerRunner"]
+__all__ = ["LocalDockerConfig", "WXTDockerRunner", "FXTDockerRunner"]
 
 # Arguments are passed separately via "$@", never interpolated into this script.
 # Initialise first: some official images set HEADAS but have an incomplete PATH.
@@ -26,6 +27,38 @@ fi
 shift
 exec "$@"
 '''
+
+
+@dataclass(frozen=True, kw_only=True)
+class LocalDockerConfig:
+    """Local WXT and FXT images, calibration directories, and writable workspace.
+
+    The workspace contains both the observation input and a separate output
+    directory. Each CALDB is mounted read-only by the corresponding runner.
+    Unspecified image or CALDB values use the runner's environment defaults.
+    """
+
+    workspace: str | os.PathLike
+    wxt_image: str | None = None
+    wxt_caldb: str | os.PathLike | None = None
+    fxt_image: str | None = None
+    fxt_caldb: str | os.PathLike | None = None
+    context: str | None = None
+    user: str | None = None
+
+    def wxt_runner(self) -> WXTDockerRunner:
+        """Create a WXTDAS runner for local reduction."""
+        return WXTDockerRunner.from_env(
+            self.workspace, image=self.wxt_image, caldb=self.wxt_caldb,
+            context=self.context, user=self.user,
+        )
+
+    def fxt_runner(self) -> FXTDockerRunner:
+        """Create an FXTSoft runner for local reduction."""
+        return FXTDockerRunner.from_env(
+            self.workspace, image=self.fxt_image, caldb=self.fxt_caldb,
+            context=self.context, user=self.user,
+        )
 
 
 class _EPDockerRunner(DockerRunner):

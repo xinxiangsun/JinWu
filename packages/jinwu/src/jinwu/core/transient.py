@@ -63,7 +63,7 @@ def plot_transient_evolution(
     from matplotlib import pyplot as plt
     from matplotlib.lines import Line2D
 
-    from .plotstyle import PALETTE, SERIES_COLORS, apply_style, paper_figsize, save_figure
+    from .plotstyle import PALETTE, SERIES_COLORS, apply_style, paper_figsize, save_figure, set_log_axis
 
     time_zeros = {row.get("t0_utc") for row in rows if row.get("t0_utc")}
     if len(time_zeros) > 1 or any(row.get("time_frame", "observer") != "observer" for row in rows):
@@ -105,11 +105,8 @@ def plot_transient_evolution(
         if time_spans:
             first = min(start for start, _ in time_spans)
             last = max(stop for _, stop in time_spans)
-            if first > 0:
-                axes[0].set_xscale("log")
-            elif last > 0:
-                widths = [stop - start for start, stop in time_spans if stop > start]
-                axes[0].set_xscale("symlog", linthresh=max(min(widths, default=2.0) / 2, 1.0))
+            widths = [stop - start for start, stop in time_spans if stop > start]
+            set_log_axis(axes[0], "x", [first, last], linthresh=max(min(widths, default=2.0) / 2, 1.0))
             axes[0].update_datalim([(first, 0), (last, 0)], updatey=False)
             axes[0].autoscale_view(scaley=False)
         flux_values = [estimate["value"] for _, _, estimate in panels[0]]
@@ -117,10 +114,7 @@ def plot_transient_evolution(
             estimate["value"] - (estimate.get("error_minus") or 0)
             for _, _, estimate in panels[0] if estimate["status"] in {"measurement", "conditional_flux"}
         ]
-        if flux_values and min(flux_values + flux_lows) > 0:
-            axes[0].set_yscale("log")
-        elif any(flux_values):
-            axes[0].set_yscale("symlog", linthresh=min(abs(value) for value in flux_values if value))
+        set_log_axis(axes[0], "y", flux_values + flux_lows)
 
         markers = {
             "flux": "o", "gamma": "o", "galactic_nh_1e22": "s",

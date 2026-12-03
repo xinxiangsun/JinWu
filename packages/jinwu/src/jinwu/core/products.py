@@ -14,18 +14,24 @@ import re
 import shutil
 import subprocess
 import sys
-from typing import Any, Mapping, Sequence
+from typing import Any, Literal, Mapping, Sequence, TYPE_CHECKING
 
 import numpy as np
 from astropy.io import fits
 from astropy.table import Table
 import astropy.units as u
 
+from .xspec_session import xspec_session
+
+if TYPE_CHECKING:
+    from .data import LightcurveData
+
 __all__ = [
     "ExternalRunArtifacts",
     "FitProductSet",
     "FluxPoint",
     "FluxCurveResult",
+    "plot_flux_points",
     "NetLightcurve",
     "collect_xselect_artifacts",
     "build_artifact_index",
@@ -176,6 +182,45 @@ class NetLightcurve:
     alpha: float
     timezero: float
 
+    def as_lightcurve(
+        self,
+        role: Literal["net", "source", "scaled_background"] = "net",
+        *,
+        path: str | Path = "",
+        reference_time: float | None = None,
+        timezero_obj: Any | None = None,
+    ) -> LightcurveData:
+        """Represent one ON/OFF series as JinWu lightcurve data.
+
+        Rates and errors are in count/s, and bin coordinates and exposure
+        are in seconds. The reference is a mission time in the same system
+        as the product. Pass its UTC counterpart as `timezero_obj` when known.
+        """
+        from .data import LightcurveData
+
+        start = self.time - self.bin_width / 2
+        reference = self.timezero if reference_time is None else float(reference_time)
+        if not np.isfinite(reference):
+            raise ValueError("The lightcurve time reference must be finite")
+        shift = self.timezero - reference
+        start = start + shift
+        time = self.time if reference_time is None else self.time + self.timezero - reference
+        if role == "net":
+            rate, error = self.net_rate, self.net_error
+        elif role == "source":
+            rate, error = self.source_rate, self.source_error
+        elif role == "scaled_background":
+            rate, error = self.alpha * self.background_rate, self.alpha * self.background_error
+        else:
+            raise ValueError(f"Unknown ON/OFF lightcurve role {role!r}")
+        return LightcurveData(
+            path=Path(path), header={}, meta=None, headers_dump=None, columns=("TIME", "RATE", "ERROR"),
+            time=time, time_rel=time, timezero=reference, timezero_obj=timezero_obj,
+            bin_lo=start, bin_hi=start + self.bin_width, bin_width=self.bin_width,
+            fracexp=self.fractional_exposure, bin_exposure=self.bin_width * self.fractional_exposure,
+            rate=rate, rate_err=error, value=rate, error=error, is_rate=True,
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class FluxPoint:
@@ -207,6 +252,42 @@ class FluxCurveResult:
     aggregate_points: tuple[FluxPoint, ...] = ()
     quicklook_points: tuple[FluxPoint, ...] = ()
     status: str = "ok"
+
+
+def plot_flux_points(
+    points: Sequence[FluxPoint],
+    *,
+    ax=None,
+    fmt: str = "o",
+    upper_limits: bool = False,
+    **artist_kwargs: Any,
+):
+    """Draw one series of model-derived fluxes on an existing or new axis.
+
+    Times and horizontal errors are in seconds. Flux and asymmetric error
+    magnitudes are in erg cm^-2 s^-1. With `upper_limits=True`, the caller
+    supplies explicit bounds and the arrows indicate their direction.
+    Axis scales and labels belong to the figure that composes the series.
+    """
+    from matplotlib import pyplot as plt
+    from .plotstyle import PALETTE, apply_style
+
+    apply_style()
+    if ax is None:
+        _, ax = plt.subplots()
+    if points:
+        time = [p.time for p in points]
+        flux = [p.flux for p in points]
+        xerr = [p.time_error for p in points]
+        errors = [(p.error_low, p.error_high) for p in points]
+        yerr = None
+        if upper_limits:
+            yerr = np.asarray(flux) * 0.25
+        elif any(lo is not None or hi is not None for lo, hi in errors):
+            yerr = np.asarray(errors, dtype=float).T
+        artist_kwargs.setdefault("color", PALETTE["data"])
+        ax.errorbar(time, flux, xerr=xerr, yerr=yerr, uplims=upper_limits, fmt=fmt, **artist_kwargs)
+    return ax
 
 
 def collect_xselect_artifacts(result: Any) -> ExternalRunArtifacts:
@@ -476,15 +557,10 @@ def plot_net_lightcurve(
     apply_style()
     figsize = paper_figsize((10, 7), figsize)
     fig, (top, bottom) = plt.subplots(2, 1, figsize=figsize, sharex=True)
-    mission_time = curve.time + curve.timezero
+    reference = 0.0 if timezero is None else float(timezero)
     if timezero is None:
-        plot_time = mission_time
         x_label = "Mission time [s]"
     else:
-        reference = float(timezero)
-        if not np.isfinite(reference):
-            raise ValueError("timezero must be finite when supplied")
-        plot_time = mission_time - reference
         utc = None
         try:
             utc_value = getattr(timezero_obj, "utc", timezero_obj)
@@ -497,21 +573,18 @@ def plot_net_lightcurve(
             if utc
             else "Time since T0 (s)"
         )
-    top.errorbar(
-        plot_time, curve.source_rate, yerr=curve.source_error, fmt=".",
-        color=PALETTE["data"], label="source",
+    curve.as_lightcurve("source", reference_time=reference, timezero_obj=timezero_obj).plot(
+        ax=top, title="", fmt=".", color=PALETTE["data"], label="source",
     )
-    top.errorbar(
-        plot_time, curve.alpha * curve.background_rate,
-        yerr=curve.alpha * curve.background_error, fmt=".",
-        color=PALETTE["background"], label="scaled background",
+    curve.as_lightcurve("scaled_background", reference_time=reference, timezero_obj=timezero_obj).plot(
+        ax=top, title="", fmt=".", color=PALETTE["background"], label="scaled background",
     )
+    top.set_xlabel("")
     top.set_ylabel("Rate [count s$^{-1}$]")
     top.legend()
     bottom.axhline(0.0, color="0.5", lw=1)
-    bottom.errorbar(
-        plot_time, curve.net_rate, yerr=curve.net_error, fmt=".",
-        color=PALETTE["model"],
+    curve.as_lightcurve(reference_time=reference, timezero_obj=timezero_obj).plot(
+        ax=bottom, title="", fmt=".", color=PALETTE["model"],
     )
     bottom.set_xlabel(x_label)
     bottom.set_ylabel("Net rate [count s$^{-1}$]")
@@ -737,24 +810,10 @@ def save_flux_curve(
         quicklook_ax = None
     science = result.science_points or result.aggregate_points
     detections = [point for point in science if point.is_detection] if upper_limits else science
-    if detections:
-        x = np.asarray([point.time for point in detections])
-        y = np.asarray([point.flux for point in detections])
-        lo = np.asarray([np.nan if point.error_low is None else point.error_low for point in detections])
-        hi = np.asarray([np.nan if point.error_high is None else point.error_high for point in detections])
-        science_ax.errorbar(
-            x, y, xerr=[point.time_error for point in detections], yerr=(lo, hi),
-            fmt="o", color=PALETTE["data"], markersize=3.5,
-        )
+    plot_flux_points(detections, ax=science_ax, markersize=3.5)
     if upper_limits:
         limits = [point for point in science if not point.is_detection]
-        if limits:
-            science_ax.errorbar(
-                [point.time for point in limits], [point.flux for point in limits],
-                xerr=[point.time_error for point in limits],
-                yerr=[0.25 * point.flux for point in limits], uplims=True,
-                fmt="v", color=PALETTE["data"], markersize=3.5,
-            )
+        plot_flux_points(limits, ax=science_ax, fmt="v", upper_limits=True, markersize=3.5)
     if science:
         science_ax.set_yscale("log")
         if xlog:
@@ -762,12 +821,7 @@ def save_flux_curve(
     science_ax.set_ylabel(ylabel)
     if quicklook_ax is not None:
         if quick:
-            quicklook_ax.errorbar(
-                [point.time for point in quick], [point.flux for point in quick],
-                xerr=[point.time_error for point in quick],
-                yerr=[point.error_high for point in quick], fmt=".",
-                color=PALETTE["background"],
-            )
+            plot_flux_points(quick, ax=quicklook_ax, fmt=".", color=PALETTE["background"])
             quicklook_ax.axhline(0.0, color="0.5", lw=1)
         quicklook_ax.set_ylabel("Fixed-shape quicklook flux")
         quicklook_ax.set_xlabel(xlabel)
@@ -780,6 +834,7 @@ def save_flux_curve(
     return outputs
 
 
+@xspec_session()
 def save_xspec_session(
     xspec: Any,
     *,

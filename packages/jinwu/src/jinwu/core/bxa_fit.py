@@ -68,6 +68,7 @@ from jinwu.core.fit import (
     resolve_xray_model_specs,
 )
 from jinwu.core.products import jsonable
+from jinwu.core.xspec_session import xspec_session
 
 __all__ = [
     "BXAPriorSpec",
@@ -405,6 +406,7 @@ def _create_flux_chain_at_best_fit(solver, spectrum, erange: str, warnings_list:
         solver.set_best_fit()
 
 
+@xspec_session()
 def fit_prepared_bxa(
     prepared,
     *,
@@ -851,6 +853,7 @@ def _int_or_none(value: Any) -> int | None:
         return None
 
 
+@xspec_session()
 def fit_xray_models_bxa(
     prepared,
     *,

@@ -34,6 +34,7 @@ __all__ = [
     "paper_style",
     "paper_figsize",
     "save_figure",
+    "set_log_axis",
     "format_log_axis",
 ]
 
@@ -298,6 +299,30 @@ def save_figure(
             fig.savefig(path, dpi=dpi, bbox_inches=bbox_inches)
         outputs[fmt] = path
     return outputs
+
+
+def set_log_axis(ax, axis: str, bounds, *, linthresh: float | None = None) -> None:
+    """Use log for positive bounds and symlog when displayed data reach zero.
+
+    Include bin edges and error bounds in the supplied values to preserve
+    all plotted intervals. A symlog threshold is in the same units as the
+    bounds. By default it is the smallest nonzero absolute bound.
+    """
+    import numpy as np
+
+    bounds = np.asarray(bounds, dtype=float)
+    finite = bounds[np.isfinite(bounds)]
+    if finite.size == 0:
+        return
+    set_scale = ax.set_xscale if axis == "x" else ax.set_yscale
+    if np.all(finite > 0):
+        set_scale("log")
+    else:
+        magnitudes = np.abs(finite[finite != 0])
+        threshold = linthresh if linthresh is not None and linthresh > 0 else (
+            float(magnitudes.min()) if magnitudes.size else 1.0
+        )
+        set_scale("symlog", linthresh=threshold)
 
 
 def format_log_axis(ax, axis: str = "x") -> None:

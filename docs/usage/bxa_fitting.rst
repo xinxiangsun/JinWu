@@ -138,7 +138,9 @@ every subsequent bare ``fit_spectral`` call defaults to BXA until you reset it:
     reset_fit_settings()                        # restore packaged defaults
 
 **(3) Context manager** (locally temporary) -- overrides inside the ``with``
-block and restores the previous settings on exit, even if the block raises:
+block and restores the previous settings on exit, even if the block raises.
+Run the fit on the same thread as the context manager. Other JinWu fits in
+the process wait for the block to exit.
 
 .. code-block:: python
 

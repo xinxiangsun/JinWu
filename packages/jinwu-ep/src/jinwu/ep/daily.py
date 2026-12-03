@@ -29,7 +29,7 @@ def _observe(args):
         lightcurve_model=args.lightcurve_model, observable=args.observable,
         time_min_s=args.time_min, time_max_s=args.time_max, job_id=args.job_id,
         cloud=args.cloud, submit_missing=args.submit_missing, wait=not args.no_wait,
-        ssh_password=args.ssh_password, resume=args.resume,
+        ssh_password=args.ssh_password, resume=args.resume, remote_config=args.remote_config,
     )
     return _print_observation(report)
 
@@ -42,6 +42,7 @@ def _add_acquisition_arguments(parser):
     cloud.add_argument("--submit-missing", action="store_true", default=None, help=argparse.SUPPRESS)
     parser.add_argument("--no-wait", action="store_true", help="Check saved jobs without waiting")
     parser.add_argument("--ssh-password", action="store_true", help="Prompt for the SSH password when connecting")
+    parser.add_argument("--remote-config", type=Path, help="JSON file with SSH profiles and remote job roots")
 
 
 def _register_observe(subparsers):
@@ -75,6 +76,7 @@ def _run(args):
     result = run_config(
         args.config, output=args.output, cloud=args.cloud, submit_missing=args.submit_missing,
         wait=not args.no_wait, ssh_password=args.ssh_password, resume=args.resume,
+        remote_config=args.remote_config,
     )
     if result.observation is not None:
         return _print_observation(result.observation)
@@ -89,7 +91,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(prog="jinwu-ep", description="Einstein Probe daily analysis")
     subparsers = parser.add_subparsers(dest="command", required=True)
     run = subparsers.add_parser("run", help="Analyze local products or extract explicit event intervals")
-    run.add_argument("config", type=Path, help="Event TOML")
+    run.add_argument("config", type=Path, help="Event JSON or TOML")
     run.add_argument("--output", type=Path)
     run.set_defaults(handler=_run)
     _add_acquisition_arguments(run)

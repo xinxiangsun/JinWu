@@ -10,6 +10,8 @@ import shutil
 
 import numpy as np
 
+from jinwu.core.xspec_session import xspec_session
+
 from .daily_archive import is_larry_target_name, iter_larry_cases, open_archive
 from .daily_fit import DEFAULT_REFERENCE_MODEL, fit_daily_models, resolve_daily_fit_options
 
@@ -320,10 +322,12 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
     }
 
 
+@xspec_session()
 def _plot_fit(result, figure, name, min_counts):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FixedLocator, FuncFormatter
     from jinwu.core.plot import plotfit
+    from jinwu.core.plotstyle import PALETTE, save_figure
     import xspec
 
     products = result["fit_products"]
@@ -350,7 +354,7 @@ def _plot_fit(result, figure, name, min_counts):
             if line.get_linestyle() == "-":
                 line.remove()
                 break
-        axis.plot(energy[good], model[good], label="Model", color="#a04c35")
+        axis.plot(energy[good], model[good], label="Model", color=PALETTE["model"])
         axis.set_yscale("log")
         axis.relim()
         axis.autoscale_view(scalex=False)
@@ -361,7 +365,7 @@ def _plot_fit(result, figure, name, min_counts):
     fig.axes[0].legend(loc="best")
     fig.axes[-1].xaxis.set_major_locator(FixedLocator([0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0]))
     fig.axes[-1].xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
-    fig.savefig(figure, dpi=300, bbox_inches="tight")
+    save_figure(fig, figure, dpi=300)
     plt.close(fig)
 
 
@@ -415,7 +419,9 @@ def _light_curve_tables(native, alpha, bin_width, flux_bin_width):
 
 def _render_curves(native, summary, output, count, flux, style):
     import matplotlib.pyplot as plt
-    from jinwu.core.plotstyle import apply_style
+    from jinwu.core.data import LightcurveData
+    from jinwu.core.plotstyle import PALETTE, apply_style, save_figure, set_log_axis
+    from jinwu.core.products import FluxPoint, plot_flux_points
 
     apply_style()
     if "saved_snr_rates" in native:
@@ -439,14 +445,20 @@ def _render_curves(native, summary, output, count, flux, style):
     time_label = f"Observer time since {summary['t0_utc']} UTC (s)"
     trigger = style["trigger_offset_s"]
     fig, ax = plt.subplots(figsize=(8, 3.5), layout="constrained")
-    ax.set(title=title, xlabel=time_label, ylabel=r"ARF-corrected net rate (ct s$^{-1}$)")
-    ax.axhline(0, color="0.7", lw=0.75)
-    ax.stairs(count[:, -2], np.r_[count[:, 0], count[-1, 1]], baseline=None, color="#126682", lw=1.1)
+    ax.axhline(0, color=PALETTE["reference"], lw=0.75)
+    count_curve = LightcurveData(
+        path=output / "count_rate.csv", header={}, meta=None, headers_dump=None,
+        columns=("TIME", "RATE", "ERROR"), time=np.mean(count[:, :2], axis=1),
+        bin_lo=count[:, 0], bin_hi=count[:, 1], bin_exposure=count[:, 2],
+        rate=count[:, -2], rate_err=count[:, -1], value=count[:, -2], error=count[:, -1], is_rate=True,
+    )
+    count_curve.plot(ax=ax, title=title, stairs=True, lw=1.1)
+    ax.set(xlabel=time_label, ylabel=r"ARF-corrected net rate (ct s$^{-1}$)")
     if trigger is not None:
-        ax.axvline(trigger, color="#895330", ls="--", linewidth=1, label="Trigger")
+        ax.axvline(trigger, color=PALETTE["reference"], ls="--", linewidth=1, label="Trigger")
         ax.legend(loc="best")
     ax.set_xlim(count[0, 0], count[-1, 1])
-    fig.savefig(output / "count_rate.png", dpi=300)
+    save_figure(fig, output / "count_rate.png", dpi=300, bbox_inches=None)
     plt.close(fig)
 
     reference_model = summary["calibration"]["reference_model"]
@@ -463,34 +475,45 @@ def _render_curves(native, summary, output, count, flux, style):
     ax.set(title=title + f" · {calibration_title}",
            ylabel=r"Unabsorbed flux (erg cm$^{-2}$ s$^{-1}$)")
     flux_err = flux[:, -1] * ecf
-    ax.errorbar(np.mean(flux[live, :2], axis=1), flux_values[live], xerr=np.diff(flux[live, :2])[:, 0] / 2,
-                yerr=flux_err[live], color="#126682", fmt="o", ms=3, lw=0.8, capsize=1.5)
-    if np.all(flux_values[live] - flux_err[live] > 0):
-        ax.set_yscale("log")
-    else:
-        ax.axhline(0, color="0.7", lw=0.75)
+    points = []
+    for index in np.flatnonzero(live):
+        start, stop = flux[index, :2]
+        snr = flux[index, 5]
+        value, error = flux_values[index], flux_err[index]
+        points.append(FluxPoint(
+            label=f"bin_{index + 1}", start=start, stop=stop, time=(start + stop) / 2,
+            time_error=(stop - start) / 2, flux=value, error_low=error, error_high=error,
+            energy_min_keV=_BAND[0], energy_max_keV=_BAND[1], kind="fixed_shape_quicklook",
+            is_detection=bool(value > 0 and snr > 3), significance=snr, model_key=reference_model,
+        ))
+    plot_flux_points(points, ax=ax, ms=3, lw=0.8, capsize=1.5)
+    flux_lower = flux_values[live] - flux_err[live]
+    if np.any(flux_lower <= 0):
+        ax.axhline(0, color=PALETTE["reference"], lw=0.75)
+    set_log_axis(ax, "y", flux_lower, linthresh=float(np.median(flux_err[live])))
     end = float(native["edges"][-1])
+    set_log_axis(ax, "x", [0, end], linthresh=float(np.min(flux[:, 1] - flux[:, 0]) / 2))
     ax.set_xlim(0, end)
     if show_galactic_powerlaw:
         index = summary["t100"]["photon_index"]
         value = index["value"]
         gamma.set_ylabel(r"$\Gamma$")
-        gamma.hlines(value, 0, end, color="#126682")
+        gamma.hlines(value, 0, end, color=PALETTE["data"])
         if index.get("error_status") == "ok":
             lo, hi = index["error_lo"], index["error_hi"]
-            gamma.fill_between([0, end], value - lo, value + hi, alpha=0.16, color="#126682")
+            gamma.fill_between([0, end], value - lo, value + hi, alpha=0.16, color=PALETTE["data"])
             gamma.text(0.015, 0.85, rf"T100 fit  ${value:.2f}^{{+{hi:.2f}}}_{{-{lo:.2f}}}$",
                        transform=gamma.transAxes, va="top")
         else:
             gamma.text(0.015, 0.85, f"T100 fit  {value:.2f}", transform=gamma.transAxes, va="top")
         nh.set(ylabel=r"$N_{\rm H,int}$", xlabel=time_label, yticks=[0], ylim=(-0.5, 0.8))
-        nh.hlines(0, 0, end, color="0.4", ls="--")
+        nh.hlines(0, 0, end, color=PALETTE["reference"], ls="--")
         nh.text(0.015, 0.9, rf"Galactic-only model  $N_{{\rm H,Gal}}={summary['galactic_nh_1e22_cm2']:g}"
                 r"\times 10^{22}\,\rm cm^{-2}$", transform=nh.transAxes, va="top")
     if trigger is not None:
-        ax.axvline(trigger, color="#895330", ls="--", linewidth=1, zorder=0, label="Trigger")
+        ax.axvline(trigger, color=PALETTE["reference"], ls="--", linewidth=1, zorder=0, label="Trigger")
         ax.legend(loc="upper right")
-    fig.savefig(output / "flux_curve.png", dpi=300)
+    save_figure(fig, output / "flux_curve.png", dpi=300, bbox_inches=None)
     plt.close(fig)
     return {
         **style,

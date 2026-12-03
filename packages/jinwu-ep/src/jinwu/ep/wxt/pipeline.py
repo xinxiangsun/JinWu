@@ -22,6 +22,7 @@ from ...core.config import InstrumentConfig
 from ...core.galactic import resolve_galactic_absorption
 from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, scan
 from ...core.time import mission_time_format, time_from_mission_seconds
+from ...core.xspec_session import xspec_session
 from ..constants import EP_FLUX_BAND_KEV
 from ..fit_kwargs import model_fit_options
 from ...core.pipeline import (
@@ -1349,7 +1350,6 @@ def _time_reference_provenance(
     return result
 
 
-@register_pipeline("ep.wxt.pointing")
 def build_wxt_spectrum_manifest(
     *,
     source: Path,
@@ -1380,6 +1380,7 @@ def build_wxt_spectrum_manifest(
     )
 
 
+@register_pipeline("ep.wxt.pointing")
 class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult]):
     """Normal-pointing WXT workflow with explicit region review."""
 
@@ -1490,6 +1491,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
           再经 bxa_fit。
         """
         from ...core import (
+            base as _base,
             bxa_fit,
             config as _config,
             data as _data,
@@ -1498,26 +1500,31 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             io as _io,
             ops as _ops,
             plot as _plot,
+            plotstyle as _plotstyle,
             products as _products,
             spectrum_prep as _spectrum_prep,
             time as _time,
             timescale as _timescale,
             utils as _utils,
             xselect as _xselect,
+            xspec_session as _xspec_session,
             galactic as _galactic,
             pipeline as _core_pipeline,
         )
 
         core = {
+            "base.py": module_source_path(_base),
             "config.py": module_source_path(_config),
             "data.py": module_source_path(_data),
             "fit.py": module_source_path(_fit),
+            "xspec_session.py": module_source_path(_xspec_session),
             "galactic.py": module_source_path(_galactic),
             "instruments.py": module_source_path(_instruments),
             "io.py": module_source_path(_io),
             "ops.py": module_source_path(_ops),
             "pipeline.py": module_source_path(_core_pipeline),
             "plot.py": module_source_path(_plot),
+            "plotstyle.py": module_source_path(_plotstyle),
             "products.py": module_source_path(_products),
             "spectrum_prep.py": module_source_path(_spectrum_prep),
             "time.py": module_source_path(_time),
@@ -1537,7 +1544,9 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "final_events": (core["xselect.py"],),
             "exposure_arm_qc": (),
             "cosmic_ray_qc": (Path(__file__).with_name("cosmic_rays.py"),),
-            "lightcurves": (core["products.py"], core["time.py"], core["xselect.py"]),
+            "lightcurves": tuple(core[name] for name in (
+                "base.py", "data.py", "plot.py", "plotstyle.py", "products.py", "time.py", "xselect.py",
+            )),
             "duration": (
                 core["products.py"],
                 core["plot.py"],
@@ -1554,12 +1563,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "fit": (
                 core["config.py"],
                 core["fit.py"],
+                core["xspec_session.py"],
                 core["spectrum_prep.py"],
                 core["bxa_fit.py"],
                 core["products.py"],
                 core["plot.py"],
             ),
-            "fluxcurve": (core["products.py"],),
+            "fluxcurve": (core["products.py"], core["plotstyle.py"]),
             "report": (core["products.py"],),
         }
         return dependencies.get(stage.name, ())
@@ -2564,6 +2574,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
         return prepared
 
+    @xspec_session()
     def _fit_one(
         self,
         label: str,

@@ -128,6 +128,17 @@ PHA、本底、响应、拟合能段和统计量。只有显式指定相同 ``ep
 代表箱内平均值。若测量误差中含零，仍会保留图表，拟合标为
 ``unavailable``。谱分析使用 XSPEC MLE。
 
+对于记录箱平均测量值的产品，设置
+``SourceAnalysisConfig(lightcurve_model="powerlaw", lightcurve_sampling="bin_average")``。
+此选项与 EP 共用分箱积分实现，也支持 ``broken_powerlaw`` 和
+``smoothly_broken_powerlaw``。可在 ``lightcurve_fit_options`` 中设置
+``time_min_s``、``time_max_s``，只拟合完整落在时窗内、相对于全局参考时刻非负的箱。
+ECSV 可带单位为时间的 ``exposure`` 列。省略时采用全箱曝光并记录该假设。
+部分曝光仅给出总曝光时，模型使用全箱平均，其拟合结果标为 ``requires_review``。
+成功收敛时另保存入选箱的拟合 PNG 和 ``predictions.csv``，光变总览仍包含全部测量。
+计数率图用线性横纵轴。通量图对正值范围用对数轴，时间箱或误差范围触及零时，
+对应轴使用对称对数刻度。
+
 含 ``cflux`` 的谱拟合生成共同能段的去吸收能量通量表与图。通量图用对数纵轴，
 横误差条表示提取时窗。仅在双侧 profile 误差状态为 ``ok`` 时绘制有效的纵
 误差条，其余点用空心符号标示。表中保留 ``error_delta_stat``、误差状态、所用

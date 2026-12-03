@@ -33,6 +33,7 @@ def _mock_comoving_distance(z):
 def _load_module_objects():
     """Return (_build_model_structure, _ModelStructure, RedshiftTriggerExtrapolator)."""
     import importlib
+    from jinwu.core.xspec_session import xspec_session
 
     module = importlib.import_module("jinwu.lf.redshift")
     content = open(module.__file__).read()
@@ -73,6 +74,7 @@ def _load_module_objects():
         "LightcurveSNREvaluator": MagicMock(),
         "BackgroundPrior": MagicMock(),
         "BackgroundCountsPosterior": MagicMock(),
+        "xspec_session": xspec_session,
         "Optional": Optional,
         "Tuple": Tuple,
         "Dict": Dict,

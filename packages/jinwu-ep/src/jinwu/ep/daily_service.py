@@ -8,7 +8,8 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from .daily_common import load_toml, resolve_path
+from .daily_common import EVENT_INPUT_PATHS, load_event_config, resolve_path
+from .remote_config import RemoteConfigInput
 
 __all__ = ['DailyRun', 'run_config']
 
@@ -34,15 +35,17 @@ def run_config(
     submit_missing: bool | None = None,
     wait: bool = True,
     ssh_password: bool = False,
+    remote_config: RemoteConfigInput | None = None,
     source: bool = False,
     wxt_pipelines=None,
 ) -> DailyRun:
     """Dispatch an EP configuration to source, event, or prepared-product analysis.
 
-    Relative paths resolve from the TOML directory or from the current working
-    directory for a mapping. Source mode also writes the common evolution
+    Relative paths resolve from the JSON or TOML file directory or from the
+    current working directory for a mapping. Source mode also writes the common evolution
     products. Use cloud=True to submit missing products via eptools, or
     cloud=False to stay local. The observation.cloud setting is a default.
+    Pass machine-specific SSH profiles and job roots separately in remote_config.
     """
     if isinstance(config, Mapping):
         base = Path.cwd()
@@ -50,12 +53,13 @@ def run_config(
     else:
         path = Path(config).expanduser().resolve()
         base = path.parent
-        config = load_toml(path)
-    target = config.get("target", {})
+        config = load_event_config(path)
+    target = dict(config.get("target", {}))
+    configured_output = target.pop("output", None)
     if output is not None:
         output = Path(output).expanduser().resolve()
-    elif "output" in target:
-        output = resolve_path(target["output"], base)
+    elif configured_output is not None:
+        output = resolve_path(configured_output, base)
     else:
         raise ValueError("Set [target].output or pass --output")
 
@@ -68,7 +72,8 @@ def run_config(
         cloud = configured_cloud
     submit_missing = cloud if cloud is not None else bool(submit_missing)
     acquisition = dict(submit_missing=submit_missing, local_only=cloud is False,
-                       wait=wait, ssh_password=ssh_password, resume=resume, wxt_pipelines=wxt_pipelines)
+                       wait=wait, ssh_password=ssh_password, remote_config=remote_config,
+                       resume=resume, wxt_pipelines=wxt_pipelines)
     if source or "transient" in config or "wxt_events" in config:
         report = _run_source(config, target, base, output, **acquisition)
         return DailyRun(int(report["status"] != "completed"), observation=report)
@@ -100,7 +105,7 @@ def run_config(
     return DailyRun(int(bool(status) or _curves_incomplete(fits)))
 
 
-def _run_source(config, target, base, output, *, submit_missing, local_only, wait, ssh_password, resume, wxt_pipelines):
+def _run_source(config, target, base, output, **acquisition):
     config["observation"] = dict(config.get("observation", {}))
     transient = dict(config.get("transient", {}))
     if transient.keys() - {"fxt", "joint_flux_fit"}:
@@ -114,10 +119,7 @@ def _run_source(config, target, base, output, *, submit_missing, local_only, wai
     if config.get("wxt_events") and (config.get("wxt") or config["observation"].get("wxt_obsids")):
         raise ValueError("Select WXT region events or observation discovery for this analysis")
     config["transient"] = transient
-    return _run_observation(
-        config, target, base, output, submit_missing=submit_missing, local_only=local_only,
-        wait=wait, ssh_password=ssh_password, resume=resume, wxt_pipelines=wxt_pipelines,
-    )
+    return _run_observation(config, target, base, output, **acquisition)
 
 
 def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None):
@@ -293,13 +295,44 @@ def _curves_incomplete(results):
     return any(item["status"] not in {"completed", "requires_review"} for item in results.values())
 
 
-def _run_observation(config, target, base, output, *,
+def _request_identity(request, *, legacy_event_paths=None):
+    """Normalize equivalent request representations, including saved reports."""
+    from jinwu.core.products import jsonable
+
+    request = jsonable(request)
+    request["target"].pop("output", None)
+    observation = request["observation"]
+    if observation.get("infer_target") is False:
+        observation.pop("infer_target")
+    for field in ("time_min_s", "time_max_s"):
+        if request["lightcurve"].get(field) is None:
+            request["lightcurve"].pop(field, None)
+    if request.get("transient", {}).get("joint_flux_fit") is False:
+        request["transient"].pop("joint_flux_fit")
+    if legacy_event_paths:
+        for key, path in legacy_event_paths.items():
+            if key in request.get("wxt_events", {}) and not Path(request["wxt_events"][key]).is_absolute():
+                request["wxt_events"][key] = path
+    return request
+
+
+def _run_observation(config, target, base, output, **acquisition):
+    from .daily_state import observation_lock
+
+    with observation_lock(output):
+        return _execute_observation(config, target, base, output, **acquisition)
+
+
+def _execute_observation(config, target, base, output, *,
                      submit_missing=False, local_only=False, wait=True, ssh_password=False, resume=False,
-                     wxt_pipelines=None):
-    from jinwu.core.products import jsonable, write_json
+                     remote_config=None, wxt_pipelines=None):
+    from jinwu import core
+    from jinwu.core.products import write_json
+    from .daily_archive import larry_input_files
     from .daily_fit import resolve_daily_fit_options
     from .daily_observation import prepare_observation
     from .daily_products import run_products
+    from .daily_state import run_product_stage
 
     curve = _lightcurve_options(config)
     transient = config.get("transient")
@@ -327,22 +360,37 @@ def _run_observation(config, target, base, output, *,
     nh = observation.get("galactic_nh_1e22")
     if nh is not None and (not math.isfinite(nh) or nh < 0):
         raise ValueError("observation.galactic_nh_1e22 must be finite and nonnegative")
-    request = jsonable({
+    request = {
         "target": target, "observation": observation, "models": models,
         "reference_model": reference, "selection_metric": metric, "lightcurve": curve,
         "fxt_options": config.get("fxt_options"), "wxt_options": config.get("wxt_options"),
-    })
+    }
     if transient is not None:
-        request["transient"] = jsonable(transient)
+        request["transient"] = transient
         for key in ("wxt", "fxt", "wxt_events"):
             if config.get(key):
-                request[key] = jsonable(config[key])
+                request[key] = config[key]
+        if event_options := config.get("wxt_events"):
+            request["wxt_events"] = {**event_options, **{
+                key: resolve_path(event_options[key], base) for key in EVENT_INPUT_PATHS
+            }}
+    request = _request_identity(request)
     previous = json.loads(report_path.read_text()) if report_path.is_file() else None
-    if previous and (not resume or previous["request"] != request):
-        raise ValueError("Use --resume with the original analysis settings or choose a new output directory")
+    if previous:
+        legacy_paths = {}
+        previous_events = previous["request"].get("wxt_events", {})
+        if prior_report := previous.get("products", {}).get("wxt_events"):
+            if Path(prior_report).is_file() and any(
+                not Path(previous_events[key]).is_absolute()
+                for key in request.get("wxt_events", {})
+                if key in previous_events and key in EVENT_INPUT_PATHS
+            ):
+                legacy_paths = json.loads(Path(prior_report).read_text()).get("paths", {})
+        if not resume or _request_identity(previous["request"], legacy_event_paths=legacy_paths) != request:
+            raise ValueError("Use --resume with the original analysis settings or choose a new output directory")
     prepared = prepare_observation(
         config, target, base, output, submit_missing=submit_missing, local_only=local_only,
-        wait=wait, ssh_password=ssh_password, resume=resume,
+        wait=wait, ssh_password=ssh_password, resume=resume, remote_config=remote_config,
     )
     resolved = prepared["config"]
     target = prepared.get("target", target)
@@ -354,16 +402,26 @@ def _run_observation(config, target, base, output, *,
     sources = {}
     larry_report = event_report = ta_result = None
     analysis_target = target
+    ep_dir = Path(__file__).parent
+    core_dir = Path(core.__file__).parent
+    stage_code = [ep_dir / name for name in (
+        "daily_common.py", "daily_service.py", "daily_state.py", "daily_fit.py", "constants.py",
+    )]
+    stage_code.extend(core_dir / name for name in (
+        "fit.py", "spectrum_prep.py", "heasoft.py", "heasoft_grouping.py",
+        "base.py", "data.py", "io.py", "ogip.py", "plot.py", "plotstyle.py", "products.py", "time.py", "xspec_session.py",
+    ))
     if larry := prepared.get("larry"):
-        destination = output / "wxt_products"
-        products_path = destination / "products.json"
-        if not products_path.is_file():
-            run_products(
-                larry, destination, target=target["name"], models=models,
-                reference_model=reference, selection_metric=metric,
-                min_counts=observation.get("group_min", 1), nh=observation.get("galactic_nh_1e22"),
-                redshift=target.get("redshift"), flux_bin_width=observation.get("flux_bin_seconds"),
-            )
+        options = dict(target=target["name"], models=models, reference_model=reference,
+                       selection_metric=metric, min_counts=observation.get("group_min", 1),
+                       nh=observation.get("galactic_nh_1e22"), redshift=target.get("redshift"),
+                       flux_bin_width=observation.get("flux_bin_seconds"))
+        products_path = run_product_stage(
+            output / "wxt_products", inputs=larry_input_files(larry, target["name"]),
+            code=stage_code + [ep_dir / "daily_archive.py", ep_dir / "daily_products.py"],
+            settings=options, report_name="products.json",
+            operation=lambda directory: run_products(larry, directory, **options),
+        )
         report["products"]["wxt"] = str(products_path)
         if transient is not None:
             larry_report = products_path
@@ -372,17 +430,19 @@ def _run_observation(config, target, base, output, *,
                 analysis_target = {**target, "trigger_time_utc": reference}
         if curve:
             filename = "count_rate.csv" if curve["observable"] == "count_rate" else "flux_curve.csv"
-            sources["wxt"] = (destination / filename, {"band_keV": (0.5, 4.0)})
+            sources["wxt"] = (products_path.parent / filename, {"band_keV": (0.5, 4.0)})
         write_json(report_path, report)
     event_incomplete = False
     if transient is not None and config.get("wxt_events"):
         from .daily_events import _run_events
 
-        directory = output / "wxt_events"
-        event_report = directory / "event_result.json"
-        if not event_report.is_file():
-            events = {**config.get("fit", {}), **config["wxt_events"]}
-            _run_events(events, analysis_target, base, directory)
+        events = {**config.get("fit", {}), **request["wxt_events"]}
+        event_report = run_product_stage(
+            output / "wxt_events", inputs=[Path(events[key]) for key in EVENT_INPUT_PATHS],
+            code=stage_code + [ep_dir / "daily_events.py", core_dir / "gti.py"],
+            settings={"target": analysis_target, "events": events}, report_name="event_result.json",
+            operation=lambda directory: _run_events(events, analysis_target, base, directory),
+        )
         extracted = json.loads(event_report.read_text())
         if extracted["instrument"] != "WXT":
             raise ValueError("wxt_events requires WXT region events")

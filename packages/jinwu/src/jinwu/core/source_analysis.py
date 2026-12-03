@@ -53,7 +53,8 @@ class LightcurveProduct:
     """ECSV table of one instrument/band, with unit-bearing columns.
 
     Required columns: time_start/time_stop (seconds relative to reference_utc),
-    value/error (same physical unit). Rates/fluxes are never added across
+    value/error (same physical unit). Bin-average fits may use an optional
+    exposure column with a time unit. Rates/fluxes are never added across
     instruments. ``band`` identifies the actual calibrated band or filter.
     This small file contract also accepts output from non-JinWu pipelines.
     """
@@ -85,8 +86,8 @@ class SourceAnalysisConfig:
     ``fit_options`` forwards scientific options (NH, redshift, frozen parameters)
     to fit_spectral. The workflow currently uses the MLE backend so mixed
     likelihoods and cross-calibration have explicit, tested semantics.
-    Temporal fits use the supplied Gaussian errors and evaluate the model at
-    bin centers. They run only when ``lightcurve_model`` is explicitly set.
+    Temporal fits use the supplied Gaussian errors and run only when
+    ``lightcurve_model`` is set. Select ``bin_average`` to integrate over each bin.
     """
     fit: FitConfig = field(default_factory=lambda: FitConfig(model_name="cflux*powerlaw"))
     flux_band_keV: tuple[float, float] = (0.5, 4.0)
@@ -96,6 +97,7 @@ class SourceAnalysisConfig:
     lightcurve_model: str | None = None
     lightcurve_fit_options: dict = field(default_factory=dict)
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    lightcurve_sampling: str = field(default="bin_center", kw_only=True)
     name: str = field(default="SourceAnalysis", init=False)
     pipeline: str = field(default="source", init=False)
 
@@ -130,8 +132,8 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
     def stage_code_dependencies(self, stage):
         root = Path(__file__).parent
         return tuple(root / name for name in (
-            "source_analysis.py", "fit.py", "plot.py", "plotstyle.py", "plotpanel.py",
-            "spectrum_prep.py", "config.py", "products.py", "time.py", "pipeline.py",
+            "source_analysis.py", "fit.py", "temporal_fit.py", "plot.py", "plotstyle.py", "plotpanel.py",
+            "spectrum_prep.py", "config.py", "products.py", "time.py", "pipeline.py", "xspec_session.py",
         ))
 
     @staticmethod
@@ -191,6 +193,14 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
             raise ValueError("shared_absorption_only requires independent normalizations")
         if {"model", "absolute_sigma", "sigma"} & c.lightcurve_fit_options.keys():
             raise ValueError("lightcurve_fit_options cannot override the model or measurement errors")
+        if c.lightcurve_sampling not in {"bin_center", "bin_average"}:
+            raise ValueError("lightcurve_sampling must be bin_center or bin_average")
+        if c.lightcurve_sampling == "bin_average" and c.lightcurve_model is not None:
+            from .temporal_fit import LIGHTCURVE_MODELS
+            if c.lightcurve_model not in LIGHTCURVE_MODELS:
+                raise ValueError(f"Bin-average lightcurve_model must be one of {LIGHTCURVE_MODELS}")
+            if c.lightcurve_fit_options.keys() - {"time_min_s", "time_max_s"}:
+                raise ValueError("Bin-average lightcurve_fit_options accepts time_min_s and time_max_s")
         band = np.asarray(c.flux_band_keV, dtype=float)
         if band.shape != (2,) or not np.all(np.isfinite(band)) or not 0 < band[0] < band[1]:
             raise ValueError("flux_band_keV must be positive and increasing")
@@ -254,7 +264,17 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
             raise ValueError("Lightcurve bins must be ordered/nonoverlapping with nonnegative errors")
         metadata = {key: table.meta[key] for key in ("kind", "actual_energy_range_keV", "correct_dead_time")
                     if key in table.meta}
-        return start, stop, values, errors, unit, offset, metadata
+        exposure = None
+        if self.config.lightcurve_sampling == "bin_average" and "exposure" in table.colnames:
+            column = table["exposure"]
+            if column.unit is None or column.ndim != 1 or np.any(np.ma.getmaskarray(column)):
+                raise ValueError("Lightcurve exposure must be scalar, unmasked and have a time unit")
+            exposure = column.quantity.to_value(u.s)
+            width = stop - start
+            if np.any(~np.isfinite(exposure) | (exposure < 0) |
+                      ((exposure > width) & ~np.isclose(exposure, width, rtol=1e-6, atol=5e-6))):
+                raise ValueError("Lightcurve exposure must be finite and between zero and the bin width")
+        return start, stop, values, errors, unit, offset, metadata, exposure
 
     def execute_stage(self, stage, context):
         if stage.name == "validate":
@@ -316,11 +336,15 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
     def _lightcurves(self, output, epochs):
         import matplotlib.pyplot as plt
         from .fit import LightcurveFitter
-        from .plotstyle import save_figure
+        from .plotstyle import PALETTE, SERIES_COLORS, apply_style, save_figure, set_log_axis
+        from .products import FluxPoint, plot_flux_points
+        from .temporal_fit import fit_binned_lightcurve, save_binned_lightcurve_fit
+
+        apply_style()
         xlabel = f"Time since {self.input.reference_utc} UTC (s)"
         paths, summaries = {}, []
         for index, product in enumerate(self.input.lightcurves):
-            start, stop, values, errors, unit, offset, metadata = self._lightcurve_arrays(product)
+            start, stop, values, errors, unit, offset, metadata, exposure = self._lightcurve_arrays(product)
             center = (start + stop) / 2
             summary = {
                 "instrument": product.instrument, "band": product.band, "unit": unit.to_string() or "1",
@@ -329,9 +353,28 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                 "min": float(values.min()), "max": float(values.max()), "metadata": metadata,
                 "temporal_fit_status": "not_requested",
             }
-            fit = None
+            kind = str(metadata.get("kind", "value"))
+            count_rate = unit.is_equivalent(u.ct / u.s) or kind in {"count_rate", "total_rate", "net_rate"}
+            kind = kind.replace("_", " ").capitalize()
+            ylabel = f'{kind} ({summary["unit"]})'
+            prediction = None
             if self.config.lightcurve_model is not None:
-                if np.any(errors <= 0):
+                if self.config.lightcurve_sampling == "bin_average":
+                    live = stop - start if exposure is None else exposure
+                    bins = np.column_stack((start, stop, values, errors, errors, live))
+                    fit = fit_binned_lightcurve(
+                        bins, model=self.config.lightcurve_model, **self.config.lightcurve_fit_options,
+                    )
+                    summary["temporal_fit"] = fit.summary
+                    summary["temporal_fit_status"] = fit.summary["status"]
+                    summary["temporal_fit_exposure"] = "assumed_full_bin" if exposure is None else "ecsv_exposure"
+                    if fit.predictions is not None:
+                        fit_dir = output / f"lightcurve_fit_{index:03d}"
+                        save_binned_lightcurve_fit(fit, fit_dir, xlabel=xlabel, ylabel=ylabel,
+                                                  log_axes=not count_rate)
+                        paths[f"lightcurve_fit_{index}"] = str(fit_dir / "fit.png")
+                        paths[f"lightcurve_predictions_{index}"] = str(fit_dir / "predictions.csv")
+                elif np.any(errors <= 0):
                     summary["temporal_fit_status"] = "unavailable"
                     summary["temporal_fit_message"] = "Gaussian fitting requires strictly positive measurement errors"
                 else:
@@ -343,14 +386,19 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                         "failed" if not fit.success else "requires_review"
                         if fit.dof <= 0 or fit.covariance is None else "completed"
                     )
+                    if fit.success:
+                        prediction = (center, fit.fitted_curve)
             fig, ax = plt.subplots(figsize=(7, 3.8))
             try:
-                ax.errorbar(center, values, xerr=(stop - start) / 2, yerr=errors, fmt=".", ms=3, lw=.7)
-                if fit is not None and fit.success:
-                    ax.plot(center, fit.fitted_curve, ".", ms=3, label=self.config.lightcurve_model)
+                ax.errorbar(center, values, xerr=(stop - start) / 2, yerr=errors,
+                            fmt=".", ms=3, lw=.7, color=PALETTE["data"])
+                if prediction is not None:
+                    ax.plot(*prediction, ".", ms=3, color=PALETTE["model"], label=self.config.lightcurve_model)
                     ax.legend()
-                kind = str(metadata.get("kind", "value")).replace("_", " ").capitalize()
-                ax.set(xlabel=xlabel, ylabel=f'{kind} ({summary["unit"]})',
+                if not count_rate:
+                    set_log_axis(ax, "x", np.r_[start, stop], linthresh=float(np.min(stop - start) / 2))
+                    set_log_axis(ax, "y", values - errors, linthresh=float(np.median(errors)))
+                ax.set(xlabel=xlabel, ylabel=ylabel,
                        title=f"{self.input.target_id} · {product.instrument} · {product.band}")
                 paths[f"lightcurve_{index}"] = str(save_figure(fig, output / f"lightcurve_{index:03d}")["png"])
             finally:
@@ -366,7 +414,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                 for row in flux_rows:
                     instrument = row["instrument"]
                     if instrument not in colors:
-                        colors[instrument] = f"C{len(colors) % 10}"
+                        colors[instrument] = SERIES_COLORS[len(colors) % len(SERIES_COLORS)]
                     label = instrument
                     has_interval = row["error_status"] == "ok" and all(
                         value is not None and np.isfinite(value) and value > 0
@@ -375,15 +423,24 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                     has_interval = has_interval and row["error_lo"] < row["flux"]
                     if not has_interval:
                         label += " (interval unavailable)"
-                    error = [[row["error_lo"]], [row["error_hi"]]] if has_interval else None
-                    ax.errorbar(
-                        row["time_s"], row["flux"], xerr=row["time_error_s"], yerr=error,
-                        fmt="o", color=colors[instrument], mfc=colors[instrument] if has_interval else "none", ms=4,
+                    point = FluxPoint(
+                        label=row["epoch"], start=row["time_start_s"], stop=row["time_stop_s"],
+                        time=row["time_s"], time_error=row["time_error_s"], flux=row["flux"],
+                        error_low=row["error_lo"] if has_interval else None,
+                        error_high=row["error_hi"] if has_interval else None,
+                        energy_min_keV=row["band_keV"][0], energy_max_keV=row["band_keV"][1],
+                        kind="spectral_fit", is_detection=True,
+                    )
+                    plot_flux_points(
+                        [point], ax=ax, color=colors[instrument], mfc=colors[instrument] if has_interval else "none", ms=4,
                         label=label if label not in shown else None,
                     )
                     shown.add(label)
                 emin, emax = self.config.flux_band_keV
-                ax.set(xlabel=xlabel, yscale="log", ylabel="Unabsorbed flux (erg cm$^{-2}$ s$^{-1}$)",
+                bounds = [(row["time_start_s"], row["time_stop_s"]) for row in flux_rows]
+                set_log_axis(ax, "x", bounds)
+                set_log_axis(ax, "y", [row["flux"] for row in flux_rows])
+                ax.set(xlabel=xlabel, ylabel="Unabsorbed flux (erg cm$^{-2}$ s$^{-1}$)",
                        title=f"{self.input.target_id} · {emin:g}–{emax:g} keV (observer)")
                 ax.legend(fontsize=7)
                 paths["flux_plot"] = str(save_figure(fig, output / "flux_lightcurve")["png"])

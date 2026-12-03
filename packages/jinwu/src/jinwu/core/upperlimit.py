@@ -29,6 +29,7 @@ from scipy.special import gammaincc, gammainccinv, xlogy
 
 from jinwu.core.config import InstrumentConfig, UpperLimitConfig
 from jinwu.core.products import jsonable as _json_safe, sha256_file
+from jinwu.core.xspec_session import xspec_session
 from jinwu.core.fit import (
     XspecChainResult,
     _require_xspec,
@@ -292,9 +293,10 @@ class XspecCountPredictor:
     """Deterministically fold one fixed XSPEC model through an OGIP response.
 
     The supplied parameter tuple must contain every XSPEC model parameter in
-    flat component order.  Its normalization must define one amplitude unit.
-    This adapter clears the process-global PyXspec data/model state and is
-    therefore intended for serialized worker processes, not concurrent calls.
+    flat component order. Its normalization must define one amplitude unit.
+    This adapter clears the process-global PyXspec data/model state. JinWu
+    serializes access within one process. Use separate worker processes for
+    independent sessions.
     """
 
     model_expression: str
@@ -302,6 +304,7 @@ class XspecCountPredictor:
     abundance: str = "wilm"
     cross_section: str = "vern"
 
+    @xspec_session()
     def expected_counts(
         self,
         observation: "UpperLimitObservation",
@@ -3156,6 +3159,7 @@ class UpperLimit:
             status="upper_limits_ready",
         )
 
+    @xspec_session()
     def run_chain(
         self,
         *,
@@ -3186,6 +3190,7 @@ class UpperLimit:
         result.warnings.extend(chain_result.warnings)
         return result
 
+    @xspec_session()
     def error(
         self,
         *,

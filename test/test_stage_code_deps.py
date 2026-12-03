@@ -24,11 +24,16 @@ fingerprint is content-sensitive and fails loudly on missing files.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import json
 from types import SimpleNamespace
 
 import pytest
 
-from jinwu.core.pipeline import InstrumentPipeline, PipelineStage
+from jinwu.core.config import ExecutionConfig
+from jinwu.core.pipeline import (
+    InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline,
+)
 from jinwu.ep.wxt.pipeline import WXTPointingPipeline
 from jinwu.swift.bat.survey import BATSurveyPipeline
 from jinwu.swift.grb.pipeline import SwiftGRBPipeline
@@ -106,3 +111,93 @@ def test_stage_code_fingerprint_raises_on_missing_dependency(tmp_path):
     stage = PipelineStage("any")
     with pytest.raises(RuntimeError, match="声明的代码依赖不存在"):
         InstrumentPipeline._stage_code_fingerprint(ns, stage)
+
+
+@dataclass
+class _Config:
+    name: str = "test"
+    pipeline: str = "test"
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+
+
+class _Pipeline(InstrumentPipeline):
+    stages = (PipelineStage("first"), PipelineStage("second", ("first",)))
+
+    def __init__(self, root):
+        super().__init__(PipelineInput("test", root, root / "analysis"), config=_Config())
+        self.executed = []
+
+    def validate_input(self):
+        pass
+
+    def execute_stage(self, stage, context):
+        self.executed.append(stage.name)
+        products = self.workspace / "products"
+        products.mkdir(exist_ok=True)
+        if stage.name == "first":
+            (products / "first.fits").write_text("required")
+            return StageResult(outputs={"products": str(products)})
+        summary = products / "summary.txt"
+        summary.write_text("added by the next stage")
+        return StageResult(outputs={"summary": str(summary)})
+
+    def build_result(self, context):
+        return context
+
+
+def test_directory_snapshot_detects_missing_members_and_allows_downstream_additions(tmp_path):
+    job = _Pipeline(tmp_path)
+    job.run()
+    job.executed.clear()
+    job.run(resume=True)
+    assert job.executed == []
+
+    (job.workspace / "products" / "first.fits").unlink()
+    job.run(resume=True)
+    assert job.executed[0] == "first"
+    assert (job.workspace / "products" / "first.fits").read_text() == "required"
+
+
+@pytest.mark.parametrize("payload", ["{", [], {"schema_version": 77}, {"result": {"outputs": []}}])
+def test_malformed_manifest_becomes_cache_miss(tmp_path, payload):
+    job = _Pipeline(tmp_path)
+    job.run()
+    manifest = job.workspace / ".pipeline" / "first.json"
+    if isinstance(payload, dict):
+        payload = {**json.loads(manifest.read_text()), **payload}
+    manifest.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+    job.executed.clear()
+    job.run(resume=True)
+    assert job.executed[0] == "first"
+
+
+def test_legacy_file_manifest_can_be_reused(tmp_path):
+    job = _Pipeline(tmp_path)
+    job.stages = (PipelineStage("second"),)
+    job.run()
+    manifest = job.workspace / ".pipeline" / "second.json"
+    saved = json.loads(manifest.read_text())
+    saved["schema_version"] = 2
+    manifest.write_text(json.dumps(saved))
+    job.executed.clear()
+    job.run(resume=True)
+    assert job.executed == []
+
+
+@pytest.mark.parametrize("stages, until, error", [
+    ((PipelineStage("first"), PipelineStage("last", ("second",)), PipelineStage("second")), None, RuntimeError),
+    ((PipelineStage("first"), PipelineStage("first")), None, ValueError),
+    ((PipelineStage("first"),), "second", ValueError),
+])
+def test_invalid_stage_graph_fails_before_outputs(tmp_path, stages, until, error):
+    job = _Pipeline(tmp_path)
+    job.stages = stages
+    with pytest.raises(error):
+        job.run(until=until)
+    assert not job.workspace.exists()
+    assert job.executed == []
+
+
+def test_factory_registry_rejects_non_pipeline():
+    with pytest.raises(TypeError, match="class with a run method"):
+        register_pipeline("test.manifest_helper")(lambda: None)
