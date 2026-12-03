@@ -171,3 +171,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 This project incorporates code modified from [heapy](https://github.com/jyangch/heapy) (https://github.com/jyangch/heapy)
 
 by Jun Yang, licensed under GPLv3.
+
+Also, This project incorporates code modified from [EPTools](https://github.com/LAujust/EPTools) (https://github.com/LAujust/EPTools)
+by Run-Duo Liang,  licensed under MIT
