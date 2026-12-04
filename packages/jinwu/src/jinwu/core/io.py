@@ -507,7 +507,7 @@ class OgipArfReader(_OgipReader):
 class OgipRmfReader(_OgipReader):
     """Lazy OGIP RMF/RSP reader; see read() for matrix semantics."""
 
-    def read(self) -> RmfData:
+    def read(self, *, read_matrix: bool = True) -> RmfData:
         """读取 RMF/RSP 矩阵及可选 EBOUNDS / Read a response matrix and optional EBOUNDS.
 
         优先 MATRIX，再 SPECRESP MATRIX；提取能量、可变长分组与矩阵数组，
@@ -516,7 +516,9 @@ class OgipRmfReader(_OgipReader):
         Prefer MATRIX then SPECRESP MATRIX; read energy, variable-length groups/matrix
         and channel metadata. Return/cache RmfData without unit conversion, matrix
         normalization, dense expansion or determination of whether area is included.
-        Each call rereads disk; required-extension/column errors propagate."""
+        With read_matrix=False, read EBOUNDS and headers only. Matrix and incident
+        energy arrays are empty, group arrays are None, and TLMIN is header-only.
+        EBOUNDS is optional in either mode. Each call rereads the file."""
         with fits.open(self.path) as h:
             # OGIP RMF files produced by XSPEC/HEASoft commonly use the
             # canonical ``SPECRESP MATRIX`` extension name, while some
@@ -542,59 +544,42 @@ class OgipRmfReader(_OgipReader):
             if matrix_name is None:
                 raise KeyError("RMF lacks MATRIX or SPECRESP MATRIX extension")
             hm = cast(Any, h[matrix_name])
-            dm = hm.data
-            matrix_columns = tuple(getattr(dm.columns, 'names', ()) or ())
-            energ_lo = np.asarray(dm["ENERG_LO"], float)
-            energ_hi = np.asarray(dm["ENERG_HI"], float)
+            matrix_columns = tuple(hm.columns.names or ())
             header = dict(cast(Any, hm.header))
-            headers_dump = _collect_headers_dump(h)
-            meta = _build_meta(h, header)
+            response = RmfData(
+                path=self.path,
+                matrix_loaded=read_matrix,
+                header=header,
+                headers_dump=_collect_headers_dump(h),
+                meta=_build_meta(h, header),
+                hduvers=(str(header.get("HDUVERS")).strip() or None) if header.get("HDUVERS") is not None else None,
+            )
 
-            matrix = np.asarray(dm["MATRIX"], dtype=object)
-            n_grp = np.asarray(dm["N_GRP"]) if "N_GRP" in matrix_columns else None
-            f_chan = np.asarray(dm["F_CHAN"]) if "F_CHAN" in matrix_columns else None
-            n_chan = np.asarray(dm["N_CHAN"]) if "N_CHAN" in matrix_columns else None
+            if read_matrix:
+                dm = hm.data
+                response.energ_lo = np.asarray(dm["ENERG_LO"], float)
+                response.energ_hi = np.asarray(dm["ENERG_HI"], float)
+                response.matrix = np.asarray(dm["MATRIX"], dtype=object)
+                response.n_grp = np.asarray(dm["N_GRP"]) if "N_GRP" in matrix_columns else None
+                response.f_chan = np.asarray(dm["F_CHAN"]) if "F_CHAN" in matrix_columns else None
+                response.n_chan = np.asarray(dm["N_CHAN"]) if "N_CHAN" in matrix_columns else None
 
-            channel = None
-            e_min = None
-            e_max = None
             ebounds_columns: tuple[str, ...] = ()
             if "EBOUNDS" in h:
                 de = cast(Any, h["EBOUNDS"]).data
                 ebounds_columns = tuple(getattr(de.columns, 'names', ()) or ())
-                channel = np.asarray(de["CHANNEL"], int)
-                e_min = np.asarray(de["E_MIN"], float)
-                e_max = np.asarray(de["E_MAX"], float)
+                response.channel = np.asarray(de["CHANNEL"], int)
+                response.e_min = np.asarray(de["E_MIN"], float)
+                response.e_max = np.asarray(de["E_MAX"], float)
 
-        columns = matrix_columns + tuple(name for name in ebounds_columns if name not in matrix_columns)
+        response.columns = matrix_columns + tuple(name for name in ebounds_columns if name not in matrix_columns)
         # 通道约定键：TLMIN（F_CHAN 索引基准）与 DETCHANS，供一致性校验与回写使用。
-        tlmin = _infer_rmf_tlmin(header, f_chan)
-        det_chans = _opt_int(header.get("DETCHANS"))
-        if det_chans is None:
-            if channel is not None:
-                det_chans = int(np.asarray(channel).size)
-            elif e_min is not None:
-                det_chans = int(np.asarray(e_min).size)
-        self._data = RmfData(
-            path=self.path,
-            energ_lo=energ_lo,
-            energ_hi=energ_hi,
-            n_grp=n_grp,
-            f_chan=f_chan,
-            n_chan=n_chan,
-            matrix=matrix,
-            channel=channel,
-            e_min=e_min,
-            e_max=e_max,
-            columns=columns,
-            header=header,
-            meta=meta,
-            headers_dump=headers_dump,
-            tlmin=tlmin,
-            det_chans=det_chans,
-            hduvers=(str(header.get("HDUVERS")).strip() or None) if header.get("HDUVERS") is not None else None,
-        )
-        return self._data
+        response.tlmin = _infer_rmf_tlmin(header, response.f_chan)
+        response.det_chans = _opt_int(header.get("DETCHANS"))
+        if response.det_chans is None and response.channel is not None:
+            response.det_chans = int(response.channel.size)
+        self._data = response
+        return response
 
 
 class OgipPhaReader(_OgipReader):
@@ -1378,6 +1363,8 @@ class RmfWriter(_OgipWriter):
         outp = self.outpath
         self._reject_existing(overwrite)
         rmf = self.data
+        if not rmf.matrix_loaded:
+            raise ValueError("Writing an RMF requires read_matrix=True")
 
         def _vla_array(values: np.ndarray | list[Any] | tuple[Any, ...] | None, dtype: Any) -> np.ndarray:
             """规范化可变长 FITS 行 / Build object-array rows for variable-length FITS columns.
@@ -1775,13 +1762,15 @@ def read_arf(path) -> ArfData:
     return OgipArfReader(path).read()
 
 
-def read_rmf(path) -> RmfData:
-    """读取对应 OGIP 数据 / Construct OgipRmfReader and return its read() result.
+def read_rmf(path: str | Path, *, read_matrix: bool = True) -> RmfData:
+    """读取本地 RMF/RSP / Read a local RMF/RSP file.
 
-    path 为本地文件，单位、时间和错误条件遵循该 reader；不额外 validate。
-    Use a local path with that reader's unit/time/error contract. No extra validate
-    call, network fetch or persistent reader object is returned."""
-    return OgipRmfReader(path).read()
+    默认读取完整响应。设 read_matrix=False 时只读头和 EBOUNDS，通道和
+    能量边界仍由 channel、e_min、e_max 返回，能量单位沿用 FITS 文件。
+    Set read_matrix=False for channel bounds and headers without the matrix.
+    Missing EBOUNDS gives None for channel, e_min and e_max in either mode.
+    """
+    return OgipRmfReader(path).read(read_matrix=read_matrix)
 
 
 def read_pha(path) -> PhaData:

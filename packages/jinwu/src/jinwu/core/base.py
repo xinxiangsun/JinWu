@@ -151,6 +151,7 @@ class RmfBase(OgipResponseBase):
     tlmin: Optional[int] = None
     det_chans: Optional[int] = None
     hduvers: Optional[str] = None
+    matrix_loaded: bool = True
 
 @dataclass(slots=True, eq=False)
 class PhaBase(OgipSpectrumBase):

@@ -2784,7 +2784,7 @@ def _read_fakeit_expected_counts(
     if pha.ebounds is not None:
         bound_channels, e_min, e_max = pha.ebounds
     else:
-        response = read_rmf(response_path)
+        response = read_rmf(response_path, read_matrix=False)
         if response.channel is None or response.e_min is None or response.e_max is None:
             return values, None, None
         bound_channels = np.asarray(response.channel, dtype=int)

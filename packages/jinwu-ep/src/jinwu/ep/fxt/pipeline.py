@@ -128,7 +128,7 @@ def _time_offset(header: fits.Header) -> float:
 def _count_observation(spectrum: PreparedSpectrum, band: tuple[float, float]):
     source = read_pha(spectrum.source_pha or spectrum.grouped_pha)
     background = read_pha(spectrum.background_pha)
-    response = read_rmf(spectrum.rmf)
+    response = read_rmf(spectrum.rmf, read_matrix=False)
     if not np.array_equal(source.channels, background.channels):
         raise ValueError("Source/background PHA channels differ")
     if not np.array_equal(source.channels, response.channel):

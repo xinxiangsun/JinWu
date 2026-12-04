@@ -209,3 +209,4 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `NetLightcurve.as_lightcurve` | `packages/jinwu/src/jinwu/core/products.py` | 将源、缩放背景或净计数率投影到具有标准时间、曝光及绘图接口的 `LightcurveData` | 是 |
 | `plot_flux_points` | `packages/jinwu/src/jinwu/core/products.py` | 按 `FluxPoint` 的时间跨度、不对称误差及显式上限绘制同一标定的通量序列 | 是 |
 | `_checked_prepared_parameter_value` / `_set_prepared_parameter_bounds` | `packages/jinwu/src/jinwu/core/fit.py` | 校验 XSPEC 初值及固定值是否在硬限内，设置显式边界后读回校验，供 MLE 模型初始化和 BXA 先验复用 | 是 |
+| `copy_fits` / `edit_fits_header` | `packages/jinwu/src/jinwu/ftools/fits_files.py` | 调用 HEASoft 复制和筛选已有 FITS，或在副本上更新头关键字并验证写出 | 是 |

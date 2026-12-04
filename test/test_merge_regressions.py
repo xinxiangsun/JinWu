@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import chdir
 from dataclasses import replace
 from pathlib import Path
+from shutil import which
 from threading import Event
 from types import SimpleNamespace
 
@@ -17,7 +18,7 @@ from jinwu.background.backprior import BackgroundSpectralPrior
 from jinwu.core import fit
 from jinwu.core.config import BATSurvey, GECAM, GBM, SwiftBATSurveyConfig, UpperLimitConfig, instrument
 from jinwu.core.data import EventData, LightcurveData, PhaData, RmfData
-from jinwu.core.io import read_evt, read_pha, write_evt, write_pha, write_rmf
+from jinwu.core.io import read_evt, read_pha, read_rmf, write_evt, write_pha, write_rmf
 from jinwu.core.ops import BayesianBlocksBinner, bayesian_blocks_exposure, rebin_pha, slice_pha
 from jinwu.core.products import load_net_lightcurve
 from jinwu.core.spectrum_prep import _stage_ancillary_file
@@ -419,6 +420,62 @@ def test_rmf_first_channel_keyword_follows_actual_column(tmp_path):
         assert mat.columns.names[2] == "F_CHAN"
         assert mat.header["TLMIN3"] == 1
         assert "TLMIN4" not in mat.header
+
+
+def test_rmf_ebounds_without_accessing_matrix_data(tmp_path, monkeypatch):
+    matrix = fits.BinTableHDU.from_columns([
+        fits.Column(name="ENERG_LO", format="E", array=[0.5]),
+        fits.Column(name="ENERG_HI", format="E", array=[1.5]),
+        fits.Column(name="MATRIX", format="2E", array=[[0.25, 0.75]]),
+    ], name="SPECRESP MATRIX")
+    ebounds = fits.BinTableHDU.from_columns([
+        fits.Column(name="CHANNEL", format="I", array=[1, 2]),
+        fits.Column(name="E_MIN", format="E", array=[0.5, 1.0]),
+        fits.Column(name="E_MAX", format="E", array=[1.0, 1.5]),
+    ], name="EBOUNDS")
+    path = tmp_path / "response.rmf"
+    fits.HDUList([fits.PrimaryHDU(), matrix, ebounds]).writeto(path)
+    full = read_rmf(path)
+    assert full.matrix_loaded
+    np.testing.assert_array_equal(full.matrix, [[0.25, 0.75]])
+
+    original_data = fits.BinTableHDU._get_tbdata
+
+    def bounds_data(hdu):
+        assert hdu.name != "SPECRESP MATRIX"
+        return original_data(hdu)
+
+    monkeypatch.setattr(fits.BinTableHDU, "_get_tbdata", bounds_data)
+    response = read_rmf(path, read_matrix=False)
+    assert not response.matrix_loaded
+    assert not response.matrix.size
+    for field in ("channel", "e_min", "e_max"):
+        np.testing.assert_array_equal(getattr(response, field), getattr(full, field))
+    with pytest.raises(ValueError, match="requires read_matrix=True"):
+        write_rmf(response, tmp_path / "incomplete.rmf")
+
+
+@pytest.mark.heasoft
+def test_fits_row_filter_preserves_other_hdus_and_checksums(tmp_path):
+    from jinwu.ftools.fits_files import copy_fits
+
+    if not all(which(tool) for tool in ("ftcopy", "ftchecksum")):
+        pytest.skip("HEASoft ftcopy and ftchecksum are required")
+    events = fits.BinTableHDU.from_columns([
+        fits.Column(name="PI", format="I", array=[10, 30]),
+    ], name="EVENTS")
+    gti = fits.BinTableHDU.from_columns([
+        fits.Column(name="START", format="D", array=[10.0]),
+        fits.Column(name="STOP", format="D", array=[20.0]),
+    ], name="GTI")
+    path = tmp_path / "original.evt"
+    fits.HDUList([fits.PrimaryHDU(), events, gti]).writeto(path, checksum=True)
+    output = copy_fits(path, tmp_path / "filtered.evt.gz", hdu="EVENTS", row_filter="PI > 20")
+    with fits.open(path) as source, fits.open(output) as filtered:
+        np.testing.assert_array_equal(source["EVENTS"].data["PI"], [10, 30])
+        np.testing.assert_array_equal(filtered["EVENTS"].data["PI"], [30])
+        np.testing.assert_array_equal(filtered["GTI"].data, source["GTI"].data)
+        assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in filtered)
 
 
 def test_filtered_event_image_uses_selected_rows():

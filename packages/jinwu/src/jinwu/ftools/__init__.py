@@ -1,6 +1,7 @@
 """HEASoft adapters and lightweight Python implementations for FITS workflows.
 
 Modules:
+    - fits_files: Copy, filter and edit FITS files with HEASoft
     - fextract: Extract events into PHA spectra (fextract equivalent)
     - ftgrouppha: Run the HEASoft ftgrouppha executable
     - ftrbnpha: Rebin PHA to desired channel count (ftrbnpha equivalent)
@@ -20,6 +21,7 @@ Example:
 
 from __future__ import annotations
 
+from . import fits_files
 from . import fextract
 from . import ftgrouppha
 from . import ftrbnpha
@@ -35,6 +37,7 @@ from . import teldef_helpers
 from . import xselect_mdb
 
 __all__ = [
+    'fits_files',
     'fextract',
     'ftgrouppha',
     'ftrbnpha',

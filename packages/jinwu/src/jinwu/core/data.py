@@ -201,6 +201,8 @@ class RmfData(RmfBase):
     """Concrete RMF data class with local behavior implementation."""
 
     def rebuild_dense(self) -> np.ndarray:
+        if not self.matrix_loaded:
+            raise ValueError("Rebuilding a dense RMF requires read_matrix=True")
         if self.channel is None or self.e_min is None or self.e_max is None:
             if self.matrix.ndim == 2:
                 return self.matrix
@@ -239,6 +241,8 @@ class RmfData(RmfBase):
     def validate(self) -> ValidationReport:  # type: ignore[override]
         # 委托基类（含 HDUCLAS/HDUVERS 检查），此处只补 RMF 专属列与通道检查。
         rpt = OgipResponseBase.validate(self)
+        if not self.matrix_loaded:
+            rpt.add('ERROR', 'MATRIX_NOT_LOADED', 'Full RMF validation requires read_matrix=True.')
         colset = {c.upper() for c in self.columns}
         for c in ["ENERG_LO", "ENERG_HI", "MATRIX"]:
             if c not in colset:
