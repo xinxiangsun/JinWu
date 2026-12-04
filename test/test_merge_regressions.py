@@ -32,6 +32,31 @@ from jinwu.ftools.grouping_python import group_min_counts_python
 from jinwu.fermi.gbm.subthreshold import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchPipeline
 
 
+@pytest.mark.parametrize("initial", [-0.1, 5.1])
+def test_prepared_parameter_rejects_either_limit_before_assignment(initial):
+    from jinwu.core.fit import _set_prepared_parameter_bounds
+
+    original = [2.0, 0.01, -10.0, -9.0, 9.0, 10.0]
+    parameter = SimpleNamespace(name="BreakE", values=original.copy())
+
+    with pytest.raises(ValueError, match=r"BreakE.*\[0, 5\]"):
+        _set_prepared_parameter_bounds(parameter, initial, 0.0, 5.0)
+
+    assert parameter.values == original
+
+
+def test_bxa_prior_rejects_limits_excluding_current_value():
+    from jinwu.core.bxa_fit import _unify_soft_bounds
+
+    original = [2.0, 0.01, -3.0, -2.0, 9.0, 10.0]
+    parameter = SimpleNamespace(name="PhoIndex", values=original.copy())
+
+    with pytest.raises(ValueError, match=r"PhoIndex.*\[3, 9\]"):
+        _unify_soft_bounds(parameter, low=3.0)
+
+    assert parameter.values == original
+
+
 def test_prepare_spectrum_replaces_stale_ancillary_link(tmp_path):
     old_source = tmp_path / "old" / "response.rmf"
     current_source = tmp_path / "current" / "response.rmf"

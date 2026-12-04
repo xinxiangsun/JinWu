@@ -2119,13 +2119,34 @@ def _profile_error_metadata(delta_stat: float) -> dict[str, Any]:
     return metadata
 
 
+def _checked_prepared_parameter_value(parameter, value: float, bounds: tuple[float, float] | None = None) -> float:
+    """Reject a nonfinite initial value or one outside the XSPEC hard limits."""
+    if bounds is None:
+        current = parameter.values
+        if isinstance(current, (tuple, list, np.ndarray)) and len(current) == 6:
+            bounds = current[2], current[5]
+    if not math.isfinite(value) or (bounds is not None and not bounds[0] <= value <= bounds[1]):
+        limits = f" within [{bounds[0]:g}, {bounds[1]:g}]" if bounds is not None else ""
+        raise ValueError(f"XSPEC parameter {parameter.name!r} requires a finite initial value{limits}; got {value:g}")
+    return value
+
+
 def _set_prepared_parameter_bounds(parameter, value: float, lower: float, upper: float) -> None:
-    """Set bounds on fake test parameters and real PyXspec parameters."""
-    try:
+    """Set and verify a prepared parameter's initial value and hard/soft limits."""
+    if not (math.isfinite(lower) and math.isfinite(upper) and lower <= upper):
+        raise ValueError(f"XSPEC parameter {parameter.name!r} requires finite ordered limits; got [{lower:g}, {upper:g}]")
+    _checked_prepared_parameter_value(parameter, value, (lower, upper))
+    if len(parameter.values) != 6:
+        parameter.values[0] = value
         parameter.min = lower
         parameter.max = upper
-    except Exception:
-        parameter.values = f"{value},,{lower},{lower},{upper},{upper}"
+        return
+    parameter.values = f"{value},,{lower},{lower},{upper},{upper}"
+    current, _, hard_low, soft_low, soft_high, hard_high = parameter.values
+    if not all(math.isclose(actual, expected, rel_tol=1e-6) for actual, expected in (
+        (current, value), (hard_low, lower), (soft_low, lower), (soft_high, upper), (hard_high, upper),
+    )):
+        raise RuntimeError(f"XSPEC did not apply the initial value and limits for {parameter.name!r}")
 
 
 def _freeze_prepared_parameters(model, frozen_parameters: Mapping[str, float] | None) -> None:
@@ -2166,7 +2187,7 @@ def _freeze_prepared_parameters(model, frozen_parameters: Mapping[str, float] | 
         if not math.isfinite(resolved):
             raise ValueError(f"frozen parameter {name!r} must be finite")
         parameter = getattr(component, actual_name)
-        parameter.values = resolved
+        parameter.values = _checked_prepared_parameter_value(parameter, resolved)
         parameter.frozen = True
 
 
@@ -2246,7 +2267,7 @@ def _configure_prepared_model(
         if galactic_nh_1e22 is not None:
             if not np.isfinite(galactic_nh_1e22) or galactic_nh_1e22 < 0:
                 raise ValueError("galactic_nh_1e22 must be finite and non-negative")
-            model.TBabs.nH = float(galactic_nh_1e22)
+            model.TBabs.nH = _checked_prepared_parameter_value(model.TBabs.nH, float(galactic_nh_1e22))
         model.TBabs.nH.frozen = bool(freeze_galactic_nh)
 
     if "ztbabs" in model_name.lower():
@@ -2266,79 +2287,73 @@ def _configure_prepared_model(
         for (_, absorber), absorber_redshift in zip(absorbers, absorber_redshifts):
             if hasattr(absorber, "nH"):
                 initial_nh = 0.0 if intrinsic_nh_mode == "zero" else 0.5
-                absorber.nH = initial_nh
                 _set_prepared_parameter_bounds(absorber.nH, initial_nh, 0.0, 100.0)
                 absorber.nH.frozen = intrinsic_nh_mode == "zero"
             if hasattr(absorber, "Redshift"):
-                absorber.Redshift = absorber_redshift
+                absorber.Redshift = _checked_prepared_parameter_value(absorber.Redshift, absorber_redshift)
                 absorber.Redshift.frozen = True
 
     if hasattr(model, "cflux"):
         flux_emin, flux_emax = flux_band_keV or (emin, emax)
         if hasattr(model.cflux, "Emin"):
-            model.cflux.Emin = flux_emin
+            model.cflux.Emin = _checked_prepared_parameter_value(model.cflux.Emin, flux_emin)
             model.cflux.Emin.frozen = True
         if hasattr(model.cflux, "Emax"):
-            model.cflux.Emax = flux_emax
+            model.cflux.Emax = _checked_prepared_parameter_value(model.cflux.Emax, flux_emax)
             model.cflux.Emax.frozen = True
         if hasattr(model.cflux, "lg10Flux"):
-            model.cflux.lg10Flux = -10.0
             _set_prepared_parameter_bounds(model.cflux.lg10Flux, -10.0, -20.0, 10.0)
 
+    for name in ("powerlaw", "zpowerlw"):
+        component = getattr(model, name, None)
+        if not hasattr(component, "PhoIndex"):
+            continue
+        _set_prepared_parameter_bounds(component.PhoIndex, 2.0, 0.0, 9.0)
+
     if hasattr(model, "powerlaw") and hasattr(model.powerlaw, "PhoIndex"):
-        model.powerlaw.PhoIndex = 2.0
-        _set_prepared_parameter_bounds(model.powerlaw.PhoIndex, 2.0, 0.0, 9.0)
         if hasattr(model.powerlaw, "norm"):
             if hasattr(model, "cflux"):
-                model.powerlaw.norm = 1.0
+                model.powerlaw.norm = _checked_prepared_parameter_value(model.powerlaw.norm, 1.0)
                 model.powerlaw.norm.frozen = True
             else:
-                model.powerlaw.norm = 1e-3
                 _set_prepared_parameter_bounds(model.powerlaw.norm, 1e-3, 0.0, 1e24)
                 model.powerlaw.norm.frozen = False
 
     if hasattr(model, "zpowerlw") and hasattr(model.zpowerlw, "PhoIndex"):
-        model.zpowerlw.PhoIndex = 2.0
-        _set_prepared_parameter_bounds(model.zpowerlw.PhoIndex, 2.0, 0.0, 9.0)
         if redshift > 0 and hasattr(model.zpowerlw, "Redshift"):
-            model.zpowerlw.Redshift = redshift
+            model.zpowerlw.Redshift = _checked_prepared_parameter_value(model.zpowerlw.Redshift, redshift)
             model.zpowerlw.Redshift.frozen = True
         if hasattr(model.zpowerlw, "norm") and hasattr(model, "cflux"):
-            model.zpowerlw.norm = 1.0
+            model.zpowerlw.norm = _checked_prepared_parameter_value(model.zpowerlw.norm, 1.0)
             model.zpowerlw.norm.frozen = True
 
     for index, (_, component) in enumerate(_prepared_components(model, "apec")):
-        component.kT = 1.0 if index == 0 else 3.0
-        _set_prepared_parameter_bounds(component.kT, component.kT.values[0], 0.008, 64.0)
-        component.Abundanc = 1.0
+        _set_prepared_parameter_bounds(component.kT, 1.0 if index == 0 else 3.0, 0.008, 64.0)
+        component.Abundanc = _checked_prepared_parameter_value(component.Abundanc, 1.0)
         component.Abundanc.frozen = True
-        component.Redshift = 0.0  # APEC candidates describe nearby stars.
+        component.Redshift = _checked_prepared_parameter_value(component.Redshift, 0.0)
         component.Redshift.frozen = True
 
     if hasattr(model, "bbody"):
         if hasattr(model.bbody, "kT"):
-            model.bbody.kT = min(max(0.3, emin), emax)
-            _set_prepared_parameter_bounds(model.bbody.kT, model.bbody.kT.values[0], 0.01, max(10.0, emax))
+            initial_kt = min(max(0.3, emin), emax)
+            _set_prepared_parameter_bounds(model.bbody.kT, initial_kt, 0.01, max(10.0, emax))
 
     if hasattr(model, "bknpower"):
         if hasattr(model.bknpower, "PhoIndx1"):
-            model.bknpower.PhoIndx1 = 1.5
             _set_prepared_parameter_bounds(model.bknpower.PhoIndx1, 1.5, 0.0, 9.0)
         if hasattr(model.bknpower, "BreakE"):
             break_energy = math.sqrt(emin * emax)
-            model.bknpower.BreakE = break_energy
             _set_prepared_parameter_bounds(model.bknpower.BreakE, break_energy, emin, emax)
         if hasattr(model.bknpower, "PhoIndx2"):
-            model.bknpower.PhoIndx2 = 2.5
             _set_prepared_parameter_bounds(model.bknpower.PhoIndx2, 2.5, 0.0, 9.0)
     if hasattr(model, "grbm"):
         # XSPEC's default E0 >= 10 keV cannot explore a soft-X-ray turnover.
         # These are starting values and computational bounds, not priors.
-        model.grbm.alpha = -1.0
-        model.grbm.beta = -2.5
+        model.grbm.alpha = _checked_prepared_parameter_value(model.grbm.alpha, -1.0)
+        model.grbm.beta = _checked_prepared_parameter_value(model.grbm.beta, -2.5)
         energy = math.sqrt(emin * emax)
         _set_prepared_parameter_bounds(model.grbm.tem, energy, 0.001, 10000.0)
-        model.grbm.tem = energy
     # cflux supplies the common amplitude. Freeze exactly one additive norm;
     # all other norms describe mixture fractions and must remain independent.
     # Preserve the established reference component in existing mixtures.
@@ -2346,7 +2361,7 @@ def _configure_prepared_model(
     additive.sort(key=lambda item: priority.index(item[0].lower().split("_")[0])
                   if item[0].lower().split("_")[0] in priority else len(priority))
     for index, (_, component) in enumerate(additive):
-        component.norm = 1.0
+        component.norm = _checked_prepared_parameter_value(component.norm, 1.0)
         component.norm.frozen = index == 0
 
 
@@ -2730,6 +2745,8 @@ def fit_prepared(
     XCM to continue calculations on the fit grid.
     A common cflux band outside an instrument's fitted range is an extrapolation
     of the fitted model for that instrument.
+    Parameter initialization and ``frozen_parameters`` reject values outside
+    the configured XSPEC hard limits.
     ``apec_root`` is an optional complete filename prefix for a paired AtomDB
     ``_line.fits``/``_coco.fits`` dataset. The original APECROOT setting is restored
     after saving the fit; the explicit override is currently supported for MLE.
@@ -2941,13 +2958,13 @@ def fit_prepared(
         else:
             reference = group_models[0]
             if joint_normalization == "cross_calibration":
-                reference.constant.factor = 1.0
+                reference.constant.factor = _checked_prepared_parameter_value(reference.constant.factor, 1.0)
                 reference.constant.factor.frozen = True
             for group_model in group_models[1:]:
                 for component_name in reference.componentNames:
                     component = getattr(group_model, component_name)
                     if component_name == "constant" and joint_normalization == "cross_calibration":
-                        component.factor = 1.0
+                        component.factor = _checked_prepared_parameter_value(component.factor, 1.0)
                         component.factor.frozen = False
                         continue
                     for name in component.parameterNames:
