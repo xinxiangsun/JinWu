@@ -85,6 +85,7 @@ def test_ep_release_rejects_core_without_daily_fit_api():
     assert ep["version"] in ep_requirement.specifier
     assert "0.3.6" not in core_requirement.specifier
     assert "0.3.6" not in ep_requirement.specifier
+    assert "0.3.8" not in core_requirement.specifier  # FXT passes read_matrix to read_rmf.
 
 
 def _release_fixture(root: Path, version: str) -> None:
