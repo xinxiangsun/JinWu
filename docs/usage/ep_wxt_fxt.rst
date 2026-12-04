@@ -104,8 +104,9 @@ FXT 扫描与能谱
 
 检查每个 module 的源/背景 PHA、RMF 和 ARF 是否匹配，再按 :doc:`spectral` 拟合。
 FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
-``FXT().energy_range_keV`` 是 0.3–10 keV 仪器名义能段。``FXT().spectrum.fit_energy_range_keV``
-默认采用较保守的 0.5–10 keV。使用已确认适用的低能标定时，可通过谱配置明确启用 0.3–10 keV。
+``FXT().energy_range_keV`` 是 0.3–10 keV 仪器名义能段，
+``FXT().spectrum.fit_energy_range_keV`` 也默认采用 0.3–10 keV。
+如需复现采用 0.5–10 keV 默认值的旧拟合，请显式设置该能段。
 
 .. code-block:: python
 
@@ -114,7 +115,7 @@ FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
    from jinwu.ep.fxt import FXTInput, FXTPipeline
 
    config = FXT()
-   config.spectrum = replace(config.spectrum, fit_energy_range_keV=(0.3, 10.0))
+   config.spectrum = replace(config.spectrum, fit_energy_range_keV=(0.5, 10.0))
    inputs = FXTInput(target_id="source", root="/data/fxt_observation",
                      ra_deg=158.08, dec_deg=65.50)
    pipeline = FXTPipeline(inputs, config=config)

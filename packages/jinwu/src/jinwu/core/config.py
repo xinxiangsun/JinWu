@@ -902,8 +902,8 @@ class InstrumentConfig:
 class FXT(InstrumentConfig):
     """Einstein Probe Follow-up X-ray Telescope.
 
-    The nominal instrument range is 0.3–10 keV. The default spectral fit
-    uses the more conservative 0.5–10 keV range.
+    The nominal instrument range and default spectral fit range are both
+    0.3–10 keV.
     """
 
     aliases = ("EP_FXT",)
@@ -920,7 +920,7 @@ class FXT(InstrumentConfig):
             "background_type": "spatial",
             "stat_method": "wstat",
             "response_type": "rmf",
-            "spectrum": SpectrumConfig(group_min_counts=3, fit_energy_range_keV=(0.5, 10.0)),
+            "spectrum": SpectrumConfig(group_min_counts=3, fit_energy_range_keV=(0.3, 10.0)),
             "fitting": FitConfig(
                 model_name="tbabs*ztbabs*cflux*powerlaw",
                 statistic="cstat",

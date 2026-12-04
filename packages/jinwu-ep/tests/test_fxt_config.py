@@ -10,6 +10,7 @@ from jinwu.ep.fxt import FXTInput, FXTPipeline
     ("configured_band", "explicit_band", "expected_band"),
     [
         ((0.3, 10.0), None, (0.3, 10.0)),
+        ((0.5, 10.0), None, (0.5, 10.0)),
         ((0.3, 10.0), (0.7, 8.0), (0.7, 8.0)),
         (None, None, (0.4, 9.0)),
     ],
@@ -30,7 +31,7 @@ def test_fxt_default_fit_band_is_owned_by_the_preset(tmp_path):
     pipeline = FXTPipeline(data)
 
     assert pipeline.config.energy_range_keV == (0.3, 10.0)
-    assert pipeline.fit_band == pipeline.config.spectrum.fit_energy_range_keV == (0.5, 10.0)
+    assert pipeline.fit_band == pipeline.config.spectrum.fit_energy_range_keV == (0.3, 10.0)
 
 
 def test_fxt_discovery_prepares_only_the_requested_observation(tmp_path, monkeypatch):

@@ -181,7 +181,7 @@ class FXTPipeline:
     over model class/absorption mode. Galactic NH is resolved through UKSSDC
     unless explicitly supplied (XSPEC 1e22 cm^-2). The fit band comes from
     ``fit_energy_range``, then ``config.spectrum.fit_energy_range_keV``, then
-    ``config.energy_range_keV``. The FXT preset supplies a 0.5–10 keV fit band.
+    ``config.energy_range_keV``. The FXT preset supplies a 0.3–10 keV fit band.
     Each epoch has its own NH/shape/flux.
     Non-detections require an explicit fixed ``upper_limit_shape`` (Gamma and
     additional NH); no spectrum from another epoch is silently inherited.
