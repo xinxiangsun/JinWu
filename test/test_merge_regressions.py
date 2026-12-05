@@ -5,6 +5,7 @@ from contextlib import chdir
 from dataclasses import replace
 from pathlib import Path
 from shutil import which
+import sys
 from threading import Event
 from types import SimpleNamespace
 
@@ -32,6 +33,56 @@ from jinwu.gw.models import scalar_time
 from jinwu.fermi.gbm.pipeline import _as_scalar_time
 from jinwu.ftools.grouping_python import group_min_counts_python
 from jinwu.fermi.gbm.subthreshold import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchPipeline
+
+
+def test_native_plotfit_closes_postscript_before_conversion(monkeypatch, tmp_path):
+    from jinwu.plotting import plot
+
+    class BufferedPlot:
+        xAxis, xLog, yLog = "channel", False, False
+        commands = ("color 2",)
+        _device = "/null"
+
+        @property
+        def device(self):
+            return self._device
+
+        @device.setter
+        def device(self, value):
+            if self._device.endswith("/cps"):
+                with Path(self._device.removesuffix("/cps")).open("ab") as handle:
+                    handle.write(b"%%Trailer\n%%BoundingBox: 0 0 80 120\n%%EOF\n")
+            self._device = value
+
+        def __call__(self, *panels):
+            assert panels == ("ldata", "ratio")
+            assert len(self.device.split()) == 1
+            Path(self.device.removesuffix("/cps")).write_bytes(
+                b"%!PS-Adobe-3.0 EPSF-3.0\n%%BoundingBox: (atend)\n",
+            )
+
+    native = BufferedPlot()
+    monkeypatch.setitem(sys.modules, "xspec", SimpleNamespace(Plot=native))
+
+    def fail_rasterization(path):
+        assert path.read_bytes().endswith(b"%%EOF\n")
+        raise OSError("Unable to locate Ghostscript on paths")
+
+    monkeypatch.setattr(plot.Image, "open", fail_rasterization)
+    outputdir = tmp_path / "with spaces"
+    options = dict(backend="xspec", outputdir=outputdir, plottype="ldata_ratio", title="Native")
+    ps_path, figure = plot.plotfit("source", "WXT", 1, "powerlaw", output_format="ps", **options)
+    assert figure is None and ps_path.read_bytes().endswith(b"%%EOF\n")
+
+    png_path = ps_path.with_suffix(".png")
+    png_path.write_bytes(b"previous output")
+    with pytest.raises(RuntimeError, match="Ghostscript"):
+        plot.plotfit("source", "WXT", 1, "powerlaw", **options)
+    assert png_path.read_bytes() == b"previous output"
+    assert set(outputdir.iterdir()) == {ps_path, png_path}
+    assert (native.device, native.xAxis, native.xLog, native.yLog, native.commands) == (
+        "/null", "channel", False, False, ("color 2",),
+    )
 
 
 def test_fit_prepared_rejects_photon_index_max_below_initial_value(tmp_path):
