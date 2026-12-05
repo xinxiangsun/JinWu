@@ -196,7 +196,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
         if c.lightcurve_sampling not in {"bin_center", "bin_average"}:
             raise ValueError("lightcurve_sampling must be bin_center or bin_average")
         if c.lightcurve_sampling == "bin_average" and c.lightcurve_model is not None:
-            from .temporal_fit import LIGHTCURVE_MODELS
+            from jinwu.timing.temporal_fit import LIGHTCURVE_MODELS
             if c.lightcurve_model not in LIGHTCURVE_MODELS:
                 raise ValueError(f"Bin-average lightcurve_model must be one of {LIGHTCURVE_MODELS}")
             if c.lightcurve_fit_options.keys() - {"time_min_s", "time_max_s"}:
@@ -335,10 +335,10 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
 
     def _lightcurves(self, output, epochs):
         import matplotlib.pyplot as plt
-        from .fit import LightcurveFitter
+        from jinwu.timing.fit import LightcurveFitter
         from .plotstyle import PALETTE, SERIES_COLORS, apply_style, save_figure, set_log_axis
         from .products import FluxPoint, plot_flux_points
-        from .temporal_fit import fit_binned_lightcurve, save_binned_lightcurve_fit
+        from jinwu.timing.temporal_fit import fit_binned_lightcurve, save_binned_lightcurve_fit
 
         apply_style()
         xlabel = f"Time since {self.input.reference_utc} UTC (s)"
