@@ -13,7 +13,7 @@ HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由
 ``libhealpix-cxx-dev``、``libsharp-dev`` 和 ``libcfitsio-dev``，
 再运行 pip。安装后可用 ``python -c "import healpy"`` 检查动态库加载。
 
-当前源码的 ``jinwu[all]`` 包含日常分析依赖。LF 模拟与 Swift 均需显式选装。
+当前源码的 ``jinwu[all]`` 包含日常分析依赖。
 Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift`` 时安装；
 同时需要时可指定 ``jinwu[all,swift]``。该配置将在后续发布版中生效。
 开发暂缓不影响现有 Swift 工作流和历史数据分析的按需使用。
@@ -28,9 +28,6 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
    * - 核心读写、统计、绘图
      - ``jinwu``
      - NumPy、SciPy、Astropy、Matplotlib
-   * - 红移、背景模拟与可探测性
-     - ``jinwu-lf`` 或 ``jinwu[lf]``
-     - 谱模拟用 PyXspec；纯计数输入可直接读取
    * - WXT pointing
      - ``jinwu-ep``
      - HEASoft / XSELECT、有效事件和响应、曝光图
@@ -91,10 +88,9 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
 
    conda activate hea
    python -m pip install -e ./packages/jinwu
-   # 日常分析依赖（LF 与 Swift 均显式选装）
+   # 日常分析依赖
    python -m pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam
    python -m pip install -e ./packages/jinwu-gecam
-   python -m pip install -e ./packages/jinwu -e ./packages/jinwu-lf
    python -m pip install -e ./packages/jinwu-ep
    # 按需选择，extras 必须加引号
    python -m pip install -e './packages/jinwu-swift[ukssdc,survey]'

@@ -25,7 +25,7 @@ JinWu（金乌）为高能瞬变分析提供统一的数据对象、时间处理
 
       **需要一个分析方法**
 
-      :doc:`user_guide`：时间、背景、时标、拟合、上限、模拟与绘图。
+      :doc:`user_guide`：时间、背景、时标、拟合、上限与绘图。
 
    .. container:: jinwu-start-card
 
@@ -55,9 +55,9 @@ JinWu（金乌）为高能瞬变分析提供统一的数据对象、时间处理
    * - WXT、Swift、GBM 或 GW 数据处理
      - :doc:`pipelines`
      - 对应仪器包与任务依赖
-   * - 元素吸收、模拟或红移转换
-     - :doc:`usage/absorption_budget`、:doc:`usage/simulation`
-     - 按后端选择 PyXspec 与响应
+   * - 分解 X 射线吸收的元素贡献
+     - :doc:`usage/absorption_budget`
+     - HEASoft / PyXspec 与吸收模型数据
 
 本版本的能力边界
 ----------------

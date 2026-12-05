@@ -45,7 +45,7 @@ EP 日常应用层
 构建本手册
 ------------
 
-从仓库根目录使用独立环境，安装当前七个 Python 包和锁定的文档依赖：
+从仓库根目录使用独立环境，安装当前六个 Python 包和锁定的文档依赖：
 
 .. code-block:: bash
 
@@ -53,7 +53,7 @@ EP 日常应用层
    /tmp/jinwu-docs-env/bin/python -m pip install -r docs/requirements.txt
    /tmp/jinwu-docs-env/bin/python -m pip install \
        ./packages/jinwu ./packages/jinwu-ep ./packages/jinwu-swift \
-       ./packages/jinwu-fermi ./packages/jinwu-gw ./packages/jinwu-gecam ./packages/jinwu-lf
+       ./packages/jinwu-fermi ./packages/jinwu-gw ./packages/jinwu-gecam
    /tmp/jinwu-docs-env/bin/python -m sphinx -b html -W --keep-going docs docs/_build/html
    /tmp/jinwu-docs-env/bin/python -m http.server --directory docs/_build/html 8000
 

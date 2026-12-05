@@ -104,7 +104,6 @@ pip install -e packages/jinwu            # 核心（可编辑安装）
 pip install -e packages/jinwu-ep         # 按需安装仪器包
 pip install -e packages/jinwu-swift      # Swift/BAT（survey 适配器可选依赖）
 pip install -e packages/jinwu-fermi      # Fermi/GBM（响应生成可选依赖）
-pip install -e packages/jinwu-lf          # LF 红移、模拟光变、背景和触发预测
 pip install -e packages/jinwu-gecam       # GECAMTools 接口，后端另装官方源码
 pip install -e packages/jinwu-gw          # GW 天区与覆盖绘图
 ```
@@ -118,11 +117,11 @@ Swift/BAT 单目标 survey 管线位于 `jinwu.swift.bat.survey`，按“本地�
 
 ### 可选依赖 / Optional Extras
 
-当前源码的 `all` 包含日常分析依赖。LF 与 Swift 均为显式选装。Swift 相关开发暂缓，
-需显式选择 `[swift]`（或 `[all,swift]`）。
+当前源码的 `all` 包含日常分析依赖。Swift 相关开发暂缓，安装时需显式选择
+`[swift]`（或 `[all,swift]`）。
 
 ```bash
-pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam  # 当前源码：日常分析依赖；LF 与 Swift 均显式选装
+pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam  # 当前源码的日常分析依赖
 pip install "jinwu[ep]"          # Einstein Probe 仪器包 (jinwu-ep)
 pip install "jinwu[swift]"       # Swift 仪器包 (jinwu-swift, 含 swiftbat/batanalysis)
 pip install "jinwu[fermi]"       # Fermi 仪器包 (jinwu-fermi, 含 astro-gdt)

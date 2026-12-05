@@ -27,7 +27,7 @@ jobs:
           if match is None:
               raise SystemExit("Publish requires a release tag; dispatch with --ref vX.Y.Z.")
           expected = match.group(1)
-          packages = ("jinwu", "jinwu-ep", "jinwu-swift", "jinwu-fermi", "jinwu-gw", "jinwu-gecam", "jinwu-lf", "jinwurs")
+          packages = ("jinwu", "jinwu-ep", "jinwu-swift", "jinwu-fermi", "jinwu-gw", "jinwu-gecam", "jinwurs")
           for package in packages:
               path = Path("packages") / package / "pyproject.toml"
               actual = tomllib.loads(path.read_text())["project"]["version"]
@@ -47,10 +47,10 @@ jobs:
               ]
               if actuals != [expected, expected]:
                   raise SystemExit(f"{path}: {actuals} does not match tag version {expected}")
-          print(f"All eight packages and both conda recipes match v{expected}")
+          print(f"All {len(packages)} packages and both conda recipes match v{expected}")
           PY
 
-  # ── Python (jinwu, jinwu-ep, jinwu-swift, jinwu-fermi, jinwu-gw, jinwu-gecam, jinwu-lf) ──
+  # ── Python (jinwu, jinwu-ep, jinwu-swift, jinwu-fermi, jinwu-gw, jinwu-gecam) ──
   build-python:
     needs: [check-release]
     runs-on: ubuntu-latest
@@ -69,7 +69,7 @@ jobs:
       - name: Build all Python distributions
         run: |
           pip install build
-          for pkg in packages/jinwu packages/jinwu-ep packages/jinwu-swift packages/jinwu-fermi packages/jinwu-gw packages/jinwu-gecam packages/jinwu-lf; do
+          for pkg in packages/jinwu packages/jinwu-ep packages/jinwu-swift packages/jinwu-fermi packages/jinwu-gw packages/jinwu-gecam; do
             echo "::group::build $pkg"
             python -m build "$pkg" --outdir dist/
             echo "::endgroup::"
@@ -141,7 +141,7 @@ jobs:
       - name: Create a virtual environment
         if: matrix.install-environment == 'venv'
         run: python -m venv wheel-env
-      - name: Smoke test the base wheel without LF
+      - name: Smoke test the base wheel
         run: |
           wheel-env/bin/python -m pip install -q dist/jinwu-[0-9]*.whl
           wheel-env/bin/python - <<'PYTHON'
@@ -174,18 +174,14 @@ jobs:
         run: |
           wheel-env/bin/python - <<'PY'
           import inspect
-          from importlib.metadata import entry_points, files, requires, version
+          from importlib.metadata import entry_points, requires, version
           from pathlib import Path
           from packaging.requirements import Requirement
 
           from importlib.util import find_spec
-          from jinwu.lf import TriggerDecider
-          from jinwu.lf.trigger import TriggerDecider as LFTriggerDecider
-          assert TriggerDecider is LFTriggerDecider
           assert all(find_spec(name) is None for name in (
-              "jinwu.core", "jinwu.lightcurve", "jinwu.background", "jinwu.spectrum", "jinwu.timing.trigger",
+              "jinwu.core", "jinwu.lightcurve", "jinwu.background", "jinwu.spectrum", "jinwu.timing.trigger", "jinwu.lf",
           ))
-          assert not {p for p in files("jinwu") if str(p).startswith("jinwu/")} & set(files("jinwu-lf"))
           import jinwu.ep.wxt.pipeline
           import jinwu.swift.bat.survey
           import jinwu.swift.grb.pipeline
@@ -208,7 +204,7 @@ jobs:
       - name: Run offline gate tests against installed wheels
         run: |
           wheel-env/bin/python -m pytest \
-            test/test_quickstart_examples.py test/test_stage_code_deps.py test/test_gr.py packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests packages/jinwu-lf/tests \
+            test/test_quickstart_examples.py test/test_stage_code_deps.py test/test_gr.py packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests \
             -p no:cacheprovider -m 'not network and not heasoft and not real_data' -ra
 
   # ── Publish + Release ──────────────────────────────

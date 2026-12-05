@@ -47,6 +47,4 @@ XSPEC 会话
 JinWu 的谱拟合、链采样、XSPEC 上限和拟合绘图共用同一进程内的可重入会话锁。
 外部代码直接调用 PyXspec 进行多步操作时，可把整个序列放入
 ``with xspec_session():``，从 ``jinwu.integrations.xspec.session`` 导入。
-分开调用旧版 ``RedshiftExtrapolator.init_model()`` 与计算方法时，也可用此入口
-让模型初始化和读取保持在同一个会话中。
 需要独立 XSPEC 会话时使用不同进程，并为每个流程指定独立工作区。

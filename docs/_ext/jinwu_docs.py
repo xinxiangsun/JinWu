@@ -16,7 +16,7 @@ CATEGORIES = [
     ("plotting", "绘图"), ("localization", "天区定位"), ("workflows", "流程与产物"),
     ("integrations", "外部工具"), ("instruments", "仪器配置与产品扫描"),
     ("ftools", "FITS 与 FTOOLS"), ("model", "模型与背景"), ("physics", "吸收与物理工具"),
-    ("lf", "模拟与红移"), ("host", "星表与聚类"), ("ep", "Einstein Probe"),
+    ("host", "星表与聚类"), ("ep", "Einstein Probe"),
     ("swift", "Swift"), ("fermi", "Fermi / GBM"), ("gecam", "GECAMTools"),
     ("gw", "GW 定位与覆盖"),
 ]
@@ -41,8 +41,6 @@ COMPATIBILITY_MODULES = {
     "time": ("time",),
     "units": ("photometry",),
     "gti": ("gti", "ogip.operations.estimate_exposure_from_eventdata"),
-    "background.backprior": ("lf.backprior",),
-    "timing.trigger": ("lf.trigger",),
     "grouping": ("ogip.grouping",),
     "heasoft": ("integrations.heasoft",),
     "heasoft_grouping": ("integrations.heasoft_grouping",),
@@ -71,12 +69,7 @@ COMPATIBILITY_MODULES = {
     "upperlimit": ("spectral.upperlimit", "statistics.upperlimit"),
     "xselect": ("integrations.xselect",),
     "xspec_session": ("integrations.xspec.session",),
-    "lf": ("lf.detectability",),
-    "redshift": ("lf.redshift",),
-    "lightcurve.duration": ("lf.trigger.LightcurveSNREvaluator", "statistics.significance.li_ma_snr"),
-    "lightcurve.trigger": ("lf.trigger",),
-    "lightcurve.lcfake": ("lf.lcfake",),
-    "spectrum.specfake": ("lf.specfake",),
+    "lightcurve.duration": ("statistics.significance.li_ma_snr",),
     "utils": (
         "statistics.significance.li_ma_snr",
         "statistics.significance.snr",
@@ -86,7 +79,6 @@ COMPATIBILITY_MODULES = {
         "physics.basic.HydroDynamics",
         "physics.basic.SFH",
         "integrations.nhtot.nhtot",
-        "lf.trigger",
         "plotting.plotstyle.needs_sci",
         "plotting.plotstyle.format_math_label",
         "integrations.xspec.results.get_asym_err",
@@ -247,6 +239,7 @@ def generate_api_pages(app):
     root = docs.parent
     target = docs / "api"
     target.mkdir(exist_ok=True)
+    generated_module_pages = set()
     modules, excluded = [], []
     legacy_modules = {compatibility_name(key) for key in COMPATIBILITY_MODULES}
     for path in sorted((root / "packages").glob("*/src/jinwu/**/*.py")):
@@ -255,15 +248,11 @@ def generate_api_pages(app):
         reason = None
         if "_vendor" in namespace:
             reason = "第三方冻结实现；公开包装见 MVT / targeted search"
-        elif module == "jinwu._lf_compat":
-            reason = "内部可选包兼容入口"
         elif path.name in {"__init__.py", "__main__.py"}:
             reason = "包导出或 CLI；对象在定义模块记录，CLI 见流程指南"
         elif module in legacy_modules:
             reason = "兼容转发；见旧模块路径和规范定义"
-        elif module.startswith(("jinwu.lightcurve.", "jinwu.spectrum.")) or module in {
-            "jinwu.core.lf", "jinwu.core.redshift", "jinwu.fermi.gbm.GBMObservation", "jinwu.swift.bat.BATObservation"
-        }:
+        elif module in {"jinwu.fermi.gbm.GBMObservation", "jinwu.swift.bat.BATObservation"}:
             reason = "兼容转发；见版本兼容说明和规范模块"
         elif module == "jinwu.physics.radiation":
             reason = "仅导入 naima 第三方模型，没有 JinWu 自定义接口"
@@ -276,14 +265,16 @@ def generate_api_pages(app):
             category = "core"
         elif module.startswith("jinwu.cluster"):
             category = "host"
-        elif module.startswith(("jinwu.model", "jinwu.background")):
+        elif module.startswith("jinwu.model"):
             category = "model"
         else:
             category = module.split(".")[1]
         content = f"{module}\n{'=' * len(module)}\n\n"
         content += "参数、返回值和单位来自当前源码。构建不执行科学计算；适用条件见使用指南。\n\n"
         content += f".. automodule:: {module}\n   :members: {', '.join(names)}\n   :ignore-module-all:\n   :undoc-members:\n   :show-inheritance:\n"
-        (target / f"module-{module}.rst").write_text(content)
+        page = target / f"module-{module}.rst"
+        page.write_text(content)
+        generated_module_pages.add(page)
         modules.append({"module": module, "source": str(path.relative_to(root)), "category": category, "public_definitions": names})
     content = "按模块浏览 API\n============================\n\n公共对象在定义模块中记录；顶层包导出是便捷导入入口。\n\n"
     for key, title in CATEGORIES:
@@ -301,7 +292,12 @@ def generate_api_pages(app):
         legacy += f"   {Path(page).name}\n"
         content = f"{name}\n{'=' * len(name)}\n\n.. py:module:: {name}\n\n"
         content += "旧路径对应的规范入口及当前签名见下列定义。\n"
-        (docs / f"{page}.rst").write_text(content)
+        path = docs / f"{page}.rst"
+        path.write_text(content)
+        generated_module_pages.add(path)
+    for stale in target.glob("module-jinwu.*.rst"):
+        if stale not in generated_module_pages:
+            stale.unlink()
     (target / "compatibility_modules.rst").write_text(legacy)
     (target / "inventory.json").write_text(json.dumps({"modules": modules, "excluded": excluded}, ensure_ascii=False, indent=2))
 

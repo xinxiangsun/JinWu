@@ -4,7 +4,7 @@
 规范导入路径
 ------------
 
-0.4.0 移除了 ``jinwu.core`` 和早期 LF 转发模块。请按下表更新导入，
+0.4.0 移除了 ``jinwu.core``。请按下表更新导入，
 也可通过 ``jinwu.spectral`` 导入常用谱拟合入口。
 
 .. list-table::
@@ -48,25 +48,17 @@
 
    api/compatibility_modules
 
-LF 模拟与背景先验
------------------
-
-从 0.3.9 升级并继续使用红移模拟、背景先验或触发预测时，请安装
-``jinwu[lf]`` 或 ``jinwu-lf``。日常 FITS、光变、持续时间、Li–Ma 统计与谱拟合仍由基础包提供。
-将背景先验、触发和模拟分别从 ``jinwu.lf.backprior``、``jinwu.lf.trigger``
-和 ``jinwu.lf.lcfake`` / ``jinwu.lf.specfake`` 导入。示例见 :doc:`usage/simulation`。
-
 旧 pickle 归档
 ---------------
 
-对于含有旧类路径的可信单对象 pickle，在装齐原分析依赖的环境中运行：
+对于保存了 JinWu 公开对象旧类路径的可信单对象 pickle，在装齐对应依赖的环境中运行：
 
 .. code-block:: console
 
    python -m jinwu.utils.legacy_pickle old.pkl migrated.pkl
 
-输出路径必须是新文件。使用前请核对日期、配置及其他关键字段。涉及 LF 类时安装
-``jinwu[lf]``。只含普通数值数组及 JSON 元数据的 NPZ 可直接读取。
+输出路径必须是新文件。使用前请核对日期、配置及其他关键字段。
+只含普通数值数组及 JSON 元数据的 NPZ 可直接读取。
 
 0.3.11 配置、工具与资源
 -----------------------
@@ -76,10 +68,9 @@ LF 模拟与背景先验
 产物哈希和 JSON 写入函数位于 ``jinwu.utils.provenance``。
 
 直接使用 ``importlib.resources.files("jinwu.data")`` 的脚本需更新资源位置。
-XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``；
-两个 EP 背景模板改用 ``files("jinwu.lf").joinpath(原文件名)``。
+XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``。
 向外部程序传递路径时，在 ``importlib.resources.as_file`` 的上下文内完成调用。
-使用 EP 或 LF 的环境请一并升级，如 ``python -m pip install -U "jinwu[ep,lf]"``。
+使用 EP 的环境请一并升级，如 ``python -m pip install -U "jinwu[ep]"``。
 旧版 EP 会在原目录查找任务库。
 
 仪器入口迁移
@@ -106,10 +97,6 @@ XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``；
 
    * - 历史路径或用法
      - 当前建议
-   * - ``jinwu.lightcurve`` / ``jinwu.spectrum`` 模拟转发
-     - ``jinwu.lf.lcfake`` / ``jinwu.lf.specfake``
-   * - ``jinwu.core.redshift`` / ``jinwu.core.lf``
-     - ``jinwu.lf`` 中的定义模块
    * - 大写文件名 ``BATObservation`` / ``GBMObservation``
      - 包导出的类或小写定义模块
    * - ``from jinwu.core import timescale`` 作为分析器类
@@ -128,13 +115,3 @@ XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``；
 ``fit_prepared`` 使用显式默认值；统一分发与临时设置上下文见
 :doc:`usage/bxa_fitting`。升级时请核对配置指纹及阶段缓存是否需要重跑。
 本工作区安装元数据可能落后于源码声明版本，见 :doc:`installation`。
-
-历史材料
-------------
-
-下列旧教程仅用于追溯，含遗留公式和接口；先阅读 :doc:`usage/simulation` 与已知限制。
-
-.. toctree::
-   :maxdepth: 1
-
-   RedshiftExtrapolator

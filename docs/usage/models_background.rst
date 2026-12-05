@@ -12,12 +12,10 @@ exponential、gaussian、constant 和 linear，见 :doc:`lightcurve`。
 ``MultiplicativeModel``、``ConvolutionModel`` 实验接口，保留现有公开类及用户子类的 ``evaluate`` 用法。
 原生 likelihood 和独立能谱拟合后端属于未来实现；这些基类本身不提供拟合。仪器特有的响应或校准模型应与可复用源模型分开。
 
-背景先验
+背景统计
 ------------
 
-安装 ``jinwu[lf]`` 后，``jinwu.lf.backprior`` 提供 ``BackgroundPrior``、
-``BackgroundCountsPosterior``、``BackgroundSpectralPrior``。
-使用前核查观测模型、先验参数化、源/背景面积与曝光，不能把背景后验直接当已知常数。
+使用前核查观测模型、源区与背景区的面积和曝光。背景估计的统计误差应进入似然。
 Poisson ON/OFF 和带 Gaussian 不确定度的背景对应不同实验；见 :doc:`significance`。
 BAT survey 的净谱协方差与 GBM TTE 多项式背景各有自己的流程诊断。
 
@@ -30,5 +28,5 @@ BAT survey 的净谱协方差与 GBM TTE 多项式背景各有自己的流程诊
 ``GeneralRelativity`` 的当前能力主要是特殊相对论运动学辅助，
 不能据类名推断已经实现广义相对论时空度规或完整宇宙学求解器。
 
-API：:mod:`jinwu.model.modelbase`、:mod:`jinwu.lf.backprior`、
+API：:mod:`jinwu.model.modelbase`、
 :mod:`jinwu.physics.gr`、:mod:`jinwu.physics.absorption`。

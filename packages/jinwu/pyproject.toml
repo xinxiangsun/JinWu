@@ -44,7 +44,6 @@ docs = [
     "sphinx-automodapi>=0.21",
     "myst-parser>=3",
 ]
-lf = ["jinwu-lf>=0.4.0,<0.5"]
 rust = ["jinwurs>=0.4.0,<0.5"]
 ep = ["jinwu-ep>=0.4.0,<0.5"]
 swift = ["jinwu-swift>=0.4.0,<0.5"]

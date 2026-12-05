@@ -41,8 +41,6 @@ _OWNERS = {
     "jinwu.core.galactic": ("spectral.galactic",),
     "jinwu.physics.galactic": ("spectral.galactic",),
     "jinwu.core.docker": ("integrations.docker",),
-    "jinwu.core.lf": ("lf.detectability",),
-    "jinwu.core.redshift": ("lf.redshift", "lf.legacy_redshift"),
     "jinwu.core.grouping": ("ogip.grouping",),
     "jinwu.core.heasoft": ("integrations.heasoft",),
     "jinwu.core.heasoft_grouping": ("integrations.heasoft_grouping",),
@@ -61,25 +59,14 @@ _OWNERS = {
         "physics.basic", "statistics.significance", "utils.compression", "timing.binning",
         "integrations.nhtot", "plotting.plotstyle", "integrations.xspec.results",
     ),
-    "jinwu.background": ("lf.backprior",),
-    "jinwu.background.backprior": ("lf.backprior",),
-    "jinwu.lightcurve": ("lf.lcfake", "lf.trigger"),
-    "jinwu.lightcurve.lcfake": ("lf.lcfake",),
-    "jinwu.lightcurve.trigger": ("lf.trigger",),
-    "jinwu.lightcurve.duration": ("lf.trigger", "statistics.significance"),
-    "jinwu.timing.trigger": ("lf.trigger",),
-    "jinwu.spectrum": ("lf.specfake",),
-    "jinwu.spectrum.specfake": ("lf.specfake",),
+    "jinwu.lightcurve.duration": ("statistics.significance",),
 }
 
 
 class _LegacyUnpickler(pickle.Unpickler):
     def find_class(self, module, name):
-        if module == "jinwu.core.utils":
-            if name == "generate_download_url":
-                return super().find_class("jinwu.fermi.gbm.urls", name)
-            if name in {"BackgroundSimple", "LightcurveSNREvaluator", "TriggerDecider"}:
-                return super().find_class("jinwu.lf.trigger", name)
+        if (module, name) == ("jinwu.core.utils", "generate_download_url"):
+            return super().find_class("jinwu.fermi.gbm.urls", name)
         owners = _OWNERS.get(module)
         if owners is None:
             return super().find_class(module, name)

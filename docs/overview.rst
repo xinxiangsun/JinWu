@@ -38,9 +38,6 @@
    * - 绘图与产物
      - 多仪器叠加、panel、光变/谱图、统一样式、JSON/NPZ 与报告辅助
      - :doc:`usage/visualization`
-   * - 模拟与红移
-     - XSPEC fakeit、ON/OFF 模拟、红移触发与 detectability；模型结构和背景限制需要审查
-     - :doc:`usage/simulation`
    * - FITS 工具
      - Python FTOOLS 对应接口、区域、TELDEF 与通道映射；可选 Rust 扩展
      - :doc:`usage/ftools_rust`
@@ -48,7 +45,7 @@
      - 宿主星系查询、交互展示与机器学习聚类，需要额外依赖
      - :doc:`usage/catalogs`
    * - 模型扩展
-     - 源模型基类、背景先验与特殊相对论辅助；通用辐射模型来自 naima
+     - 源模型基类、背景统计与特殊相对论辅助；通用辐射模型来自 naima
      - :doc:`usage/models_background`
 
 FXT 有扫描器、配置与通用能谱处理入口，目前没有独立 FXT 端到端 pipeline。

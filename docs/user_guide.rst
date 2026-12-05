@@ -28,13 +28,12 @@
    usage/nhtot
    usage/absorption_budget
 
-模型、模拟与辅助工具
---------------------
+模型与辅助工具
+--------------
 
 .. toctree::
    :maxdepth: 1
 
-   usage/simulation
    usage/models_background
    usage/ftools_rust
    usage/catalogs

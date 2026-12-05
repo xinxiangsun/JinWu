@@ -38,4 +38,4 @@ EP MET 使用 ``jinwu.time.Time(format='ep')``；不要手动拼接 MJDREF。
 * Bayesian Blocks：Scargle et al. (2013)，`arXiv:1207.5578 <https://arxiv.org/abs/1207.5578>`_。
 * ON/OFF 显著性与不同背景实验：见 :doc:`usage/significance` 的原始文献与实现来源。
 * XSPEC 模型与单位：`XSPEC 官方手册 <https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/XspecManual.html>`_。
-* 红移转换：见 :doc:`lf_redshift_transform`，其中区分已实现接口与待实现的通用变换。
+* 红移与能段：注明吸收体红移、所采用的宇宙学参数，以及能段属于观测者系还是静止系。
