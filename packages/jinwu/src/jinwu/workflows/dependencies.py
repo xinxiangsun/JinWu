@@ -132,7 +132,6 @@ _SHARED = {
     "core/utils.py": (
         "integrations/nhtot.py",
         "physics/basic.py",
-        "timing/trigger.py",
         "statistics/significance.py",
     ),
 }

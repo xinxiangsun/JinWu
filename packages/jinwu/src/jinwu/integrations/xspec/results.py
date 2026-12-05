@@ -638,3 +638,59 @@ def _write_prepared_report(
         lines.extend(warnings_list)
     path.write_text("\n".join(lines), encoding="utf-8")
     return path
+
+
+def get_asym_err(param):
+    """读取 XSPEC 参数端点距离 / Return absolute distances to XSPEC error endpoints.
+
+    从 param.error[:2] 减去 param.values[0]，返回 (low_distance, high_distance)。
+    单位同参数原生单位；读取失败抛 RuntimeError。当前不检查 XSPEC 的
+    误差状态、端点顺序或是否完成 error 扫描，不能据此认证可信区间有效。
+    Subtract the parameter value from the first two error endpoints and return
+    absolute distances in native units. Access failures raise RuntimeError. Error
+    status, endpoint ordering and completed profiling are not checked, so returned
+    numbers alone do not certify a valid uncertainty interval."""
+    try:
+        array = np.array(param.error[:2]) - param.values[0]
+        return abs(array[0]), abs(array[1])
+    except Exception as e:
+        raise RuntimeError(f"Error getting asymmetric error for parameter {param.name}: {e}")
+
+
+def flux_err_from_log10(lgflux, log_err_low, log_err_high):
+    """将 log10 通量误差转为线性误差 / Convert log10-flux distances to linear errors.
+
+    lgflux=log10(F)，low/high 为正向定义的对数距离，计算
+    (F-10**(lgflux-low), 10**(lgflux+high)-F)。输出使用输入对数隐含的
+    线性通量单位，不携带 Quantity，也不检查误差正值或置信度。
+    For lgflux=log10(F) and logarithmic low/high distances, return
+    (F-10**(lgflux-low), 10**(lgflux+high)-F) in the implied linear flux unit.
+    No Quantity, positivity check or confidence interpretation is supplied.
+
+    任何输入 None 或换算异常返回 (None, None)，不代替缺失值。
+    Missing inputs or conversion failures return (None, None)."""
+    try:
+        if lgflux is None or log_err_low is None or log_err_high is None:
+            return None, None
+        err_low = 10.0 ** lgflux - 10.0 ** (lgflux - float(log_err_low))
+        err_high = 10.0 ** (lgflux + float(log_err_high)) - 10.0 ** lgflux
+        return err_low, err_high
+    except Exception:
+        return None, None
+
+
+def generate_xspec_result(model, spectrum) -> dict:
+    """委托生成 XSPEC 结果字典 / Delegate structured XSPEC result extraction.
+
+    model/spectrum 为已加载的 PyXspec 对象，调用 fit._generate_xspec_result
+    并返回 dict，复用其参数与误差状态处理。本兼容入口不传入 flux_range、
+    warnings_list 或 errors_computed，因此使用委托函数的默认设置。
+    Use loaded PyXspec model/spectrum objects and return the delegated result dict,
+    including parameter/error-status handling. This compatibility wrapper does not
+    supply flux_range, warnings_list or errors_computed and therefore uses defaults.
+
+    部分提取问题可能作为运行时警告或缺失字段体现；调用者须检查结果
+    及诊断。函数不执行拟合，结果字典不证明误差扫描或科学验收已成功。
+    Some extraction issues appear as runtime warnings or absent fields. Inspect
+    results/diagnostics; this function does not fit or certify completed error scans."""
+    return _generate_xspec_result(model, spectrum)

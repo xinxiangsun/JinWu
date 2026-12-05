@@ -26,6 +26,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -238,3 +239,19 @@ def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
     assert ("ogip", "bins.py") in sources["duration"]
     assert ("xspec", "prepare.py") in sources["fit"]
     assert ("xspec", "prepare.py") not in sources["discover"]
+
+
+def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
+    from jinwu import gti, time
+    from jinwu.ogip import operations
+    from jinwu.spectral import galactic
+    from jinwu.workflows.dependencies import code_dependency_files
+
+    sources = {
+        stage.name: set(code_dependency_files(WXTPointingPipeline.stage_code_dependencies(None, stage)))
+        for stage in WXTPointingPipeline.stages
+    }
+    assert {Path(time.__file__), Path(gti.__file__)} <= sources["duration"]
+    assert {Path(gti.__file__), Path(operations.__file__)} <= sources["t100_spectra"]
+    assert Path(galactic.__file__) in sources["galactic_absorption"]
+    assert all("lf" not in p.parts and p.name != "trigger.py" for paths in sources.values() for p in paths)

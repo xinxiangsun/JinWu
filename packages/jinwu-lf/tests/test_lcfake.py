@@ -10,7 +10,7 @@ import pytest
 from jinwu.lf import lcfake
 
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[3]
 REAL_NPZ_PATHS = (
     "test/EP260809a_wqypipe/lc_data_new/EP260809a_lc_auto_obs.npz",
     "reviews/evidence/release-0.2.2-20261008/wxt_template.npz",

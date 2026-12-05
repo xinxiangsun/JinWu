@@ -19,6 +19,7 @@ PACKAGES = (
     "jinwu-fermi",
     "jinwu-gw",
     "jinwu-gecam",
+    "jinwu-lf",
     "jinwurs",
 )
 RECIPES = (

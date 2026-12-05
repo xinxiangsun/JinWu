@@ -215,31 +215,6 @@ class TestLiMaSigned:
         assert s < 0
 
 
-class TestTriggerDeciderTarget:
-    """Verify that decide() propagates the target parameter correctly."""
-
-    def test_decide_respects_target(self):
-        from jinwu.core.utils import BackgroundSimple, TriggerDecider
-
-        bg = BackgroundSimple(area_ratio=1.0, t_off_ref=1.0, n_off_ref=1)
-        # Single bin: n_on=15, n_off=1, alpha=1.0 → SNR ≈ 3.83
-        time = np.array([0.0], dtype=float)
-        counts = np.array([15.0], dtype=float)
-        td = TriggerDecider(time, counts, dt=1.0, bg=bg)
-
-        # With target=5, SNR 3.83 should NOT trigger
-        result = td.decide(window=1.0, target=5.0)
-        assert result["triggered"] is False
-
-        # With default target=7, SNR 3.83 should NOT trigger either
-        result7 = td.decide(window=1.0)
-        assert result7["triggered"] is False
-
-        # With target=3, SNR 3.83 SHOULD trigger
-        result3 = td.decide(window=1.0, target=3.0)
-        assert result3["triggered"] is True
-
-
 # ---------------------------------------------------------------------------
 # 1b. flux_err_from_log10 — 对数误差到线性误差的转换
 #     / Convert logarithmic errors to linear

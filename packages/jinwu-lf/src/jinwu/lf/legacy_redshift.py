@@ -18,8 +18,9 @@ from astropy.cosmology import Planck18 as cosmo
 
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
 from jinwu.core.heasoft import HeasoftEnvManager as hem
-from jinwu.core.utils import li_ma_snr
 from jinwu.core.xspec_session import xspec_session
+from jinwu.statistics.significance import li_ma_snr
+from .specfake import XspecKFactory
 
 try:
     import xspec as xs
@@ -28,11 +29,6 @@ except ModuleNotFoundError:  # pragma: no cover - depends on HEASoft install
     xs = None
     FakeitSettings = None
     AllData = None
-
-try:
-    from jinwu.lf.specfake import XspecKFactory
-except ModuleNotFoundError:  # pragma: no cover - depends on optional XSPEC stack
-    XspecKFactory = None
 
 
 def _require_xspec():

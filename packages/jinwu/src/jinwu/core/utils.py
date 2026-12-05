@@ -5,15 +5,19 @@ LastEditTime: 2025-11-07 14:35:02
 LastEditTime: 2025-09-25 20:34:19
 FilePath: /research/jinwu/src/jinwu/core/utils.py
 '''
-from jinwu.physics.basic import HydroDynamics, SFH
-from jinwu.integrations.nhtot import _parse_nhtot_response, nhtot
+from importlib import import_module as _import_module
+from pathlib import Path
+from typing import Optional, Union
+import gzip
+import os
+import shutil
 
 import numpy as np
-from typing import Optional, Union
-import os
-import gzip
-import shutil
-from pathlib import Path
+
+from jinwu._lf_compat import lf_installed as _lf_installed
+from jinwu.integrations.nhtot import _parse_nhtot_response, nhtot
+from jinwu.physics.basic import HydroDynamics, SFH
+from jinwu.statistics.significance import li_ma_snr, snr
 
 
 def positive_scalar_or_none(v: object) -> Optional[float]:
@@ -30,32 +34,6 @@ def positive_scalar_or_none(v: object) -> Optional[float]:
     if (not np.isfinite(val)) or val <= 0.0:
         return None
     return val
-
-
-def needs_sci(x: float) -> bool:
-    """Return True when a label value is better shown with scientific notation."""
-    ax = abs(x)
-    if ax == 0 or not np.isfinite(ax):
-        return False
-    exponent = int(np.floor(np.log10(ax)))
-    return exponent <= -3 or exponent >= 4
-
-
-def format_math_label(name_math: str, val: float, lo: float | None, up: float | None) -> str:
-    """Format a Matplotlib mathtext value with optional asymmetric errors."""
-    use_sci = needs_sci(val)
-    if lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo > 0 or up > 0):
-        if use_sci:
-            exponent = int(np.floor(np.log10(abs(val)))) if val != 0 else 0
-            scale = 10.0 ** exponent
-            value, upper, lower = val / scale, up / scale, lo / scale
-            return f"${name_math} = {value:.3g}^{{+{upper:.2g}}}_{{-{lower:.2g}}} \\times 10^{{{exponent}}}$"
-        return f"${name_math} = {val:.3g}^{{+{up:.2g}}}_{{-{lo:.2g}}}$"
-    if use_sci and val != 0:
-        exponent = int(np.floor(np.log10(abs(val))))
-        value = val / (10.0 ** exponent)
-        return f"${name_math} = {value:.3g} \\times 10^{{{exponent}}}$"
-    return f"${name_math} = {val:.3g}$"
 
 
 def generate_download_url(isot_time):
@@ -153,76 +131,34 @@ def gunzip(root_path, remove_gz=True, verbose=True):
     return extract_all_gz_recursive(root_path, remove_gz, verbose)
 
 
-# Legacy LF/redshift extrapolator moved out of core utilities.
-
-def get_asym_err(param):
-    """读取 XSPEC 参数端点距离 / Return absolute distances to XSPEC error endpoints.
-
-    从 param.error[:2] 减去 param.values[0]，返回 (low_distance, high_distance)。
-    单位同参数原生单位；读取失败抛 RuntimeError。当前不检查 XSPEC 的
-    误差状态、端点顺序或是否完成 error 扫描，不能据此认证可信区间有效。
-    Subtract the parameter value from the first two error endpoints and return
-    absolute distances in native units. Access failures raise RuntimeError. Error
-    status, endpoint ordering and completed profiling are not checked, so returned
-    numbers alone do not certify a valid uncertainty interval."""
-    try:
-        array = np.array(param.error[:2]) - param.values[0]
-        return abs(array[0]), abs(array[1])
-    except Exception as e:
-        raise RuntimeError(f"Error getting asymmetric error for parameter {param.name}: {e}")
+_MOVED = {
+    "format_math_label": "jinwu.plotting.plotstyle",
+    "needs_sci": "jinwu.plotting.plotstyle",
+    "get_asym_err": "jinwu.integrations.xspec.results",
+    "flux_err_from_log10": "jinwu.integrations.xspec.results",
+    "generate_xspec_result": "jinwu.integrations.xspec.results",
+}
+_TRIGGER_EXPORTS = {"BackgroundSimple", "LightcurveSNREvaluator", "TriggerDecider"}
 
 
-def flux_err_from_log10(lgflux, log_err_low, log_err_high):
-    """将 log10 通量误差转为线性误差 / Convert log10-flux distances to linear errors.
+def __getattr__(name: str):
+    if name in _TRIGGER_EXPORTS:
+        from jinwu._lf_compat import lf_module
 
-    lgflux=log10(F)，low/high 为正向定义的对数距离，计算
-    (F-10**(lgflux-low), 10**(lgflux+high)-F)。输出使用输入对数隐含的
-    线性通量单位，不携带 Quantity，也不检查误差正值或置信度。
-    For lgflux=log10(F) and logarithmic low/high distances, return
-    (F-10**(lgflux-low), 10**(lgflux+high)-F) in the implied linear flux unit.
-    No Quantity, positivity check or confidence interpretation is supplied.
-
-    任何输入 None 或换算异常返回 (None, None)，不代替缺失值。
-    Missing inputs or conversion failures return (None, None)."""
-    try:
-        if lgflux is None or log_err_low is None or log_err_high is None:
-            return None, None
-        err_low = 10.0 ** lgflux - 10.0 ** (lgflux - float(log_err_low))
-        err_high = 10.0 ** (lgflux + float(log_err_high)) - 10.0 ** lgflux
-        return err_low, err_high
-    except Exception:
-        return None, None
+        module = lf_module("trigger")
+    elif name in _MOVED:
+        module = _import_module(_MOVED[name])
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = getattr(module, name)
+    globals()[name] = value
+    return value
 
 
-def generate_xspec_result(model, spectrum) -> dict:
-    """委托生成 XSPEC 结果字典 / Delegate structured XSPEC result extraction.
-
-    model/spectrum 为已加载的 PyXspec 对象，调用 fit._generate_xspec_result
-    并返回 dict，复用其参数与误差状态处理。本兼容入口不传入 flux_range、
-    warnings_list 或 errors_computed，因此使用委托函数的默认设置。
-    Use loaded PyXspec model/spectrum objects and return the delegated result dict,
-    including parameter/error-status handling. This compatibility wrapper does not
-    supply flux_range, warnings_list or errors_computed and therefore uses defaults.
-
-    部分提取问题可能作为运行时警告或缺失字段体现；调用者须检查结果
-    及诊断。函数不执行拟合，结果字典不证明误差扫描或科学验收已成功。
-    Some extraction issues appear as runtime warnings or absent fields. Inspect
-    results/diagnostics; this function does not fit or certify completed error scans."""
-    from jinwu.integrations.xspec.results import _generate_xspec_result
-
-    return _generate_xspec_result(model, spectrum)
+def __dir__():
+    return sorted(set(globals()) | _MOVED.keys() | _TRIGGER_EXPORTS)
 
 
-# NOTE for future AI / maintainers:
-#   RedshiftExtrapolator was moved to jinwu.lf.legacy_redshift.
-#   Do NOT re-add a top-level import of anything under jinwu.lf here —
-#   it creates a circular import (core.utils -> lf -> detectability -> core.utils).
-#   Users who need the legacy class should import it directly:
-#       from jinwu.lf.legacy_redshift import RedshiftExtrapolator
-
-# ======================================================================
-# Li & Ma SNR 和触发判断工具
-# ======================================================================
-
-from .significance import li_ma_snr, snr  # noqa: F401
-from jinwu.timing.trigger import BackgroundSimple, LightcurveSNREvaluator, TriggerDecider  # noqa: F401
+__all__ = [name for name in globals() if not name.startswith("_")] + list(_MOVED)
+if _lf_installed():
+    __all__.extend(sorted(_TRIGGER_EXPORTS))

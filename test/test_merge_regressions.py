@@ -14,7 +14,6 @@ import pytest
 from astropy.io import fits
 from astropy.table import QTable, Table
 
-from jinwu.background.backprior import BackgroundSpectralPrior
 from jinwu.core import fit
 from jinwu.core.config import BATSurvey, GECAM, GBM, SwiftBATSurveyConfig, UpperLimitConfig, instrument
 from jinwu.core.data import EventData, LightcurveData, PhaData, RmfData
@@ -390,22 +389,6 @@ def test_rate_only_pha_does_not_relabel_rates_as_counts(tmp_path):
         assert "EXPOSURE" not in hdus["SPECTRUM"].header
 
 
-def test_background_prior_rejects_missing_observed_channels(tmp_path):
-    prior = BackgroundSpectralPrior(a0=np.array([1., 1.]), b0=10.,
-                                    area_ratio=.2, channels=np.array([1, 2]))
-    spectrum = fits.BinTableHDU.from_columns([
-        fits.Column(name="CHANNEL", format="I", array=np.array([1])),
-        fits.Column(name="COUNTS", format="J", array=np.array([5])),
-    ], name="SPECTRUM")
-    spectrum.header["EXPOSURE"] = 10.
-    path = tmp_path / "partial.pha"
-    fits.HDUList([fits.PrimaryHDU(), spectrum]).writeto(path)
-    with pytest.raises(ValueError, match="missing prior channels"):
-        prior.update_with_off_spectrum(str(path), use_ebounds=False, verbose=False)
-    with pytest.raises(ValueError, match="missing prior channels"):
-        prior.update_with_on_bg_spectrum(str(path), use_ebounds=False, verbose=False)
-
-
 def test_rmf_first_channel_keyword_follows_actual_column(tmp_path):
     rmf = RmfData(path=Path("synthetic.rmf"), header={}, meta=None, headers_dump=None,
                   energ_lo=np.array([1.]), energ_hi=np.array([2.]),
@@ -566,22 +549,6 @@ def test_teldef_alignment_is_invertible_for_tilted_detector():
         np.testing.assert_allclose(recovered, [ra, dec], rtol=0, atol=1e-10)
 
 
-def test_simulation_removes_input_background_before_response_scaling(tmp_path, monkeypatch):
-    from jinwu.lf import lcfake
-    npz = tmp_path / 'onoff.npz'
-    np.savez(npz, time=np.arange(4.), corrected_counts_src=np.full(4, 10.),
-             corrected_counts_back=np.full(4, 20.))
-    cfg = lcfake.XspecConfig('', '', None, 'powerlaw', (2., 1.), (.5, 4.), 1., None)
-    monkeypatch.setattr(lcfake._K_FACTORY, 'get_K', lambda **kwargs: 1.)
-    result = lcfake.build_fake_from_npz(str(npz), cfg, area_ratio=.5,
-                                       add_poisson=False, background_rate=10., output_total_rate=True)
-    np.testing.assert_array_equal(result.counts, np.full(4, 10))
-    pair = lcfake.build_fake_on_off_from_npz(str(npz), cfg, alpha=.5,
-                                           add_poisson=False, background_rate_on=10.)
-    np.testing.assert_array_equal(pair.counts_on, np.full(4, 10))
-    np.testing.assert_array_equal(pair.counts_off, np.full(4, 20))
-
-
 @pytest.mark.parametrize('index', range(12))
 def test_gbm_fits_detector_aliases_are_zero_based(index):
     from jinwu.fermi.gbm.response import _normalise_detector
@@ -644,7 +611,11 @@ def test_mosaic_missing_source_never_uses_pointing_catalog(tmp_path, monkeypatch
 
 
 def test_extract_exposure_tracks_selected_time_and_empty_energy_band():
+    from jinwu.core.gti import estimate_exposure_from_eventdata as legacy_exposure
     from jinwu.ftools.fextract import extract
+    from jinwu.ogip.operations import estimate_exposure_from_eventdata
+
+    assert legacy_exposure is estimate_exposure_from_eventdata
     ev = EventData(path=Path('synthetic.evt'), time=np.array([1., 3., 6., 8.]),
                    pi=np.array([20, 30, 40, 50]), channel=None,
                    gti_start=np.array([0., 5.]), gti_stop=np.array([4., 10.]),
@@ -689,23 +660,6 @@ def test_grppha_exit_zero_fatal_and_empty_output_are_failures(tmp_path):
     assert _grppha_output_error(output, 0, 'UPDPHA: FATAL ERROR') is not None
     assert _grppha_output_error(output, 0, 'grppha: INCOMPLETE EXECUTION') is not None
     assert _grppha_output_error(output, 0, '') is not None
-
-
-def test_background_posterior_rejects_unphysical_inputs_and_samples_latent_rate():
-    from jinwu.background.backprior import BackgroundCountsPosterior
-    for args in [(-1, 1, .5), (1, 0, .5), (1, 1, 0), (np.nan, 1, .5)]:
-        with pytest.raises(ValueError):
-            BackgroundCountsPosterior(*args)
-    posterior = BackgroundCountsPosterior(20., 10., .5)
-    with pytest.raises(ValueError):
-        posterior.update_with_off_counts(-1, 1)
-    with pytest.raises(ValueError):
-        posterior.update_with_on_bg_counts(1, 0)
-    with pytest.raises(ValueError):
-        posterior.sample_off(-1)
-    draws = posterior.sample_rate_off(size=100000, rng=np.random.default_rng(741))
-    assert np.mean(draws) == pytest.approx(2., abs=.01)
-    assert np.var(draws) == pytest.approx(.2, abs=.005)
 
 
 def test_stmag_is_not_silently_treated_as_vega():
@@ -995,37 +949,6 @@ def test_model_comparison_resolves_outputs_inside_xspec_lock(monkeypatch, tmp_pa
         following_fit.result(timeout=3)
     assert (original / "comparison" / "models" / "powerlaw_fixed_gal" / "fit_failure.json").is_file()
     assert not (temporary / "comparison").exists()
-
-
-def test_fakeit_k_cannot_clear_another_xspec_session(monkeypatch):
-    from jinwu.lf import specfake
-
-    started = Event()
-    reset = Event()
-
-    def clear():
-        reset.set()
-        raise RuntimeError("simulated XSPEC reset")
-
-    monkeypatch.setattr(specfake, "_HAVE_XSPEC", True)
-    monkeypatch.setattr(specfake, "xspec", SimpleNamespace(Xset=SimpleNamespace()), raising=False)
-    monkeypatch.setattr(specfake, "AllData", SimpleNamespace(clear=clear), raising=False)
-    config = specfake.KConfig(arf="a", rmf="r", background=None, model="powerlaw",
-                              params=(2.0, 1.0), band=(0.5, 4.0), exposure=10.0,
-                              back_exposure=None, xspec_abund="wilm", xspec_xsect="vern")
-
-    def fakeit():
-        started.set()
-        with pytest.raises(RuntimeError, match="simulated XSPEC reset"):
-            specfake.XspecSession().compute_K(config)
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        with xspec_session():
-            following_fit = pool.submit(fakeit)
-            assert started.wait(timeout=2)
-            assert not reset.wait(timeout=0.1)
-        following_fit.result(timeout=3)
-    assert reset.is_set()
 
 
 def test_core_aliases_resolve_to_single_domain_definitions():

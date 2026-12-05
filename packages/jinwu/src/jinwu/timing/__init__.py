@@ -2,6 +2,8 @@
 
 from importlib import import_module
 
+from jinwu._lf_compat import lf_installed
+
 _EXPORTS = {
     "FitResult": "fit",
     "LightcurveFitter": "fit",
@@ -16,7 +18,7 @@ _EXPORTS = {
     "LightcurveSNREvaluator": "trigger",
 }
 
-__all__ = list(_EXPORTS)
+__all__ = [name for name, module in _EXPORTS.items() if module != "trigger" or lf_installed()]
 
 
 def __getattr__(name: str):

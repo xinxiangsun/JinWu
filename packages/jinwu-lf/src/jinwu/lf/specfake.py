@@ -28,15 +28,8 @@ from pathlib import Path
 # Unified numeric alias (compatible with numpy scalar types)
 Numeric = Union[float, int, np.floating, np.integer]
 
-# 尝试导入 pyxspec；若失败，延迟到会话初始化时报错
-# Try importing pyxspec; if unavailable, raise when session is created
-_HAVE_XSPEC = False
-try:  # pragma: no cover
-	import xspec  # type: ignore
-	from xspec import AllData, AllModels, FakeitSettings  # type: ignore
-	_HAVE_XSPEC = True
-except Exception:  # pragma: no cover
-	_HAVE_XSPEC = False
+# PyXspec is loaded when the first response-folding session is created.
+_HAVE_XSPEC = None
 
 
 @dataclass(frozen=True)
@@ -104,11 +97,26 @@ class XspecSession:
 	"""
 
 	def __init__(self) -> None:
+		self._require_xspec()
+
+	@staticmethod
+	def _require_xspec() -> None:
+		global _HAVE_XSPEC, xspec, AllData, AllModels, FakeitSettings
+		if _HAVE_XSPEC is None:
+			try:
+				import xspec
+				from xspec import AllData, AllModels, FakeitSettings
+			except Exception as error:
+				raise RuntimeError(
+					"pyxspec is not available; ensure HEASoft/XSPEC is installed and on PYTHONPATH"
+				) from error
+			_HAVE_XSPEC = True
 		if not _HAVE_XSPEC:
 			raise RuntimeError("pyxspec is not available; ensure HEASoft/XSPEC is installed and on PYTHONPATH")
 
 	@xspec_session()
 	def compute_K(self, cfg: KConfig) -> Tuple[float, float, float]:
+		self._require_xspec()
 		# 环境设置 | Set XSPEC globals
 		xspec.Xset.abund = cfg.xspec_abund  # type: ignore
 		xspec.Xset.xsect = cfg.xspec_xsect  # type: ignore

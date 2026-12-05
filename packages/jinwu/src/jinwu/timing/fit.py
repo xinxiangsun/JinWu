@@ -25,7 +25,7 @@ from astropy.modeling import Fittable1DModel, Parameter
 from astropy.modeling.fitting import LMLSQFitter, TRFLSQFitter
 
 from jinwu.ogip.data import LightcurveData
-from jinwu.core.utils import format_math_label
+from jinwu.plotting.plotstyle import format_math_label
 
 if TYPE_CHECKING:
     from jinwu.ogip.datasets import LightcurveDataset

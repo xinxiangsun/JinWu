@@ -28,7 +28,7 @@ from jinwu.lf.specfake import XspecKFactory
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
 
 if TYPE_CHECKING:
-	from jinwu.background.backprior import BackgroundCountsPosterior
+	from .backprior import BackgroundCountsPosterior
 
 # 统一的数值类型别名（兼容 numpy 数值类型）
 # Unified numeric alias (compatible with numpy numeric scalars)
@@ -645,9 +645,6 @@ def generate_redshift_lightcurves(
 	"""
 	if rng is None:
 		rng = np.random.default_rng()
-	
-	# 导入背景后验类型（避免循环导入）
-	from jinwu.background.backprior import BackgroundCountsPosterior
 	
 	# 1. 通过 XspecKFactory 获取目标红移的 K, rate, flux
 	K_z, rate_z, flux_z = _K_FACTORY.get_K_with_values(**_k_config_kwargs(cfg))

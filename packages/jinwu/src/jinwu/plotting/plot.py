@@ -24,14 +24,15 @@ import numpy as np
 import matplotlib.pyplot as plt
 from astropy.io import fits
 try:
-        from jinwu.core.time import Time as AstroTime, TimeDelta as AstroTimeDelta
+        from jinwu.time import Time as AstroTime, TimeDelta as AstroTimeDelta
 except Exception:  # pragma: no cover
         from astropy.time import Time as AstroTime, TimeDelta as AstroTimeDelta
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from jinwu.plotting.plotstyle import PALETTE, SERIES_COLORS, apply_style, format_log_axis, paper_figsize, save_figure
-from jinwu.core.utils import format_math_label
+from jinwu.plotting.plotstyle import (
+    PALETTE, SERIES_COLORS, apply_style, format_log_axis, format_math_label, paper_figsize, save_figure,
+)
 from jinwu.integrations.xspec.session import xspec_session
 
 """在运行期尝试导入实际数据类；若失败，则使用哑类以便 isinstance 不抛错。"""

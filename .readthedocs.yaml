@@ -32,3 +32,5 @@ python:
       path: packages/jinwu-gw
     - method: pip
       path: packages/jinwu-gecam
+    - method: pip
+      path: packages/jinwu-lf

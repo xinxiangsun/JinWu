@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Sequence
 import warnings
 
+import numpy as np
 import matplotlib as mpl
 from matplotlib.transforms import Bbox
 
@@ -36,6 +37,8 @@ __all__ = [
     "save_figure",
     "set_log_axis",
     "format_log_axis",
+    "format_math_label",
+    "needs_sci",
 ]
 
 #: 语义调色板（Okabe-Ito 基准）：绘图代码按语义取色，不直接写十六进制。
@@ -369,3 +372,29 @@ def format_log_axis(ax, axis: str = "x") -> None:
     _apply()
     # 绘制完成后（autoscale 生效）再校准一次
     ax.figure.canvas.mpl_connect("draw_event", lambda _event: _apply())
+
+
+def needs_sci(x: float) -> bool:
+    """Return True when a label value is better shown with scientific notation."""
+    ax = abs(x)
+    if ax == 0 or not np.isfinite(ax):
+        return False
+    exponent = int(np.floor(np.log10(ax)))
+    return exponent <= -3 or exponent >= 4
+
+
+def format_math_label(name_math: str, val: float, lo: float | None, up: float | None) -> str:
+    """Format a Matplotlib mathtext value with optional asymmetric errors."""
+    use_sci = needs_sci(val)
+    if lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo > 0 or up > 0):
+        if use_sci:
+            exponent = int(np.floor(np.log10(abs(val)))) if val != 0 else 0
+            scale = 10.0 ** exponent
+            value, upper, lower = val / scale, up / scale, lo / scale
+            return f"${name_math} = {value:.3g}^{{+{upper:.2g}}}_{{-{lower:.2g}}} \\times 10^{{{exponent}}}$"
+        return f"${name_math} = {val:.3g}^{{+{up:.2g}}}_{{-{lo:.2g}}}$"
+    if use_sci and val != 0:
+        exponent = int(np.floor(np.log10(abs(val))))
+        value = val / (10.0 ** exponent)
+        return f"${name_math} = {value:.3g} \\times 10^{{{exponent}}}$"
+    return f"${name_math} = {val:.3g}$"

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import warnings
 
+from jinwu._lf_compat import alias_lf_module
+
 warnings.warn(
     "jinwu.core.lf is deprecated and will be removed in 1.0; import from "
     "jinwu.lf.detectability instead",
@@ -14,4 +16,4 @@ warnings.warn(
     stacklevel=2,
 )
 
-from jinwu.lf.detectability import *  # noqa: F401,F403
+alias_lf_module(__name__, "detectability", allow_missing=True)

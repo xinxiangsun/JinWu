@@ -39,8 +39,8 @@ from pathlib import Path
 from jinwu.lf.specfake import XspecKFactory
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
 from jinwu.core.xspec_session import xspec_session
-from jinwu.timing.trigger import BackgroundSimple, TriggerDecider
-from jinwu.background.backprior import BackgroundPrior, BackgroundCountsPosterior
+from .trigger import BackgroundSimple, TriggerDecider
+from .backprior import BackgroundPrior, BackgroundCountsPosterior
 from astropy.cosmology import Planck18 as cosmo
 
 
@@ -473,7 +473,6 @@ class RedshiftTriggerExtrapolator:
         
         # 如果没有提供背景先验，使用默认
         if background_prior is None:
-            from jinwu.background.backprior import BackgroundPrior
             background_prior = BackgroundPrior.from_epwxt_background_default()
         
         # 创建实例
