@@ -44,6 +44,21 @@
 
    api/compatibility_modules
 
+仪器入口迁移
+------------
+
+本次整理涉及的仪器预设、扫描器和报告实现仍随基础 ``jinwu`` wheel 分发。
+在 0.x 系列中，只安装基础包的用户仍可按原入口使用这些能力。
+
+当前源码中，安装 ``jinwu-ep`` 的用户可从 ``jinwu.ep`` 导入 ``WXT``、``FXT``、
+``WXTScanner`` 和 ``FXTScanner``，从 ``jinwu.ep.reporting`` 导入
+``render_observation_summary`` 和 ``render_wechat_fit_messages``。
+这些对象的定义分别位于 :mod:`jinwu.instruments.config`、
+:mod:`jinwu.instruments.ep` 和 :mod:`jinwu.instruments.ep_reports`。
+
+后续迁移计划是在相应插件稳定发布后，再考虑对基础包的仪器兼容入口发出弃用通知。
+最早到下一主版本，才会考虑将安装相应插件作为使用该仪器能力的必备条件。
+
 早期版本的接口变更
 ------------------
 
