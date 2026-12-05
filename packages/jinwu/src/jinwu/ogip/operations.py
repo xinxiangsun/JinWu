@@ -145,8 +145,8 @@ def rebin_pha(pha: 'PhaData', *, factor: Optional[int] = None, min_counts: Optio
     Rebin PHA by grouping channels (fixed factor, min counts, or existing grouping); returns new instance.
     """
     from jinwu.ogip.grouping import (
-        _group_flags_to_ids, _sum_group_columns,
-        compute_grouping_by_min_counts, fold_group_quality, min_counts_group_quality,
+        _group_flags_to_ids, _min_counts_grouping, _min_counts_quality,
+        _sum_group_columns, fold_group_quality,
     )
 
     ch = pha.channels
@@ -169,12 +169,8 @@ def rebin_pha(pha: 'PhaData', *, factor: Optional[int] = None, min_counts: Optio
     per_ch_quality = None
     if min_counts is not None:
         # 基于最小计数阈值的贪心聚合
-        grouping = compute_grouping_by_min_counts(cnt, min_counts)
-        tail_q = min_counts_group_quality(cnt, min_counts)
-        if pha.quality is not None:
-            per_ch_quality = np.maximum(np.asarray(pha.quality, dtype=int).ravel(), tail_q)
-        else:
-            per_ch_quality = tail_q
+        grouping, tail_start = _min_counts_grouping(cnt, min_counts)
+        per_ch_quality = _min_counts_quality(grouping.size, tail_start, pha.quality)
     elif factor is not None:
         # 固定因子聚合
         n = ch.size

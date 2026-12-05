@@ -23,32 +23,15 @@ import warnings
 import numpy as np
 import matplotlib.pyplot as plt
 from astropy.io import fits
-try:
-        from jinwu.time import Time as AstroTime, TimeDelta as AstroTimeDelta
-except Exception:  # pragma: no cover
-        from astropy.time import Time as AstroTime, TimeDelta as AstroTimeDelta
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
+from jinwu.integrations.xspec.session import xspec_session
+from jinwu.ogip.io import readfits
 from jinwu.plotting.plotstyle import (
     PALETTE, SERIES_COLORS, apply_style, format_log_axis, format_math_label, paper_figsize, save_figure,
 )
-from jinwu.integrations.xspec.session import xspec_session
-
-"""在运行期尝试导入实际数据类；若失败，则使用哑类以便 isinstance 不抛错。"""
-try:  # runtime import; avoids typing.Any isinstance crash
-    from jinwu.ogip.data import PhaData, LightcurveData  # type: ignore
-except Exception:  # pragma: no cover
-    class _Dummy:  # minimal placeholder
-        pass
-    PhaData = _Dummy  # type: ignore
-    LightcurveData = _Dummy  # type: ignore
-
-try:
-    from jinwu.ogip.io import readfits  # type: ignore
-except Exception:  # 允许在未安装上游模块时静态检查通过
-    def readfits(path: Union[str, Path], kind: Optional[str] = None) -> Any:  # type: ignore
-        return path
+from jinwu.time import Time as AstroTime, TimeDelta as AstroTimeDelta
 
 PathLike = Union[str, Path]
 
@@ -1161,7 +1144,7 @@ def plot_event_txx(
         if isinstance(value, (int, float, np.integer, np.floating)):
             return float(value), None
 
-        if AstroTime is not None and isinstance(value, AstroTime):
+        if isinstance(value, AstroTime):
             if value.isscalar:
                 t0_obj = value
             else:
@@ -1173,7 +1156,7 @@ def plot_event_txx(
             dt_sec = float((t0_obj - evt_tz_obj).to_value("sec"))
             return float(evt_tz + dt_sec), t0_obj
 
-        if AstroTimeDelta is not None and isinstance(value, AstroTimeDelta):
+        if isinstance(value, AstroTimeDelta):
             if not np.isfinite(evt_tz):
                 raise ValueError("传入 astropy.time.TimeDelta 作为 timezero 时，事件对象需包含可用 timezero")
             dt_sec = _safe_float_any(value.to_value("sec"), np.nan)

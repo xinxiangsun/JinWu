@@ -223,3 +223,5 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `load_galactic_absorption_cache` | `packages/jinwu/src/jinwu/spectral/galactic.py` | 只读加载并按 schema/service/算法/equinox/坐标校验既有银河吸收缓存，要求总柱密度与 TBabs 值有限为正；供 TA 共享拟合复用 | 是 |
 | `_checked_prepared_parameter_value` / `_set_prepared_parameter_bounds` | `packages/jinwu/src/jinwu/integrations/xspec/prepare.py` | 校验 XSPEC 初值及固定值是否在硬限内，设置显式边界后读回校验，供 MLE 模型初始化和 BXA 先验复用 | 是 |
 | `convert_pickle` | `packages/jinwu/src/jinwu/utils/legacy_pickle.py` | 将可信的旧版 JinWu pickle 转换到规范模块路径，写入新文件 | 是 |
+| `_min_counts_grouping` | `packages/jinwu/src/jinwu/ogip/grouping.py` | 为 PHA 分组和重分箱从一次 loadMin 扫描返回 OGIP 分组标志及未达阈值尾组起始索引 | 是 |
+| `_min_counts_quality` | `packages/jinwu/src/jinwu/ogip/grouping.py` | 为 PHA 分组和重分箱生成尾组质量标志，可与已有 QUALITY 逐道合并 | 是 |
