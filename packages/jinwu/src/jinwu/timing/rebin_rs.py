@@ -92,7 +92,7 @@ def rebin_lightcurve_rs(
     if not _HAS_RUST:
         raise ImportError(
             "jinwurs Rust extension not installed. "
-            "Install with: pip install jinwu-core  or  maturin develop"
+            "Install with: pip install 'jinwu[rust]'"
         )
 
     from jinwu.ogip.data import LightcurveData
