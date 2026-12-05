@@ -1493,104 +1493,44 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         return f"{emin:g}-{emax:g} keV"
 
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
-        """声明各阶段依赖的核心源码文件，用于阶段缓存失效指纹（AUD-01）。
+        """Resolve the loaded source files that affect the selected stage."""
+        if stage.name == "cosmic_ray_qc":
+            return (Path(__file__).with_name("cosmic_rays.py"),)
 
-        旧实现用 ``Path(__file__).resolve().parents[2] / "core"`` 拼接路径，
-        monorepo 拆分后该路径指向不存在的 ``packages/jinwu-ep/src/jinwu/core/``，
-        指纹退化为常量、核心算法改动永不触发缓存失效。现改为"导入真实模块 +
-        ``inspect.getsourcefile``"定位实际加载的源文件（与 Swift GRB/BAT 一致），
-        editable 与 wheel 安装均正确；声明了但不存在的文件由基类
-        ``_stage_code_fingerprint`` 显式报错。
-
-        声明以各阶段实际执行路径为准（含函数内延迟导入）：
-        - duration 依赖 timescale 的持续时间估计与 binning 的重叠分配；
-        - fit 经 spectrum_prep、heasoft_grouping 和 heasoft 调用 ftgrouppha，
-          再经 fit 或 bxa_fit 调用 XSPEC。
-        """
         from .. import fit_kwargs
-        from jinwu.ogip import base as _base, data as _data, io as _io
-        from jinwu.spectral import bxa_fit, fit as _fit, spectrum_prep as _spectrum_prep, galactic as _galactic
-        from jinwu.instruments import config as _config
-        from jinwu.integrations import (
-            heasoft as _heasoft,
-            heasoft_grouping as _heasoft_grouping,
-            xselect as _xselect,
-        )
-        from jinwu.timing import binning as _binning, timescale as _timescale
-        from jinwu.plotting import plot as _plot, plotstyle as _plotstyle
-        from jinwu.workflows import products as _products, pipeline as _core_pipeline
-        from jinwu import time as _time
-        from jinwu.integrations.xspec import session as _xspec_session
-
-        from jinwu.instruments import ep_reports
+        from jinwu import time
+        from jinwu.instruments import config, ep_reports
+        from jinwu.integrations import heasoft, heasoft_grouping, xselect
+        from jinwu.integrations.xspec import session as xspec_session_module
+        from jinwu.ogip import base, data, io
+        from jinwu.plotting import plot, plotstyle
+        from jinwu.spectral import bxa_fit, fit, galactic, spectrum_prep
+        from jinwu.timing import binning, timescale
         from jinwu.utils import provenance
+        from jinwu.workflows import products
 
-        scan_dependencies = (module_source_path(scan), module_source_path(WXTScanner))
-        core = {
-            "base.py": module_source_path(_base),
-            "config.py": module_source_path(_config),
-            "data.py": module_source_path(_data),
-            "fit.py": module_source_path(_fit),
-            "heasoft.py": module_source_path(_heasoft),
-            "heasoft_grouping.py": module_source_path(_heasoft_grouping),
-            "xspec_session.py": module_source_path(_xspec_session),
-            "galactic.py": module_source_path(_galactic),
-            "io.py": module_source_path(_io),
-            "binning.py": module_source_path(_binning),
-            "pipeline.py": module_source_path(_core_pipeline),
-            "plot.py": module_source_path(_plot),
-            "plotstyle.py": module_source_path(_plotstyle),
-            "products.py": module_source_path(_products),
-            "spectrum_prep.py": module_source_path(_spectrum_prep),
-            "time.py": module_source_path(_time),
-            "timescale.py": module_source_path(_timescale),
-            "xselect.py": module_source_path(_xselect),
-        }
-        # bxa_fit 单独定位：模块本身可安全导入（bxa/ultranest 在函数内惰性导入）
-        core["bxa_fit.py"] = module_source_path(bxa_fit)
-
+        scan_dependencies = (scan, WXTScanner)
         dependencies = {
             "discover": scan_dependencies,
-            "galactic_absorption": (core["galactic.py"],),
-            "pipeline_spectrum": (),
-            "regions": (core["xselect.py"],),
-            "provisional_events": (core["xselect.py"],),
-            "final_events": (core["xselect.py"],),
-            "exposure_arm_qc": (),
-            "cosmic_ray_qc": (Path(__file__).with_name("cosmic_rays.py"),),
-            "lightcurves": tuple(core[name] for name in (
-                "base.py", "data.py", "plot.py", "plotstyle.py", "products.py", "time.py", "xselect.py",
-            )),
-            "duration": (
-                core["products.py"],
-                core["plot.py"],
-                core["binning.py"],
-                core["timescale.py"],
-                core["time.py"],
-                core["io.py"],
-                core["data.py"],
-            ),
-            "t100_spectra": (core["xselect.py"],),
-            "t90_spectra": (core["xselect.py"],),
-            "ogip_finalize": (module_source_path(li_ma_snr), core["products.py"]),
-            "bayesian_block_spectra": (core["xselect.py"],),
+            "galactic_absorption": (galactic,),
+            "regions": (xselect,),
+            "provisional_events": (xselect,),
+            "final_events": (xselect,),
+            "lightcurves": (base, data, plot, plotstyle, products, time, xselect),
+            "duration": (products, plot, binning, timescale, time, io, data),
+            "t100_spectra": (xselect,),
+            "t90_spectra": (xselect,),
+            "ogip_finalize": (li_ma_snr, products),
+            "bayesian_block_spectra": (xselect,),
             "fit": (
                 *scan_dependencies,
-                core["config.py"],
-                core["fit.py"],
-                core["xspec_session.py"],
-                core["spectrum_prep.py"],
-                core["heasoft_grouping.py"],
-                core["heasoft.py"],
-                core["bxa_fit.py"],
-                core["products.py"],
-                core["plot.py"],
-                module_source_path(fit_kwargs),
+                config, fit, xspec_session_module, spectrum_prep, heasoft_grouping,
+                heasoft, bxa_fit, products, plot, fit_kwargs,
             ),
-            "fluxcurve": (core["products.py"], core["plotstyle.py"]),
-            "report": (module_source_path(ep_reports), module_source_path(provenance)),
+            "fluxcurve": (products, plotstyle),
+            "report": (ep_reports, provenance),
         }
-        return dependencies.get(stage.name, ())
+        return tuple(module_source_path(source) for source in dependencies.get(stage.name, ()))
 
     @property
     def approval_path(self) -> Path:
