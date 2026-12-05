@@ -86,10 +86,10 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest]
-        python-version: ['3.11', '3.12', '3.13']
+        python-version: ['3.11', '3.12', '3.13','3.14']
         # ubuntu-latest  → manylinux_2_17（兼容 CentOS 7+, Debian 10+, Ubuntu 20.04+）
         # macos-latest    → Apple Silicon arm64（自动跟踪最新版本）
-        # abi3-py311: 单 wheel 覆盖 CPython 3.11 / 3.12 / 3.13
+        # abi3-py311: 单 wheel 覆盖 CPython 3.11 / 3.12 / 3.13 /3.14
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
