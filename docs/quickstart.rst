@@ -11,8 +11,8 @@
 
    from pathlib import Path
    import numpy as np
-   from jinwu.core.data import LightcurveData
-   from jinwu.core.fit import LightcurveFitter
+   from jinwu.ogip.data import LightcurveData
+   from jinwu.timing.fit import LightcurveFitter
 
    t = np.linspace(1.0, 10.0, 30)
    lc = LightcurveData(

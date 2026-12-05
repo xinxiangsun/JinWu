@@ -4,6 +4,49 @@
 规范导入路径
 ------------
 
+现有 ``jinwu.core`` 导入继续可用。新代码可按分析职责选择下表的定义模块，
+也可通过 ``jinwu.spectral`` 导入常用谱拟合入口。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - 历史入口
+     - 当前定义或常用入口
+   * - ``core.io``、``core.data``、``core.datasets``
+     - ``jinwu.ogip.io``、``jinwu.ogip.data``、``jinwu.ogip.datasets``
+   * - ``core.ops``、``core.timescale``
+     - ``jinwu.ogip.operations``、``jinwu.timing.binning``、``jinwu.timing.timescale``
+   * - ``core.fit.LightcurveFitter``、``core.temporal_fit``
+     - ``jinwu.timing.fit.LightcurveFitter``、``jinwu.timing.temporal_fit``
+   * - ``core.fit.fit_spectral``、``core.fit.fit_prepared``、``core.spectrum_prep``、``core.bxa_fit``
+     - ``jinwu.spectral`` 提供常用入口。定义分别位于 ``spectral.fit``、
+       ``integrations.xspec.fit``、``spectral.spectrum_prep``、``spectral.bxa_fit``。
+   * - ``core.fit.XspecChainParameter``、``core.fit.XspecChainResult``
+     - :mod:`jinwu.integrations.xspec.results`
+   * - ``core.upperlimit``
+     - 计数与 Gaussian 净计数率上限见 ``jinwu.statistics.upperlimit``，响应折叠与 XSPEC 路径见 ``jinwu.spectral.upperlimit``。
+   * - ``core.config``、``core.instruments``
+     - ``jinwu.core.settings``、``jinwu.instruments.config``、``jinwu.instruments``
+   * - ``core.plot``、``core.plotpanel``、``core.plotstyle``
+     - ``jinwu.plotting.plot``、``jinwu.plotting.plotpanel``、``jinwu.plotting.plotstyle``
+   * - ``core.pipeline``、``core.source_analysis``
+     - ``jinwu.workflows.pipeline``、``jinwu.workflows.source_analysis``
+   * - ``core.products``
+     - 光变与通量产物见 :mod:`jinwu.workflows.products`，拟合会话产物见
+       :mod:`jinwu.integrations.xspec.products`，序列化见 :mod:`jinwu.core.provenance`，
+       EP 观测摘要见 :mod:`jinwu.instruments.ep_reports`。
+   * - ``core.heasoft``、``core.xselect``、``core.xspec_session``
+     - ``jinwu.integrations.heasoft``、``jinwu.integrations.xselect``、``jinwu.integrations.xspec.session``
+
+.. toctree::
+   :maxdepth: 1
+
+   api/compatibility_modules
+
+早期版本的接口变更
+------------------
+
 .. list-table::
    :header-rows: 1
    :widths: 40 60

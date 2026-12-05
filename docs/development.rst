@@ -17,6 +17,14 @@
 已有 HEASoft、XSPEC 等集成保留明确边界：按需加载外部运行时，缺失时给出可操作的错误。
 标准事件、PHA、RMF、ARF 等产品是任务处理与共享分析之间的主要边界。
 
+``jinwu.ogip`` 提供标准数据类型、校验、读写和操作。``jinwu.timing`` 处理分箱、时标
+与光变拟合，``jinwu.spectral`` 负责谱准备、拟合分发和模型选择。
+``jinwu.statistics`` 提供独立的统计推断与观测上限计算。
+``jinwu.integrations`` 管理 HEASoft、XSELECT 等外部程序，以及 PyXspec 的会话、准备、执行与产物。
+MLE 和 BXA 共用 PyXspec 的谱与模型准备，并各自配置统计量、误差或后验采样。
+``jinwu.workflows`` 编排流程与共享产物，``jinwu.plotting`` 提供绘图和样式。
+仪器扫描与配置入口位于 ``jinwu.instruments``，通用设置与序列化工具留在 ``jinwu.core``。
+
 一般源模型放共享层；仅仪器专属的前向或校准模型属于任务包。
 优先复用成熟科学实现，通过显式适配接入；替换算法需说明数值、性能或科学收益。
 保持公共接口兼容，迁移时在相同输入与设置下比较原实现、中间量和最终结果，
@@ -29,7 +37,7 @@ EP 日常应用层
 执行目标及观测配置。``daily_observation`` 查找本地资料或取得 eptools 任务产品，
 ``daily_archive`` 只读 Larry ZIP、目录和元数据，供观测定位和归档分析复用。
 ``ta_prepared`` 运行已选好的 WXT/FXT 输入，保留每台仪器的归约和响应约定。
-这几层只使用共享 ``jinwu.core`` 的谱拟合、时间和产品能力。
+这些入口使用 JinWu 的谱拟合、时间和产品能力。
 
 当前 EP 日常流程的共享时间模型需要 JinWu 0.3.7 或之后的 0.3.x 版本。配套发布时通过已安装 wheel
 检查版本匹配，并验证旧共享包与新 EP 包会被依赖解析器拦截。
@@ -62,8 +70,8 @@ API 与导航
 
 ``docs/_ext/jinwu_docs.py`` 在构建前扫描各包的 AST，生成规范定义模块的 API 页，
 同时输出 ``docs/api/inventory.json`` 记录模块、公共定义和排除原因。
-API 内容由当前安装源码的 autodoc 获取。第三方 vendor、纯转发与包导出不重复生成；
-兼容接口在 :doc:`compatibility` 解释。
+API 签名来自当前安装源码。历史模块链接与对象锚点由 Sphinx 的 Python 对象索引生成，
+指向规范定义的签名与说明。兼容入口见 :doc:`compatibility`。
 
 API 生成文件、构建产物、临时测试与审查证据保留在 gitignore 内；
 用户维护的已跟踪测试不会因为 ignore 规则自动取消跟踪。

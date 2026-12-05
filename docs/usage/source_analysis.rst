@@ -22,13 +22,13 @@ PHA、本底、响应、拟合能段和统计量。只有显式指定相同 ``ep
 
    import astropy.units as u
 
-   from jinwu.core.config import FitConfig
-   from jinwu.core.instruments import scan
-   from jinwu.core.source_analysis import (
+   from jinwu.core.settings import FitConfig
+   from jinwu.instruments import scan
+   from jinwu.workflows.source_analysis import (
        SourceAnalysisConfig, SourceAnalysisInput, SourceAnalysisPipeline,
        SpectralObservation,
    )
-   from jinwu.core.spectrum_prep import prepare_spectra
+   from jinwu.spectral.spectrum_prep import prepare_spectra
    from jinwu.gecam.analysis import prepare_gecam_spectra
 
    def analyze_prompt_and_afterglow(

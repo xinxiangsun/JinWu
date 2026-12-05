@@ -113,7 +113,7 @@ conda run -n hea bash -c 'export HEADAS="$CONDA_PREFIX/heasoft"; source "$HEADAS
 
 ### Accessible plots and Notebook display
 
-Plots reuse `jinwu.core.plotstyle` colors and export helpers. Four colors,
+Plots reuse `jinwu.plotting.plotstyle` colors and export helpers. Four colors,
 fixed element dash patterns and sparse markers provide redundant encodings.
 The legend is shared outside the panels. No backend is forced by the library.
 

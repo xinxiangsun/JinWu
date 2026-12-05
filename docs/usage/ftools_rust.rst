@@ -49,7 +49,7 @@ DS9 区域处理、TELDEF 变换、XSELECT mission database 与 PHA/RMF 通道�
 Python 实现不表示覆盖了原任务全部功能。
 迁移科学流程时用相同真实输入比较原 HEASoft 输出，记录版本、参数和容差，
 尤其检查矩阵、缩放、分组、边缘通道与元数据。
-``jinwu.core.xselect`` 的提取仍依赖真实 XSELECT；其产物需做 OGIP 核查。
+``jinwu.integrations.xselect`` 的提取仍依赖真实 XSELECT；其产物需做 OGIP 核查。
 
 Rust 是可选后端
 ---------------

@@ -6,10 +6,122 @@ import re
 import unicodedata
 from pathlib import Path
 
-CATEGORIES = [("core", "数据、时间与分析核心"), ("ftools", "FITS 与 FTOOLS"),
-              ("model", "模型与背景"), ("physics", "吸收与物理工具"),
-              ("lf", "模拟与红移"), ("host", "星表与聚类"), ("ep", "Einstein Probe"),
-              ("swift", "Swift"), ("fermi", "Fermi / GBM"), ("gecam", "GECAMTools"), ("gw", "GW 定位与覆盖")]
+from docutils import nodes
+from sphinx.errors import NoUri
+from sphinx.util.nodes import make_refnode
+
+CATEGORIES = [
+    ("core", "公共设置、时间与单位"), ("ogip", "OGIP 数据与文件"),
+    ("timing", "时域分析"), ("spectral", "能谱分析"), ("statistics", "统计推断"),
+    ("plotting", "绘图"), ("localization", "天区定位"), ("workflows", "流程与产物"),
+    ("integrations", "外部工具"), ("instruments", "仪器配置与产品扫描"),
+    ("ftools", "FITS 与 FTOOLS"), ("model", "模型与背景"), ("physics", "吸收与物理工具"),
+    ("lf", "模拟与红移"), ("host", "星表与聚类"), ("ep", "Einstein Probe"),
+    ("swift", "Swift"), ("fermi", "Fermi / GBM"), ("gecam", "GECAMTools"),
+    ("gw", "GW 定位与覆盖"),
+]
+
+# One row per historical core module. Split modules keep the original reference
+# URL while each object links to its canonical definition.
+COMPATIBILITY_MODULES = {
+    "base": ("ogip.base",),
+    "bxa_fit": ("spectral.bxa_fit",),
+    "config": ("core.settings", "instruments.config"),
+    "data": ("ogip.data",),
+    "datasets": ("ogip.datasets",),
+    "docker": ("integrations.docker",),
+    "fit": (
+        "spectral.fit", "spectral.model_comparison", "integrations.xspec.fit",
+        "integrations.xspec.results", "timing.fit",
+    ),
+    "galactic": ("physics.galactic",),
+    "grouping": ("ogip.grouping",),
+    "heasoft": ("integrations.heasoft",),
+    "heasoft_grouping": ("integrations.heasoft_grouping",),
+    "host": ("localization.host",),
+    "instruments": ("instruments.base", "instruments.ep"),
+    "io": ("ogip.io",),
+    "model_comparison": ("statistics.model_comparison",),
+    "ogip": ("ogip.validation",),
+    "ops": ("ogip.operations", "timing.binning", "integrations.commands"),
+    "pipeline": ("workflows.pipeline",),
+    "plot": ("plotting.plot",),
+    "plotpanel": ("plotting.plotpanel",),
+    "plotstyle": ("plotting.plotstyle",),
+    "products": (
+        "workflows.products", "integrations.xspec.products",
+        "core.provenance", "instruments.ep_reports",
+    ),
+    "rebin_rs": ("timing.rebin_rs",),
+    "significance": ("statistics.significance",),
+    "skymap": ("localization.skymap",),
+    "source_analysis": ("workflows.source_analysis",),
+    "spectrum_prep": ("spectral.spectrum_prep",),
+    "temporal_fit": ("timing.temporal_fit",),
+    "timescale": ("timing.timescale",),
+    "transient": ("plotting.transient",),
+    "upperlimit": ("spectral.upperlimit", "statistics.upperlimit"),
+    "xselect": ("integrations.xselect",),
+    "xspec_session": ("integrations.xspec.session",),
+}
+MOVED_MEMBERS = {
+    "utils": (
+        "physics.basic.HydroDynamics",
+        "physics.basic.SFH",
+        "integrations.nhtot.nhtot",
+        "timing.trigger",
+    ),
+}
+
+
+def compatibility_page(module):
+    return f"api/module-jinwu.core.{module}"
+
+
+def register_compatibility_objects(app, env):
+    """Register old Python names using the objects autodoc actually found."""
+    domain = env.get_domain("py")
+    canonical = tuple(domain.objects.items())
+    aliases = {}
+    for module, destinations in (COMPATIBILITY_MODULES | MOVED_MEMBERS).items():
+        docname = compatibility_page(module)
+        if docname not in env.found_docs:
+            continue
+        page = aliases[docname] = {}
+        for destination in destinations:
+            path = f"jinwu.{destination}"
+            parent = path if path in domain.modules else path.rpartition(".")[0]
+            for name, entry in canonical:
+                if entry.aliased or not (name == path or name.startswith(f"{path}.")):
+                    continue
+                if entry.objtype == "module":
+                    continue
+                member = name.removeprefix(f"{parent}.")
+                alias = f"jinwu.core.{module}.{member}"
+                domain.objects[alias] = entry._replace(docname=docname, node_id=alias, aliased=True)
+                page[alias] = (member, entry)
+    env.jinwu_compatibility_targets = aliases
+    return list(aliases)
+
+
+def render_compatibility_objects(app, doctree, docname):
+    targets = app.env.jinwu_compatibility_targets.get(docname)
+    if not targets:
+        return
+    objects = nodes.bullet_list()
+    for alias, (member, target) in sorted(targets.items()):
+        label = nodes.literal(member, member)
+        try:
+            link = make_refnode(app.builder, docname, target.docname, target.node_id, label)
+        except NoUri:
+            link = label
+        paragraph = nodes.paragraph('', '', link, ids=[alias])
+        objects += nodes.list_item('', paragraph)
+    section = next(doctree.findall(nodes.section), doctree)
+    if docname in {compatibility_page(module) for module in MOVED_MEMBERS}:
+        section.append(nodes.rubric("", "迁移后的定义"))
+    section.append(objects)
+
 
 def normalize_docstrings(app, what, name, obj, options, lines):
     """Normalize source markup for autodoc without modifying scientific source.
@@ -120,6 +232,8 @@ def generate_api_pages(app):
             reason = "第三方冻结实现；公开包装见 MVT / targeted search"
         elif path.name in {"__init__.py", "__main__.py"}:
             reason = "包导出或 CLI；对象在定义模块记录，CLI 见流程指南"
+        elif module.startswith("jinwu.core.") and path.stem in COMPATIBILITY_MODULES:
+            reason = "兼容转发；见旧模块路径和规范定义"
         elif module.startswith(("jinwu.lightcurve.", "jinwu.spectrum.")) or module in {
             "jinwu.core.lf", "jinwu.core.redshift", "jinwu.fermi.gbm.GBMObservation", "jinwu.swift.bat.BATObservation"
         }:
@@ -131,7 +245,7 @@ def generate_api_pages(app):
         if reason or not names:
             excluded.append({"module": module, "source": str(path.relative_to(root)), "reason": reason or "没有本模块定义的公共函数或类"})
             continue
-        if module.startswith(("jinwu.core.host", "jinwu.cluster")):
+        if module.startswith("jinwu.cluster"):
             category = "host"
         elif module.startswith(("jinwu.model", "jinwu.background")):
             category = "model"
@@ -149,10 +263,23 @@ def generate_api_pages(app):
             content += f"{title}\n{'-' * len(title) * 2}\n\n.. toctree::\n   :maxdepth: 1\n\n"
             content += "".join(f"   module-{m['module']}\n" for m in rows) + "\n"
     (target / "modules.rst").write_text(content)
+
+    legacy = "旧模块路径\n================\n\n历史引用链接至相应的规范定义。\n\n"
+    legacy += ".. toctree::\n   :maxdepth: 1\n\n"
+    for module in COMPATIBILITY_MODULES:
+        name = f"jinwu.core.{module}"
+        page = compatibility_page(module)
+        legacy += f"   {Path(page).name}\n"
+        content = f"{name}\n{'=' * len(name)}\n\n.. py:module:: {name}\n\n"
+        content += "原导入路径仍可使用。当前签名与说明见下列定义。\n"
+        (docs / f"{page}.rst").write_text(content)
+    (target / "compatibility_modules.rst").write_text(legacy)
     (target / "inventory.json").write_text(json.dumps({"modules": modules, "excluded": excluded}, ensure_ascii=False, indent=2))
 
 def setup(app):
     app.connect("builder-inited", generate_api_pages)
+    app.connect("env-updated", register_compatibility_objects)
+    app.connect("doctree-resolved", render_compatibility_objects)
     app.connect("autodoc-process-docstring", normalize_docstrings, priority=400)
     app.connect("autodoc-process-docstring", separate_docstring_blocks, priority=800)
     return {"version": "1", "parallel_read_safe": True, "parallel_write_safe": True}

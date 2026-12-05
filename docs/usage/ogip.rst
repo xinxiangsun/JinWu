@@ -10,7 +10,7 @@ OGIP 数据、读写与变换
 
 .. code-block:: python
 
-   from jinwu.core import readfits, read_pha, read_rmf
+   from jinwu.ogip.io import readfits, read_pha, read_rmf
    obj = readfits('source.pha')
    pha = read_pha('source.pha')
    rmf = read_rmf('source.rmf')
@@ -23,8 +23,8 @@ RMF 的 EBOUNDS 给出探测器通道的能量边界，矩阵行能量网格描�
 只需通道边界时使用 ``read_rmf('source.rmf', read_matrix=False)``。
 结果的 ``channel``、``e_min``、``e_max`` 与完整读取一致，可用于按能段选道。
 ARF 提供有效面积。RSP/DRM 可包含有效面积；具体能否另乘 ARF 应核对响应语义，避免重复折叠。
-工具见 :func:`jinwu.core.ogip.check_response_compatibility` 与
-:func:`jinwu.core.io.channel_mask_from_ebounds`。
+工具见 :func:`jinwu.ogip.validation.check_response_compatibility` 与
+:func:`jinwu.ogip.io.channel_mask_from_ebounds`。
 
 源/背景关系依赖 EXPOSURE、BACKSCAL、AREASCAL 与区域定义。
 ``netdata`` 提供源减背景与误差传播，不能代替不同时间网格、GTI 或曝光图的科学核验。
@@ -39,8 +39,9 @@ ARF 提供有效面积。RSP/DRM 可包含有效面积；具体能否另乘 ARF 
 变换与写出
 ------------
 
-``jinwu.core.ops`` 提供 lightcurve/PHA/event 切片与重分箱、事件到光变转换。
-``jinwu.core.io`` 提供对应 ``write_*`` 和 ``writefits``。
+``jinwu.timing.binning`` 提供光变切片、重分箱与事件到光变转换。
+``jinwu.ogip.operations`` 提供 PHA 切片、重分箱和事件切片。
+``jinwu.ogip.io`` 提供对应 ``write_*`` 和 ``writefits``。
 已有 FITS 可用 ``jinwu.ftools.fits_files`` 调用 HEASoft 生成副本。
 例如 ``copy_fits('events.evt', 'filtered.evt', hdu='EVENTS', row_filter='PI > 20')``
 筛选事件行并保留其他 HDU。时间筛选需重算 GTI 和曝光时使用 XSELECT。
@@ -53,5 +54,6 @@ ARF 提供有效面积。RSP/DRM 可包含有效面积；具体能否另乘 ARF 
 检查响应兼容性 → 写入独立目录 → 重新读回并比较关键数组与缩放。
 FTOOLS 对应实现及通道映射见 :doc:`ftools_rust`。
 
-API：:mod:`jinwu.core.base`、:mod:`jinwu.core.data`、:mod:`jinwu.core.datasets`、
-:mod:`jinwu.core.io`、:mod:`jinwu.core.ogip`、:mod:`jinwu.core.ops`。
+API：:mod:`jinwu.ogip.base`、:mod:`jinwu.ogip.data`、:mod:`jinwu.ogip.datasets`、
+:mod:`jinwu.ogip.io`、:mod:`jinwu.ogip.validation`、:mod:`jinwu.ogip.operations`、
+:mod:`jinwu.timing.binning`。

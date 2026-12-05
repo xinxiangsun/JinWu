@@ -18,7 +18,7 @@ semantics, rather than preserving the old algorithm as a migration.
 
 .. code-block:: python
 
-   from jinwu.core.ops import txx
+   from jinwu.timing.timescale import txx
    result = txx(
        'source.evt', background='background.evt', alpha=alpha,
        percent=(0.5, 0.9), nmc=0, seed=42,
@@ -29,7 +29,7 @@ semantics, rather than preserving the old algorithm as a migration.
 ``nmc=0`` 关闭 bootstrap 诊断，不关闭条件 Koshut 误差计算。
 检查具体字段的状态与诊断；不能把这个无 bootstrap 的调用当作完整的不确定度校准。
 分箱迭代背景的独立方法为 ``lc.timescale(...).compute(method='iterbkg')``，
-其输入、误差与窗口语义以 :func:`jinwu.core.timescale.txx_iterbkg` 为准。
+其输入、误差与窗口语义以 :func:`jinwu.timing.timescale.txx_iterbkg` 为准。
 
 Method and data contract
 ------------------------

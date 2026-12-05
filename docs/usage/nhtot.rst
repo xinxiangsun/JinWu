@@ -27,4 +27,4 @@ Galactic 氢柱密度，包括 HI 和估计的分子成分。
 `arXiv:1303.0843 <https://arxiv.org/abs/1303.0843>`_；
 `UKSSDC nhtot <https://www.swift.ac.uk/analysis/nhtot/>`_；
 `XSPEC tbabs 模型单位 <https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/XSmodelTbabs.html>`_。
-API：:func:`jinwu.core.utils.nhtot`。
+API：:func:`jinwu.integrations.nhtot.nhtot`。

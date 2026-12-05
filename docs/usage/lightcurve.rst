@@ -19,7 +19,7 @@ exponential、gaussian、constant 和 linear。
 .. code-block:: python
 
    import numpy as np
-   from jinwu.core.fit import LightcurveFitter
+   from jinwu.timing.fit import LightcurveFitter
 
    t = np.logspace(-1, 1, 30)
    y = 100.0 * t**(-1.5)
@@ -55,4 +55,4 @@ exponential、gaussian、constant 和 linear。
 
 平滑双幂律有五个参数 ``norm, index1, index2, t_break, smoothness``，
 bounds 和 p0 均须按该顺序给出五项；不能照搬普通 broken powerlaw 的四项边界。
-API：:mod:`jinwu.core.fit`。
+API：:mod:`jinwu.timing.fit`。

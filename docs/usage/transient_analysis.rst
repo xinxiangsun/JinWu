@@ -200,7 +200,7 @@ Python 的 ``TApipeline.run`` 和 ``observe`` 接受 ``remote_config``。
   ``transient.joint_flux_fit`` 可对互不重叠的分段谱通量启用共同拟合，
   此时 Larry 的条件定标通量仅保留在图和表中。各拟合继续记录误差近似和上限使用规则。
   对已有分箱的其他仪器可直接调用
-  ``jinwu.core.temporal_fit.fit_binned_lightcurve``。输入依次为箱起止时间、测量值、
+  ``jinwu.timing.temporal_fit.fit_binned_lightcurve``。输入依次为箱起止时间、测量值、
   下误差、上误差和曝光时间，时间量均为秒。可选的 GTI 与箱边界使用同一时间轴。
   ``save_binned_lightcurve_fit`` 输出逐箱预测和 PNG。
   EP 的常规时序模型用于通量。计数率保留图和表，横纵轴均为线性，无需拟合。

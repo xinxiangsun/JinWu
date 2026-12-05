@@ -16,7 +16,7 @@ WXT 输入与最小运行
 
 .. code-block:: python
 
-   from jinwu.core.config import instrument
+   from jinwu.instruments.config import instrument
    from jinwu.ep.wxt import WXTPointingInput, WXTPointingPipeline
 
    inp = WXTPointingInput(
@@ -97,8 +97,8 @@ FXT 扫描与能谱
 
 .. code-block:: python
 
-   from jinwu.core.instruments import scan
-   from jinwu.core.spectrum_prep import prepare_spectra
+   from jinwu.instruments import scan
+   from jinwu.spectral.spectrum_prep import prepare_spectra
    catalog = scan('/data/fxt_observation', instrument='FXT')
    prepared_catalog = prepare_spectra(catalog, outdir='analysis/fxt/prepared')
 
@@ -118,7 +118,7 @@ FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 .. code-block:: python
 
    from dataclasses import replace
-   from jinwu.core.config import FXT
+   from jinwu.instruments.config import FXT
    from jinwu.ep.fxt import FXTInput, FXTPipeline
 
    config = FXT()
@@ -131,7 +131,7 @@ FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 使用仪器名义能段。有效能段传给谱准备、计数、XSPEC 和通量上限。
 通量的积分能段由 ``config.flux_curve.energy_range_keV`` 或 ``flux_band_keV`` 指定。
 
-API：:mod:`jinwu.ep.fxt.pipeline`、:mod:`jinwu.core.instruments`。
+API：:mod:`jinwu.ep.fxt.pipeline`、:mod:`jinwu.instruments.base`。
 
 Docker 中运行官方 Level-1 处理
 ------------------------------

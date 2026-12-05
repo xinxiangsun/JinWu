@@ -119,7 +119,7 @@ editable 源码修改立即生效，但分发元数据可能仍保留旧版本�
 本机已有 ``hea`` 时先激活环境。其他机器请按
 `HEASoft 官方安装说明 <https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/install.html>`_
 准备 HEASoft、PyXspec 和任务校准文件。
-只有现有安装无法正常初始化时，才检查 :mod:`jinwu.core.heasoft` 的环境管理工具。
+只有现有安装无法正常初始化时，才检查 :mod:`jinwu.integrations.heasoft` 的环境管理工具。
 
 .. note::
 

@@ -7,7 +7,7 @@ BXA 输出后验、logZ 与诊断；先验、响应与背景假设需要随结�
 JinWu can infer X-ray spectra either by maximum likelihood (MLE), by an
 XSPEC MCMC chain, or by **Bayesian nested sampling** through
 `BXA <https://bxagroup.github.io/bxa/>`_ (Bayesian X-ray Analysis, built on
-UltraNest).  The BXA path lives in :mod:`jinwu.core.bxa_fit` and produces a
+UltraNest).  The BXA path lives in :mod:`jinwu.spectral.bxa_fit` and produces a
 log-evidence (``logZ``) per model, enabling rigorous Bayesian model comparison
 in addition to posterior sampling.
 
@@ -17,10 +17,9 @@ touched when you actually run a ``method="bxa"`` fit.
 
 .. note::
 
-   The BXA path reuses the *exact* XSPEC session-building helpers of
-   :func:`jinwu.core.fit.fit_prepared` (spectrum loading, absorption handling,
-   group linking, best-fit reporting), so an MLE fit and a BXA fit of the same
-   ``model_name`` describe the same likelihood surface.
+   BXA and :func:`jinwu.integrations.xspec.fit.fit_prepared` share the PyXspec
+   spectrum-loading and model-preparation code. BXA configures its fit statistic,
+   warm start, priors and posterior sampling.
 
 
 Environment & Prerequisites
@@ -101,7 +100,7 @@ Choosing the fit method (four ways)
 
 Select the method for one call, through process-wide defaults, through an
 instrument config, or with a temporary context manager.
-:func:`jinwu.core.fit.fit_spectral` resolves an explicit ``method=`` first,
+:func:`jinwu.spectral.fit.fit_spectral` resolves an explicit ``method=`` first,
 then ``settings.method`` when a settings snapshot is supplied, and otherwise
 uses the process-wide fit settings. Its packaged default is ``"mle"``.
 
@@ -117,7 +116,7 @@ may resolve defaults differently; consult their documentation.
 
 .. code-block:: python
 
-    from jinwu.core import fit_spectral
+    from jinwu.spectral import fit_spectral
 
     result = fit_spectral(prepared, outdir="fit/bxa", method="bxa")
     # -> a BXAFitResult
@@ -127,7 +126,7 @@ every subsequent bare ``fit_spectral`` call defaults to BXA until you reset it:
 
 .. code-block:: python
 
-    from jinwu.core import set_fit_method, set_fit_settings, reset_fit_settings
+    from jinwu.core.settings import set_fit_method, set_fit_settings, reset_fit_settings
 
     set_fit_method("bxa")                       # shortcut for method only
     # BXA also reads global defaults for its unspecified fitting settings:
@@ -144,7 +143,8 @@ the process wait for the block to exit.
 
 .. code-block:: python
 
-    from jinwu.core import fit_settings, fit_spectral
+    from jinwu.core.settings import fit_settings
+    from jinwu.spectral import fit_spectral
 
     with fit_settings(method="bxa"):
         result = fit_spectral(prepared, outdir="fit/bxa")
@@ -155,7 +155,8 @@ instrument config. WXT uses its instrument default when no method is supplied:
 
 .. code-block:: python
 
-    from jinwu.core.config import WXT, FitConfig
+    from jinwu.core.settings import FitConfig
+    from jinwu.instruments.config import WXT
 
     cfg = WXT(fitting=FitConfig(method="bxa"))
     # cfg.fitting.method == "bxa" -> the pipeline routes its fit stage to BXA
@@ -174,45 +175,45 @@ Scope of the global settings
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 The process-wide settings are **process-level and cross-call-site**. A bare
-:func:`jinwu.core.fit.fit_spectral` call reads the global default for ``method``.
+:func:`jinwu.spectral.fit.fit_spectral` call reads the global default for ``method``.
 For MLE and chain, unspecified ``stat_method``, ``abundance`` and
-``cross_section`` retain :func:`jinwu.core.fit.fit_prepared` defaults
+``cross_section`` retain :func:`jinwu.integrations.xspec.fit.fit_prepared` defaults
 (``cstat``, ``wilm`` and ``vern``). When ``settings=`` is supplied explicitly,
 ``fit_spectral`` uses that snapshot for those three defaults as well.
 
-BXA differs: :func:`jinwu.core.bxa_fit.fit_prepared_bxa` resolves unspecified
+BXA differs: :func:`jinwu.spectral.bxa_fit.fit_prepared_bxa` resolves unspecified
 statistic, abundance and cross-section from the process-wide settings, whether
 called directly or through ``fit_spectral``. Explicit call arguments take
-precedence. Direct :func:`jinwu.core.fit.fit_prepared` and
-:func:`jinwu.core.fit.fit_xray_models` calls use their own function defaults;
+precedence. Direct :func:`jinwu.integrations.xspec.fit.fit_prepared` and
+:func:`jinwu.spectral.fit.fit_xray_models` calls use their own function defaults;
 the WXT pipeline passes its instrument settings explicitly for either backend.
 
 Two ways to keep a change from leaking across call sites:
 
-* **Isolate it** with the :func:`jinwu.core.fit_settings` context manager,
+* **Isolate it** with the :func:`jinwu.core.settings.fit_settings` context manager,
   which restores the previous settings on exit (even if the block raises).
 * **Override at the call site** -- passing ``stat_method=`` / ``abundance=`` /
   ``cross_section=`` explicitly takes precedence over the supplied settings
   or backend defaults.
 
-Reserve the persistent :func:`jinwu.core.set_fit_settings` /
-:func:`jinwu.core.set_fit_method` for when you intend the whole
+Reserve the persistent :func:`jinwu.core.settings.set_fit_settings` /
+:func:`jinwu.core.settings.set_fit_method` for when you intend the whole
 process/session to adopt the new defaults, and call
-:func:`jinwu.core.reset_fit_settings` to restore the packaged defaults.
+:func:`jinwu.core.settings.reset_fit_settings` to restore the packaged defaults.
 
 
 Running a BXA fit
 ~~~~~~~~~~~~~~~~~
 
-Single spectrum / joint spectrum -- :func:`jinwu.core.bxa_fit.fit_prepared_bxa`.
+Single spectrum / joint spectrum -- :func:`jinwu.spectral.bxa_fit.fit_prepared_bxa`.
 The input contract is the *same* ``PreparedSpectrum`` /
 ``PreparedJointSpectrum`` produced by ``prepare_spectra`` (see
 :doc:`spectral`):
 
 .. code-block:: python
 
-    from jinwu.core.spectrum_prep import prepare_spectra
-    from jinwu.core import fit_prepared_bxa, BXAPriorSpec
+    from jinwu.spectral.spectrum_prep import prepare_spectra
+    from jinwu.spectral import fit_prepared_bxa, BXAPriorSpec
 
     catalog = ...                     # built by scan() or by hand
     prepared_catalog = prepare_spectra(catalog, outdir="fit/prepared")
@@ -244,7 +245,7 @@ maximum-likelihood warm start, samples the posterior with
 ``vectorized=False``, and writes ``bxa_summary.json`` plus the standard XSPEC
 session products (result JSON / report / ``.xcm`` / transcript).  The
 ``chains/chain.fits`` it produces can be read back by
-:meth:`jinwu.core.upperlimit.UpperLimit.from_chain`.
+:meth:`jinwu.spectral.upperlimit.UpperLimit.from_chain`.
 
 
 Declaring priors (``BXAPriorSpec``)
@@ -252,11 +253,11 @@ Declaring priors (``BXAPriorSpec``)
 
 Every thawed, unlinked parameter is sampled.  By default each gets a **uniform**
 prior over its existing soft bounds.  Override individual parameters with
-:class:`jinwu.core.bxa_fit.BXAPriorSpec`, keyed by ``"component.parameter"``:
+:class:`jinwu.spectral.bxa_fit.BXAPriorSpec`, keyed by ``"component.parameter"``:
 
 .. code-block:: python
 
-    from jinwu.core import BXAPriorSpec
+    from jinwu.spectral import BXAPriorSpec
 
     priors = {
         # uniform over an explicit range (replaces the parameter's soft bounds)
@@ -275,9 +276,9 @@ prior over its existing soft bounds.  Override individual parameters with
 
     result = fit_prepared_bxa(prepared, outdir="fit/bxa", prior_specs=priors)
 
-Internally :func:`jinwu.core.bxa_fit.resolve_priors` discovers the thawed
-parameters exactly as :mod:`jinwu.core.fit` counts them, **unifies each
-parameter's soft/hard bounds** so that ``pmin == pbottom`` and ``ptop == pmax``
+Internally :func:`jinwu.spectral.bxa_fit.resolve_priors` selects the thawed,
+unlinked parameters and **unifies their soft and hard bounds** so that
+``pmin == pbottom`` and ``ptop == pmax``
 (a BXA v5 requirement), and builds the transformations.  ``loguniform`` priors
 raise if the resolved lower bound is not ``> 0``; ``gaussian`` priors require a
 positive ``std``.
@@ -286,19 +287,19 @@ positive ``std``.
 Multi-candidate Bayesian comparison
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:func:`jinwu.core.bxa_fit.fit_xray_models_bxa` mirrors
-:func:`jinwu.core.fit.fit_xray_models`: it fits a set of model candidates and
+:func:`jinwu.spectral.bxa_fit.fit_xray_models_bxa` mirrors
+:func:`jinwu.spectral.fit.fit_xray_models`: it fits a set of model candidates and
 ranks them -- but by **descending ``logZ``** instead of AICc.  It returns the
-same :class:`jinwu.core.fit.XRayModelComparisonResult`, so downstream pipeline
+same :class:`jinwu.spectral.model_comparison.XRayModelComparisonResult`, so downstream pipeline
 stages and reports need no changes; only ``selection_metric`` becomes
-``"logz"`` and each candidate's :class:`jinwu.core.fit.ModelFitMetrics` carries
+``"logz"`` and each candidate's :class:`jinwu.spectral.model_comparison.ModelFitMetrics` carries
 ``logz`` / ``logzerr`` (built by
-:func:`jinwu.core.fit.calculate_bayesian_model_metrics`, which leaves
+:func:`jinwu.spectral.model_comparison.calculate_bayesian_model_metrics`, which leaves
 AIC/AICc/BIC ``None``).
 
 .. code-block:: python
 
-    from jinwu.core import fit_xray_models_bxa
+    from jinwu.spectral import fit_xray_models_bxa
 
     comparison = fit_xray_models_bxa(
         prepared,
@@ -325,13 +326,13 @@ differently, especially when a more complex model fits marginally better but
 spreads its prior thinly.
 
 **Bayes factor.**  To compare two evidences directly, use
-:func:`jinwu.core.model_comparison.summarize_bayes_factor`, which takes the
+:func:`jinwu.statistics.model_comparison.summarize_bayes_factor`, which takes the
 natural-log evidences (and optional errors) and returns the Bayes factor
 ``Z1/Z0`` with an interpretation:
 
 .. code-block:: python
 
-    from jinwu.core.model_comparison import summarize_bayes_factor
+    from jinwu.statistics.model_comparison import summarize_bayes_factor
 
     bf = summarize_bayes_factor(
         log_evidence_h0=result_a.logz,
@@ -345,7 +346,7 @@ natural-log evidences (and optional errors) and returns the Bayes factor
 Pipeline orchestrator
 ~~~~~~~~~~~~~~~~~~~~~
 
-:func:`jinwu.core.bxa_fit.run_bxa_pipeline` chains prepare -> BXA fit ->
+:func:`jinwu.spectral.bxa_fit.run_bxa_pipeline` chains prepare -> BXA fit ->
 aggregate for a whole scanned dataset.  Pass a ``Catalog``/``Manifest``; each
 ready prepared spectrum is fitted with ``fit_prepared_bxa`` and the returned
 ``dict`` collects per-spectrum ``logz`` / ``logzerr``, product paths and any
@@ -353,7 +354,7 @@ failures (also written to ``bxa_pipeline.json``):
 
 .. code-block:: python
 
-    from jinwu.core import run_bxa_pipeline
+    from jinwu.spectral.bxa_fit import run_bxa_pipeline
 
     summary = run_bxa_pipeline(
         data,                               # Catalog / Manifest from scan()
@@ -370,7 +371,7 @@ failures (also written to ``bxa_pipeline.json``):
 
 A native (non-XSPEC) ``jinwu.model`` likelihood backend is a future feature.
 ``JinwuModelBXASolver`` and ``fit_prepared_jinwu_model`` remain available by
-explicit import from ``jinwu.core.bxa_fit`` for compatibility, but are excluded
+explicit import from ``jinwu.spectral.bxa_fit``, but are excluded
 from ``__all__``. Calling either immediately raises ``NotImplementedError``
 with a "未来实现" message, even without BXA installed.
 
@@ -425,10 +426,10 @@ See also
 ~~~~~~~~~~~~
 
 * :doc:`spectral` -- prepare/fit flow, MLE fitting and chain analysis.
-* :mod:`jinwu.core.bxa_fit` -- BXA nested-sampling implementation.
-* :func:`jinwu.core.fit.fit_spectral` -- unified method-routing entry point.
-* :class:`jinwu.core.config.FitConfig` and the process-wide settings API
-  (:func:`jinwu.core.config.get_fit_settings`,
-  :func:`jinwu.core.config.set_fit_settings`,
-  :func:`jinwu.core.config.set_fit_method`,
-  :func:`jinwu.core.config.fit_settings`).
+* :mod:`jinwu.spectral.bxa_fit` -- BXA nested-sampling implementation.
+* :func:`jinwu.spectral.fit.fit_spectral` -- unified method-routing entry point.
+* :class:`jinwu.core.settings.FitConfig` and the process-wide settings API
+  (:func:`jinwu.core.settings.get_fit_settings`,
+  :func:`jinwu.core.settings.set_fit_settings`,
+  :func:`jinwu.core.settings.set_fit_method`,
+  :func:`jinwu.core.settings.fit_settings`).
