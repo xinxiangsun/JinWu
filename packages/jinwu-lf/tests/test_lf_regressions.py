@@ -115,3 +115,13 @@ class TestTriggerDeciderTarget:
         # With target=3, SNR 3.83 SHOULD trigger
         result3 = td.decide(window=1.0, target=3.0)
         assert result3["triggered"] is True
+
+
+def test_shared_data_namespace_serves_both_distributions():
+    from importlib.resources import files
+
+    data = files("jinwu.data")
+    assert "MISSION" in data.joinpath("xselect.mdb").read_text().upper()
+    for filename in ("EP_bkg_Particles_PerCM2_12umCMOS.fits", "EP_bkg_Xray_PerCM2_12umCMOS.fits"):
+        with data.joinpath(filename).open("rb") as stream, fits.open(stream) as template:
+            assert len(template["SPECTRUM"].data["COUNTS"]) > 0

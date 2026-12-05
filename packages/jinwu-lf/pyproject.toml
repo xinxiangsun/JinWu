@@ -18,7 +18,7 @@ Documentation = "https://jinwu.readthedocs.io"
 
 [tool.setuptools.packages.find]
 where = ["src"]
-include = ["jinwu.lf*", "jinwu.data"]
+include = ["jinwu*"]
 
 [tool.setuptools.package-data]
 "jinwu.data" = ["EP_bkg_*.fits"]
