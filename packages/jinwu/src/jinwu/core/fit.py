@@ -38,6 +38,7 @@ from jinwu.core.xspec_session import xspec_session
 if TYPE_CHECKING:
     from jinwu.core.datasets import LightcurveDataset
     from jinwu.core.instruments import Catalog
+    from jinwu.core.spectrum_prep import PreparedSpectrum
 
 __all__ = [
     "FitResult",
@@ -2460,49 +2461,6 @@ def _xspec_model_for_group(xspec, model, group_index: int):
         return xspec.AllModels(group_index, "")
 
 
-def _configure_prepared_model_groups(
-    xspec,
-    model,
-    data_groups,
-    *,
-    model_name: str,
-    redshift: float,
-    redshift_absorbers: Sequence[float] | None,
-    galactic_nh_1e22: float | None,
-    freeze_galactic_nh: bool,
-    intrinsic_nh_mode: str,
-    frozen_parameters: Mapping[str, float] | None,
-    flux_band_keV: tuple[float, float] | None = None,
-    reset_group_links: bool = False,
-) -> list[Any]:
-    """Initialize and freeze each XSPEC group model in data-group order."""
-    group_models = []
-    for group in data_groups:
-        group_index = group["group_index"]
-        group_model = _xspec_model_for_group(xspec, model, group_index)
-        if reset_group_links and group_index > 1:
-            # MLE applies its own linking strategy after initialization.
-            for component_name in group_model.componentNames:
-                component = getattr(group_model, component_name)
-                for name in component.parameterNames:
-                    getattr(component, name).link = ""
-        _configure_prepared_model(
-            group_model,
-            model_name=model_name,
-            emin=group["energy_range"]["emin"],
-            emax=group["energy_range"]["emax"],
-            redshift=redshift,
-            redshift_absorbers=redshift_absorbers,
-            galactic_nh_1e22=galactic_nh_1e22,
-            freeze_galactic_nh=freeze_galactic_nh,
-            intrinsic_nh_mode=intrinsic_nh_mode,
-            flux_band_keV=flux_band_keV,
-        )
-        _freeze_prepared_parameters(group_model, frozen_parameters)
-        group_models.append(group_model)
-    return group_models
-
-
 def _link_parameter(parameter, reference) -> None:
     try:
         parameter.link = reference
@@ -2596,50 +2554,6 @@ def _load_prepared_xspec_spectrum(
         return xspec.AllData(index)
     finally:
         os.chdir(original)
-
-
-def _load_prepared_xspec_data(
-    xspec,
-    prepared_spectra,
-    data_groups,
-    *,
-    explicit_bindings: bool = False,
-) -> tuple[list[Any], dict[int, int]]:
-    """Bind the grouped spectra in input order and return their group indices."""
-    group_for_index = {
-        spectrum_index: group["group_index"]
-        for group in data_groups
-        for spectrum_index in group["spectrum_indices"]
-    }
-    xspec_spectra = []
-    for index, spectrum in enumerate(prepared_spectra, start=1):
-        if len(prepared_spectra) == 1:
-            xspec_spectrum = _load_prepared_xspec_spectrum(xspec, spectrum)
-        else:
-            xspec_spectrum = _load_prepared_xspec_spectrum(
-                xspec, spectrum, index=index, data_group=group_for_index[index],
-            )
-        _set_prepared_xspec_links(xspec_spectrum, spectrum, explicit=explicit_bindings)
-        xspec_spectra.append(xspec_spectrum)
-    return xspec_spectra, group_for_index
-
-
-def _apply_prepared_xspec_ignores(
-    xspec,
-    xspec_spectra,
-    prepared_spectra,
-    fit_ranges,
-    *,
-    require_noticed: bool = False,
-) -> None:
-    """Ignore bad channels and restrict each loaded spectrum to its fit band."""
-    xspec.AllData.ignore("bad")
-    for xspec_spectrum, spectrum in zip(xspec_spectra, prepared_spectra):
-        key = _prepared_spectrum_key(spectrum)
-        emin, emax = fit_ranges[key]
-        xspec_spectrum.ignore(f"**-{emin} {emax}-**")
-        if require_noticed and not xspec_spectrum.noticed:
-            raise ValueError(f"{key}: no usable channels in the requested fit band")
 
 
 def _capture_xspec_log(xspec, path: Path, action, warnings_list: list[str]) -> str:
@@ -2761,6 +2675,138 @@ def _write_prepared_report(
     return path
 
 
+def _resolve_prepared_spectra(prepared, *, caller: str) -> list[PreparedSpectrum]:
+    """Normalize ``prepared`` into a list of ready ``PreparedSpectrum``."""
+    from jinwu.core.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum
+
+    if isinstance(prepared, PreparedSpectrum):
+        prepared_spectra = [prepared]
+    elif isinstance(prepared, PreparedJointSpectrum):
+        prepared_spectra = list(prepared.spectra)
+    elif isinstance(prepared, Sequence) and not isinstance(prepared, (str, bytes)):
+        prepared_spectra = list(prepared)
+        if not all(
+            isinstance(spectrum, PreparedSpectrum) for spectrum in prepared_spectra
+        ):
+            raise TypeError("prepared sequences must contain PreparedSpectrum items")
+    else:
+        raise TypeError(
+            "prepared must be PreparedSpectrum, PreparedJointSpectrum, "
+            "or a sequence of PreparedSpectrum items"
+        )
+    if not prepared_spectra or any(
+        not spectrum.ready for spectrum in prepared_spectra
+    ):
+        raise RuntimeError(f"{caller} requires ready prepared spectra")
+    if any(spectrum.grouped_pha is None for spectrum in prepared_spectra):
+        raise RuntimeError(f"{caller} requires grouped PHA paths")
+    return prepared_spectra
+
+
+def _prepare_xspec_fit(
+    xspec,
+    prepared_spectra: Sequence[PreparedSpectrum],
+    fit_ranges: Mapping[str, tuple[float, float]],
+    *,
+    model_name: str,
+    redshift: float,
+    redshift_absorbers: Sequence[float] | None,
+    galactic_nh_1e22: float | None,
+    freeze_galactic_nh: bool,
+    intrinsic_nh_mode: str,
+    frozen_parameters: Mapping[str, float] | None,
+    clear_implicit_links: bool,
+    require_noticed: bool,
+    explicit_bindings: bool = False,
+    shared_absorption_only: bool = False,
+    joint_normalization: str = "independent",
+    flux_band_keV: tuple[float, float] | None = None,
+    configure_statistics: Callable[[list[Any]], None] | None = None,
+    configure_grid: Callable[[Any, list[Any], dict[int, int]], None] | None = None,
+) -> tuple[list[dict[str, Any]], list[Any], Any, list[Any]]:
+    """Build live XSPEC spectra and linked models while the caller holds xspec_session().
+
+    Fit ranges and the optional flux band are in keV. Apply any per-spectrum
+    statistic after binding responses, and any custom grid after creating the
+    model. Return data groups, loaded spectra, the first model and group models
+    in input/group order. The caller owns fitting and session cleanup.
+    """
+    data_groups = _prepared_data_groups(
+        prepared_spectra, fit_ranges,
+        shared_absorption_only=(shared_absorption_only or joint_normalization != "independent"),
+    )
+    group_for_index = {
+        index: group["group_index"] for group in data_groups for index in group["spectrum_indices"]
+    }
+    xspec_spectra = []
+    for index, spectrum in enumerate(prepared_spectra, start=1):
+        if len(prepared_spectra) == 1:
+            loaded = _load_prepared_xspec_spectrum(xspec, spectrum)
+        else:
+            loaded = _load_prepared_xspec_spectrum(
+                xspec, spectrum, index=index, data_group=group_for_index[index],
+            )
+        _set_prepared_xspec_links(loaded, spectrum, explicit=explicit_bindings)
+        xspec_spectra.append(loaded)
+
+    if configure_statistics is not None:
+        configure_statistics(xspec_spectra)
+    xspec.AllData.ignore("bad")
+    for loaded, spectrum in zip(xspec_spectra, prepared_spectra):
+        key = _prepared_spectrum_key(spectrum)
+        lower, upper = fit_ranges[key]
+        loaded.ignore(f"**-{lower} {upper}-**")
+        if require_noticed and not loaded.noticed:
+            raise ValueError(f"{key}: no usable channels in the requested fit band")
+
+    model = xspec.Model(model_name)
+    if configure_grid is not None:
+        configure_grid(model, xspec_spectra, group_for_index)
+    group_models = []
+    for group in data_groups:
+        group_model = _xspec_model_for_group(xspec, model, group["group_index"])
+        group_models.append(group_model)
+        # XSPEC initially links later data-group parameters to group 1. Clear
+        # these implicit links before applying this call's explicit strategy.
+        if clear_implicit_links and group["group_index"] > 1:
+            for component_name in group_model.componentNames:
+                component = getattr(group_model, component_name)
+                for name in component.parameterNames:
+                    getattr(component, name).link = ""
+        _configure_prepared_model(
+            group_model,
+            model_name=model_name,
+            emin=group["energy_range"]["emin"],
+            emax=group["energy_range"]["emax"],
+            redshift=redshift,
+            redshift_absorbers=redshift_absorbers,
+            galactic_nh_1e22=galactic_nh_1e22,
+            freeze_galactic_nh=freeze_galactic_nh,
+            intrinsic_nh_mode=intrinsic_nh_mode,
+            flux_band_keV=flux_band_keV,
+        )
+        _freeze_prepared_parameters(group_model, frozen_parameters)
+    if joint_normalization == "independent":
+        _link_default_prepared_model_groups(group_models, shared_absorption_only=shared_absorption_only)
+    else:
+        reference = group_models[0]
+        if joint_normalization == "cross_calibration":
+            reference.constant.factor = _checked_prepared_parameter_value(reference.constant.factor, 1.0)
+            reference.constant.factor.frozen = True
+        for group_model in group_models[1:]:
+            for component_name in reference.componentNames:
+                component = getattr(group_model, component_name)
+                if component_name == "constant" and joint_normalization == "cross_calibration":
+                    component.factor = _checked_prepared_parameter_value(component.factor, 1.0)
+                    component.factor.frozen = False
+                    continue
+                for name in component.parameterNames:
+                    parameter = getattr(component, name)
+                    if not parameter.frozen:
+                        _link_parameter(parameter, getattr(getattr(reference, component_name), name))
+    return data_groups, xspec_spectra, model, group_models
+
+
 @xspec_session()
 def fit_prepared(
     prepared,
@@ -2839,7 +2885,6 @@ def fit_prepared(
     after saving the fit; the explicit override is currently supported for MLE.
     """
     from jinwu.core.plot import plotfit
-    from jinwu.core.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum
 
     if joint_normalization not in {"independent", "tied", "cross_calibration"}:
         raise ValueError("Unknown joint_normalization")
@@ -2860,23 +2905,7 @@ def fit_prepared(
                 or isinstance(grid_bins, bool) or not isinstance(grid_bins, (int, np.integer)) or grid_bins < 2):
             raise ValueError("model_energy_grid requires positive increasing energies (keV) and integer nbins >= 2")
     error_metadata = _profile_error_metadata(error_delta_stat)
-    if isinstance(prepared, PreparedSpectrum):
-        prepared_spectra = [prepared]
-    elif isinstance(prepared, PreparedJointSpectrum):
-        prepared_spectra = list(prepared.spectra)
-    elif isinstance(prepared, Sequence) and not isinstance(prepared, (str, bytes)):
-        prepared_spectra = list(prepared)
-        if not all(isinstance(spectrum, PreparedSpectrum) for spectrum in prepared_spectra):
-            raise TypeError("prepared sequences must contain PreparedSpectrum items")
-    else:
-        raise TypeError(
-            "prepared must be PreparedSpectrum, PreparedJointSpectrum, "
-            "or a sequence of PreparedSpectrum items"
-        )
-    if not prepared_spectra or any(not spectrum.ready for spectrum in prepared_spectra):
-        raise RuntimeError("fit_prepared requires ready prepared spectra")
-    if any(spectrum.grouped_pha is None for spectrum in prepared_spectra):
-        raise RuntimeError("fit_prepared requires grouped PHA paths")
+    prepared_spectra = _resolve_prepared_spectra(prepared, caller="fit_prepared")
     if explicit_bindings and any(spectrum.rmf is None for spectrum in prepared_spectra):
         raise ValueError("explicit_bindings requires an explicit response for every spectrum")
 
@@ -2930,23 +2959,12 @@ def fit_prepared(
             previous_apec_root = xspec.Xset.getModelString("APECROOT")
         except Exception:
             pass
-    grid_set = False
-    try:
-        if uses_apec and apec_root is not None:
-            xspec.Xset.addModelString("APECROOT", str(apec_root))
-        xspec.Fit.query = "yes"
-        xspec.Fit.statMethod = stat_method
+    poisson_flags = []
+    data_show_text = ""
 
-        data_groups = _prepared_data_groups(
-            prepared_spectra, fit_ranges,
-            shared_absorption_only=(shared_absorption_only or joint_normalization != "independent"),
-        )
-        xspec_spectra, group_for_index = _load_prepared_xspec_data(
-            xspec, prepared_spectra, data_groups, explicit_bindings=explicit_bindings,
-        )
-
-        poisson_flags = [_prepared_poisson_flags(spectrum) for spectrum in xspec_spectra]
-        data_show_text = ""
+    def configure_statistics(xspec_spectra):
+        nonlocal data_show_text
+        poisson_flags.extend(_prepared_poisson_flags(spectrum) for spectrum in xspec_spectra)
         if statistics:
             for index, (key, statistic, flags) in enumerate(
                 zip(spectrum_keys, requested_statistics, poisson_flags), start=1,
@@ -2970,23 +2988,22 @@ def fit_prepared(
             assigned = re.findall(r"Using fit statistic:\s+(\S+)", data_show_text)
             if assigned != requested_statistics:
                 raise RuntimeError(f"XSPEC statistic assignment mismatch: expected {requested_statistics}, got {assigned}")
-        _apply_prepared_xspec_ignores(
-            xspec, xspec_spectra, prepared_spectra, fit_ranges, require_noticed=True,
-        )
 
-        model = xspec.Model(model_name)
-        if strict_spectra or model_energy_grid is not None:
-            for index, spectrum in enumerate(xspec_spectra, start=1):
-                native = spectrum.response.energies
-                group_index = group_for_index[index]
-                current = _xspec_model_for_group(xspec, model, group_index).energies(index)
-                if len(current) != len(native) or not np.allclose(current, native, rtol=1e-7, atol=1e-10):
-                    raise ValueError("Reset the existing custom XSPEC model energy grid before this fit")
-                if model_energy_grid is not None and (
-                    (grid_lo > native[0] and not math.isclose(grid_lo, native[0], rel_tol=1e-7))
-                    or (grid_hi < native[-1] and not math.isclose(grid_hi, native[-1], rel_tol=1e-7))
-                ):
-                    raise ValueError("model_energy_grid must cover every native response energy grid")
+    grid_set = False
+
+    def configure_grid(model, xspec_spectra, group_for_index):
+        nonlocal grid_set
+        for index, spectrum in enumerate(xspec_spectra, start=1):
+            native = spectrum.response.energies
+            group_index = group_for_index[index]
+            current = _xspec_model_for_group(xspec, model, group_index).energies(index)
+            if len(current) != len(native) or not np.allclose(current, native, rtol=1e-7, atol=1e-10):
+                raise ValueError("Reset the existing custom XSPEC model energy grid before this fit")
+            if model_energy_grid is not None and (
+                (grid_lo > native[0] and not math.isclose(grid_lo, native[0], rel_tol=1e-7))
+                or (grid_hi < native[-1] and not math.isclose(grid_hi, native[-1], rel_tol=1e-7))
+            ):
+                raise ValueError("model_energy_grid must cover every native response energy grid")
         if model_energy_grid is not None:
             grid_set = True
             xspec.AllModels.setEnergies(f"{grid_lo} {grid_hi} {grid_bins} log")
@@ -2995,41 +3012,26 @@ def fit_prepared(
                 (energies[0], energies[-1]), (grid_lo, grid_hi), rtol=1e-7, atol=0,
             ):
                 raise RuntimeError("XSPEC did not apply the requested model_energy_grid")
-        group_models = _configure_prepared_model_groups(
-            xspec,
-            model,
-            data_groups,
-            model_name=model_name,
-            redshift=redshift,
-            redshift_absorbers=redshift_absorbers,
-            galactic_nh_1e22=galactic_nh_1e22,
-            freeze_galactic_nh=freeze_galactic_nh,
-            intrinsic_nh_mode=intrinsic_nh_mode,
-            frozen_parameters=frozen_parameters,
-            flux_band_keV=flux_band_keV,
-            reset_group_links=True,
+
+    try:
+        if uses_apec and apec_root is not None:
+            xspec.Xset.addModelString("APECROOT", str(apec_root))
+        xspec.Fit.query = "yes"
+        xspec.Fit.statMethod = stat_method
+
+        data_groups, xspec_spectra, model, group_models = _prepare_xspec_fit(
+            xspec, prepared_spectra, fit_ranges,
+            model_name=model_name, redshift=redshift, redshift_absorbers=redshift_absorbers,
+            galactic_nh_1e22=galactic_nh_1e22, freeze_galactic_nh=freeze_galactic_nh,
+            intrinsic_nh_mode=intrinsic_nh_mode, frozen_parameters=frozen_parameters,
+            clear_implicit_links=True, require_noticed=True, explicit_bindings=explicit_bindings,
+            shared_absorption_only=shared_absorption_only, joint_normalization=joint_normalization,
+            flux_band_keV=flux_band_keV, configure_statistics=configure_statistics,
+            configure_grid=configure_grid if strict_spectra or model_energy_grid is not None else None,
         )
-        if joint_normalization == "independent":
-            _link_default_prepared_model_groups(group_models, shared_absorption_only=shared_absorption_only)
-        else:
-            reference = group_models[0]
-            if joint_normalization == "cross_calibration":
-                reference.constant.factor = _checked_prepared_parameter_value(reference.constant.factor, 1.0)
-                reference.constant.factor.frozen = True
-            for group_model in group_models[1:]:
-                for component_name in reference.componentNames:
-                    component = getattr(group_model, component_name)
-                    if component_name == "constant" and joint_normalization == "cross_calibration":
-                        component.factor = _checked_prepared_parameter_value(component.factor, 1.0)
-                        component.factor.frozen = False
-                        continue
-                    for name in component.parameterNames:
-                        parameter = getattr(component, name)
-                        if not parameter.frozen:
-                            _link_parameter(parameter, getattr(getattr(reference, component_name), name))
         if has_cflux and (strict_spectra or model_energy_grid is not None):
             for index, key in enumerate(spectrum_keys, start=1):
-                group_model = group_models[group_for_index[index] - 1]
+                group_model = group_models[xspec_spectra[index - 1].dataGroup - 1]
                 lo, hi = group_model.cflux.Emin.values[0], group_model.cflux.Emax.values[0]
                 energies = group_model.energies(index)
                 if ((lo < energies[0] and not math.isclose(lo, energies[0], rel_tol=1e-7))
