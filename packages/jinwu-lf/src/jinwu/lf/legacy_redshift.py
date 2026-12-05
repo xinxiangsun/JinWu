@@ -1,7 +1,7 @@
 """Legacy redshift extrapolation helper for LF detectability work.
 
 This module contains the older XSPEC-stateful ``RedshiftExtrapolator`` that
-previously lived in ``jinwu.core.utils``.  Prefer ``jinwu.lf.redshift`` for new
+originally lived in the shared utilities.  Prefer ``jinwu.lf.redshift`` for new
 Monte-Carlo light-curve based extrapolation, but keep this implementation here
 for existing workflows that rely on the grid/SNR helper API.
 """

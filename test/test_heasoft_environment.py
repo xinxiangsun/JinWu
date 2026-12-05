@@ -7,8 +7,8 @@ import zipfile
 
 import pytest
 
-from jinwu.core.heasoft import HeasoftEnvManager
-from jinwu.core.ops import ensure_headas_env
+from jinwu.integrations.heasoft import HeasoftEnvManager
+from jinwu.integrations.commands import ensure_headas_env
 
 
 def test_init_respects_headas_script_symlink_and_restores_process(tmp_path, monkeypatch):

@@ -2,9 +2,9 @@ from dataclasses import replace
 
 import pytest
 
-from jinwu.core.config import WXT
-from jinwu.core.pipeline import PipelineStage, StageResult
-from jinwu.core.products import render_observation_summary, render_wechat_fit_messages
+from jinwu.instruments.config import WXT
+from jinwu.workflows.pipeline import PipelineStage, StageResult
+from jinwu.instruments.ep_reports import render_observation_summary, render_wechat_fit_messages
 from jinwu.ep.wxt import WXTPointingInput, WXTPointingPipeline
 from jinwu.ep.wxt import pipeline as wxt
 

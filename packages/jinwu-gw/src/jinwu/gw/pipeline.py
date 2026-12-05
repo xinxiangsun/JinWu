@@ -14,7 +14,9 @@ from typing import Any
 from astropy.table import Table
 
 from jinwu.settings import ExecutionConfig
-from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline
+from jinwu.workflows.pipeline import (
+    InstrumentPipeline, PipelineInput, PipelineStage, StageResult, module_source_path, register_pipeline,
+)
 
 from .alert import fetch_skymap_url, fetch_superevent, read_notice, skymap_from_notice
 from .coverage import gbm_coverage_for_skymap
@@ -100,6 +102,10 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
         publish wheel-gate and ``test/test_stage_code_deps.py`` rely on these
         paths resolving to real installed files (AUD-01).
         """
+        from jinwu import time
+        from jinwu.localization import skymap
+        from jinwu.utils import provenance
+
         module_dir = Path(__file__).resolve().parent
         files: dict[str, tuple[str, ...]] = {
             "load_alert": ("pipeline.py", "alert.py", "models.py"),
@@ -110,6 +116,12 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
             "report": ("pipeline.py", "models.py"),
         }
         dependencies = [module_dir / name for name in files.get(stage.name, ())]
+        if stage.name in files:
+            dependencies.append(module_source_path(time))
+        if stage.name in {"load_alert", "gbm_coverage"}:
+            dependencies.append(module_source_path(provenance))
+        if stage.name == "load_skymap":
+            dependencies.append(module_source_path(skymap))
         if stage.name == "gbm_coverage":
             # GBM coverage delegates attitude selection and geometry to the
             # Fermi package; cache manifests must therefore track the actual

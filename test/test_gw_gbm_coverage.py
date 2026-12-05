@@ -31,7 +31,7 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
 
-from jinwu.core.time import Time as JinwuTime
+from jinwu.time import Time as JinwuTime
 from jinwu.gw.coverage import gbm_coverage_for_skymap
 from jinwu.gw.skymap import load_skymap
 

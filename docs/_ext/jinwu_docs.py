@@ -71,9 +71,16 @@ COMPATIBILITY_MODULES = {
     "upperlimit": ("spectral.upperlimit", "statistics.upperlimit"),
     "xselect": ("integrations.xselect",),
     "xspec_session": ("integrations.xspec.session",),
-}
-MOVED_MEMBERS = {
+    "lf": ("lf.detectability",),
+    "redshift": ("lf.redshift",),
+    "lightcurve.duration": ("lf.trigger.LightcurveSNREvaluator", "statistics.significance.li_ma_snr"),
+    "lightcurve.trigger": ("lf.trigger",),
+    "lightcurve.lcfake": ("lf.lcfake",),
+    "spectrum.specfake": ("lf.specfake",),
     "utils": (
+        "statistics.significance.li_ma_snr",
+        "statistics.significance.snr",
+        "fermi.gbm.urls.generate_download_url",
         "utils.compression",
         "timing.binning.positive_scalar_or_none",
         "physics.basic.HydroDynamics",
@@ -102,7 +109,7 @@ def register_compatibility_objects(app, env):
     domain = env.get_domain("py")
     canonical = tuple(domain.objects.items())
     aliases = {}
-    for module, destinations in (COMPATIBILITY_MODULES | MOVED_MEMBERS).items():
+    for module, destinations in COMPATIBILITY_MODULES.items():
         docname = compatibility_page(module)
         if docname not in env.found_docs:
             continue
@@ -137,8 +144,6 @@ def render_compatibility_objects(app, doctree, docname):
         paragraph = nodes.paragraph('', '', link, ids=[alias])
         objects += nodes.list_item('', paragraph)
     section = next(doctree.findall(nodes.section), doctree)
-    if docname in {compatibility_page(module) for module in MOVED_MEMBERS}:
-        section.append(nodes.rubric("", "迁移后的定义"))
     section.append(objects)
 
 
@@ -245,7 +250,7 @@ def generate_api_pages(app):
     modules, excluded = [], []
     legacy_modules = {compatibility_name(key) for key in COMPATIBILITY_MODULES}
     for path in sorted((root / "packages").glob("*/src/jinwu/**/*.py")):
-        namespace = path.parts[path.parts.index("src") + 1:]
+        namespace = path.relative_to(root / "packages").parts[2:]
         module = ".".join(namespace)[:-3]
         reason = None
         if "_vendor" in namespace:
@@ -295,7 +300,7 @@ def generate_api_pages(app):
         page = compatibility_page(module)
         legacy += f"   {Path(page).name}\n"
         content = f"{name}\n{'=' * len(name)}\n\n.. py:module:: {name}\n\n"
-        content += "原导入路径仍可使用。当前签名与说明见下列定义。\n"
+        content += "旧路径对应的规范入口及当前签名见下列定义。\n"
         (docs / f"{page}.rst").write_text(content)
     (target / "compatibility_modules.rst").write_text(legacy)
     (target / "inventory.json").write_text(json.dumps({"modules": modules, "excluded": excluded}, ensure_ascii=False, indent=2))

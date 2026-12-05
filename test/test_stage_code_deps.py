@@ -3,13 +3,10 @@ Tests for pipeline stage_code_dependencies（AUD-01 回归）
 ==========================================================
 
 --- 中文说明 ---
-阶段缓存的代码指纹依赖各管线声明的 ``stage_code_dependencies``。AUD-01：
-WXT 旧实现用 ``Path(__file__).parents[2] / "core"`` 拼路径，monorepo 拆分后
-指向不存在的 ``packages/jinwu-ep/src/jinwu/core/``，指纹退化为常量、核心算法
-改动永不触发缓存失效。本文件验证：
+阶段缓存的代码指纹依赖各管线声明的 ``stage_code_dependencies``。本文件验证：
   Part 1: 各管线（ep.wxt / swift.grb / swift.bat survey / gw）声明的依赖文件都存在
   Part 2: WXT fit 阶段登记完整算法链（含延迟导入的 spectrum_prep/bxa_fit），
-          duration 阶段登记 timescale（ops 只是重导出垫片）
+          duration 阶段登记 timescale 和 binning
   Part 3: 指纹对文件内容变化敏感
   Part 4: 声明了但不存在的依赖必须显式报错（基类不再静默 sha256=None）
 
@@ -33,6 +30,7 @@ import pytest
 
 from jinwu.settings import ExecutionConfig
 from jinwu.instruments.config import WXT
+from jinwu.workflows.dependencies import code_dependency_files
 from jinwu.workflows.pipeline import (
     InstrumentPipeline, PipelineInput, PipelineStage, StageResult, pipeline, register_pipeline,
 )
@@ -58,7 +56,7 @@ if GWPipeline is not None:
 def test_all_declared_code_dependencies_exist(cls):
     """每条管线的每个阶段，其声明的代码依赖文件都必须真实存在（AUD-01）。"""
     for stage in cls.stages:
-        deps = cls.stage_code_dependencies(None, stage)
+        deps = code_dependency_files(cls.stage_code_dependencies(None, stage))
         for path in deps:
             assert path.is_file(), (
                 f"{cls.__name__} stage {stage.name!r}: 缺失依赖 {path}"
@@ -211,12 +209,12 @@ def test_factory_registry_rejects_non_pipeline():
         register_pipeline("test.manifest_helper")(lambda: None)
 
 
-def test_legacy_spectral_stage_tracks_shared_xspec_implementation(tmp_path, monkeypatch):
+def test_spectral_stage_tracks_shared_xspec_implementation(tmp_path, monkeypatch):
     from jinwu.workflows import dependencies
 
     monkeypatch.setattr(dependencies, "_PACKAGE", tmp_path)
-    fit = tmp_path / "core" / "fit.py"
-    io = tmp_path / "core" / "io.py"
+    fit = tmp_path / "spectral" / "fit.py"
+    io = tmp_path / "ogip" / "io.py"
     prepare = tmp_path / "integrations" / "xspec" / "prepare.py"
     sources = dependencies.code_dependency_files([fit, io])
     assert prepare in sources
@@ -235,8 +233,6 @@ def test_legacy_spectral_stage_tracks_shared_xspec_implementation(tmp_path, monk
 
 
 def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
-    from jinwu.workflows.dependencies import code_dependency_files
-
     sources = {
         stage.name: {path.parts[-2:] for path in code_dependency_files(
             WXTPointingPipeline.stage_code_dependencies(None, stage)
@@ -248,11 +244,23 @@ def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
     assert ("xspec", "prepare.py") not in sources["discover"]
 
 
+@pytest.mark.parametrize(("pipeline_cls", "stage_name", "expected"), [
+    (SwiftGRBPipeline, "bblocks", ("statistics", "significance.py")),
+    (SwiftGRBPipeline, "fit", ("xspec", "prepare.py")),
+    (BATSurveyPipeline, "fit", ("statistics", "upperlimit.py")),
+    pytest.param(GWPipeline, "load_skymap", ("localization", "skymap.py"),
+                 marks=pytest.mark.skipif(GWPipeline is None, reason="jinwu-gw is not installed")),
+])
+def test_plugin_stages_hash_shared_implementation(pipeline_cls, stage_name, expected):
+    stage = next(stage for stage in pipeline_cls.stages if stage.name == stage_name)
+    files = code_dependency_files(pipeline_cls.stage_code_dependencies(None, stage))
+    assert expected in {path.parts[-2:] for path in files}
+
+
 def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
     from jinwu import gti, time
     from jinwu.ogip import operations
     from jinwu.spectral import galactic
-    from jinwu.workflows.dependencies import code_dependency_files
 
     sources = {
         stage.name: set(code_dependency_files(WXTPointingPipeline.stage_code_dependencies(None, stage)))

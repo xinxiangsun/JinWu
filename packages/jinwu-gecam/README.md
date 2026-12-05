@@ -50,7 +50,7 @@ result = job.run(until="lightcurve")
 result = job.run(resume=True)
 ```
 
-也可用 `jinwu.core.pipeline.pipeline(config, input_data)` 自动发现插件。
+也可用 `jinwu.workflows.pipeline.pipeline(config, input_data)` 自动发现插件。
 这里 `GECAMConfig` 配置 GECAMTools 工作流；核心 `instrument("GECAM", ...)`
 是已有的仪器/上限配置，不与该工作流配置互换。
 
@@ -104,7 +104,7 @@ result = finished.run(resume=True)
 - `gecam_lightcurve_products(...)` 把 NPZ 转为按实际箱宽计算的总计数率 ECSV，
   保留能段、死时间校正选择和相对 UTC 参考的实际箱边界。可把其返回值传给
   `lightcurve_products`。可用 `prepare_gecam_spectra(...)` 独立准备谱，并与其他仪器的
-  同一源产品一起交给 `jinwu.core.source_analysis.SourceAnalysisPipeline`。
+  同一源产品一起交给 `jinwu.workflows.source_analysis.SourceAnalysisPipeline`。
 
 ## 边界
 

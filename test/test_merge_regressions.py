@@ -14,17 +14,19 @@ import pytest
 from astropy.io import fits
 from astropy.table import QTable, Table
 
-from jinwu.core import fit
-from jinwu.core.config import BATSurvey, GECAM, GBM, SwiftBATSurveyConfig, UpperLimitConfig, instrument
-from jinwu.core.data import EventData, LightcurveData, PhaData, RmfData
-from jinwu.core.io import read_evt, read_pha, read_rmf, write_evt, write_pha, write_rmf
-from jinwu.core.ops import BayesianBlocksBinner, bayesian_blocks_exposure, rebin_pha, slice_pha
-from jinwu.core.products import load_net_lightcurve
-from jinwu.core.spectrum_prep import _stage_ancillary_file
-from jinwu.core.time import Time
-from jinwu.core.time import extract_time_interval
-from jinwu.core.xselect import extract_image
-from jinwu.core.xspec_session import xspec_session
+from jinwu.spectral import fit
+from jinwu.instruments.config import BATSurvey, GECAM, GBM, SwiftBATSurveyConfig, instrument
+from jinwu.settings import UpperLimitConfig
+from jinwu.ogip.data import EventData, LightcurveData, PhaData, RmfData
+from jinwu.ogip.io import read_evt, read_pha, read_rmf, write_evt, write_pha, write_rmf
+from jinwu.timing.binning import BayesianBlocksBinner, bayesian_blocks_exposure
+from jinwu.ogip.operations import rebin_pha, slice_pha
+from jinwu.workflows.products import load_net_lightcurve
+from jinwu.spectral.spectrum_prep import _stage_ancillary_file
+from jinwu.time import Time
+from jinwu.time import extract_time_interval
+from jinwu.integrations.xselect import extract_image
+from jinwu.integrations.xspec.session import xspec_session
 from jinwu.gw.gracedb import normalize_superevent_id
 from jinwu.gw.models import scalar_time
 from jinwu.fermi.gbm.pipeline import _as_scalar_time
@@ -510,7 +512,7 @@ def test_net_lightcurve_fits_uppercase_metadata(tmp_path):
 
 
 def test_lightcurve_invalid_errors_are_rejected_without_mutation():
-    from jinwu.core.fit import LightcurveFitter
+    from jinwu.timing.fit import LightcurveFitter
     errors = np.array([0., 1., 1.])
     fitter = LightcurveFitter((np.arange(3.), np.array([0., 1., 2.]), errors))
     with pytest.raises(ValueError, match='positive measurement errors'):
@@ -520,7 +522,7 @@ def test_lightcurve_invalid_errors_are_rejected_without_mutation():
 
 def test_astropy_fit_reports_evaluation_limit_as_failure():
     from astropy.modeling import models
-    from jinwu.core.fit import LightcurveFitter
+    from jinwu.timing.fit import LightcurveFitter
     time = np.linspace(.1, 10., 40)
     values = 5 * np.exp(-time / 2.)
     fitter = LightcurveFitter((time, values, np.full(40, .1)))
@@ -531,7 +533,7 @@ def test_astropy_fit_reports_evaluation_limit_as_failure():
 
 @pytest.mark.parametrize('delta', [1., 3., 2.706])
 def test_xspec_error_delta_is_always_a_real_literal(delta):
-    from jinwu.core.fit import _prepared_error_parameters
+    from jinwu.integrations.xspec.results import _prepared_error_parameters
     model = SimpleNamespace(componentNames=['powerlaw'], powerlaw=SimpleNamespace(
         parameterNames=['PhoIndex', 'norm'],
         PhoIndex=SimpleNamespace(index=1, frozen=False, link=''),
@@ -639,11 +641,9 @@ def test_mosaic_missing_source_never_uses_pointing_catalog(tmp_path, monkeypatch
 
 
 def test_extract_exposure_tracks_selected_time_and_empty_energy_band():
-    from jinwu.core.gti import estimate_exposure_from_eventdata as legacy_exposure
     from jinwu.ftools.fextract import extract
     from jinwu.ogip.operations import estimate_exposure_from_eventdata
 
-    assert legacy_exposure is estimate_exposure_from_eventdata
     ev = EventData(path=Path('synthetic.evt'), time=np.array([1., 3., 6., 8.]),
                    pi=np.array([20, 30, 40, 50]), channel=None,
                    gti_start=np.array([0., 5.]), gti_stop=np.array([4., 10.]),
@@ -691,7 +691,7 @@ def test_grppha_exit_zero_fatal_and_empty_output_are_failures(tmp_path):
 
 
 def test_stmag_is_not_silently_treated_as_vega():
-    from jinwu.core.units import FilterInfo, Magnitude
+    from jinwu.photometry import FilterInfo, Magnitude
     filt = FilterInfo('test', 5000*u.AA, 1000*u.AA, 3000*u.Jy)
     with pytest.raises(ValueError, match='STmag'):
         filt * (20*u.STmag)
@@ -708,7 +708,7 @@ def test_tte_reader_rejects_bad_interval_before_opening_data(interval):
 
 @pytest.mark.parametrize('invalid', ['shifted', 'nonfinite', 'negative_area'])
 def test_response_compatibility_checks_arf_physical_grid(invalid):
-    from jinwu.core.ogip import check_response_compatibility
+    from jinwu.ogip.validation import check_response_compatibility
     pha = SimpleNamespace(path=Path('s.pha'), channels=np.arange(2))
     rmf = SimpleNamespace(tlmin=0, det_chans=2, energ_lo=np.array([.1, .2]), energ_hi=np.array([.2, .3]))
     arf = SimpleNamespace(energ_lo=rmf.energ_lo.copy(), energ_hi=rmf.energ_hi.copy(), specresp=np.array([10., 20.]))
@@ -726,7 +726,7 @@ def test_response_compatibility_checks_arf_physical_grid(invalid):
 
 
 def test_galactic_absorption_is_shared_across_model_groups():
-    from jinwu.core.fit import _link_default_prepared_model_groups
+    from jinwu.integrations.xspec.prepare import _link_default_prepared_model_groups
     ref = SimpleNamespace(componentNames=['TBabs'], TBabs=SimpleNamespace(nH=SimpleNamespace(index=1, frozen=False)))
     second = SimpleNamespace(componentNames=['TBabs'], TBabs=SimpleNamespace(nH=SimpleNamespace(index=4, frozen=False)))
     _link_default_prepared_model_groups([ref, second])
@@ -735,7 +735,7 @@ def test_galactic_absorption_is_shared_across_model_groups():
 
 @pytest.mark.parametrize('freeze', [False, True])
 def test_galactic_absorption_freeze_honored_without_replacing_initial_value(freeze):
-    from jinwu.core.fit import _configure_prepared_model
+    from jinwu.integrations.xspec.prepare import _configure_prepared_model
     nh = SimpleNamespace(frozen=not freeze, values=[.2])
     model = SimpleNamespace(TBabs=SimpleNamespace(nH=nh))
     _configure_prepared_model(model, model_name='tbabs*powerlaw', emin=.3, emax=10.,
@@ -757,7 +757,7 @@ def test_bat_sao_fallback_when_optional_backend_missing(monkeypatch):
 
 
 def test_netdata_rejects_misaligned_absolute_time_and_bin_width():
-    from jinwu.core.datasets import netdata
+    from jinwu.ogip.datasets import netdata
     def curve(time, width=1., origin=0.):
         return LightcurveData(path=Path('synthetic.lc'), time=np.asarray(time), value=np.ones(3),
                               error=np.ones(3), dt=width, is_rate=False, timezero=origin,
@@ -774,7 +774,7 @@ def test_netdata_rejects_misaligned_absolute_time_and_bin_width():
 
 @pytest.mark.parametrize('flux_failure', [False, True])
 def test_bxa_flux_chain_restores_model_even_on_failure(flux_failure):
-    from jinwu.core.bxa_fit import _create_flux_chain_at_best_fit
+    from jinwu.spectral.bxa_fit import _create_flux_chain_at_best_fit
     class Solver:
         current = 'best'
         def create_flux_chain(self, spectrum, erange):
@@ -796,7 +796,7 @@ def test_bxa_flux_chain_restores_model_even_on_failure(flux_failure):
 
 
 def test_ds9_exclusions_and_four_parameter_ellipse(tmp_path):
-    from jinwu.core.data import EventData
+    from jinwu.ogip.data import EventData
     from jinwu.ftools.region import parse_ds9_region_file, apply_region_mask_to_events, points_in_shape
     path = tmp_path/'mask.reg'
     path.write_text('physical\ncircle(10,10,4)\n-circle(10,10,1)\nellipse(20,20,3,2)\n')
@@ -826,7 +826,7 @@ def test_ds9_sexagesimal_and_coordinate_header(tmp_path):
 @pytest.mark.parametrize('size',['0.01',"0.6'",'36"'])
 def test_ds9_sky_size_equivalent_units(tmp_path,size,monkeypatch):
     from astropy.wcs import WCS
-    from jinwu.core.data import EventData
+    from jinwu.ogip.data import EventData
     from jinwu.ftools.region import parse_ds9_region_line, apply_region_mask_to_events
     import jinwu.ftools.teldef as td
     wcs=WCS(naxis=2)
@@ -842,7 +842,7 @@ def test_ds9_sky_size_equivalent_units(tmp_path,size,monkeypatch):
 
 
 def test_file_ftgrouppha_keeps_input_metadata_and_quality(tmp_path, monkeypatch):
-    from jinwu.core import heasoft_grouping
+    from jinwu.integrations import heasoft_grouping
 
     source, output = tmp_path / "source.pha", tmp_path / "output.pha"
     columns = [
@@ -928,13 +928,7 @@ def test_mle_to_chain_holds_one_reentrant_session(monkeypatch, tmp_path):
 
 def test_fit_settings_override_is_restored_before_the_next_session():
     from jinwu import settings
-    from jinwu.core import fit_settings, get_fit_settings, settings as legacy_settings
-    from jinwu.core.config import set_fit_settings
-
-    assert legacy_settings is settings
-    assert fit_settings is settings.fit_settings
-    assert get_fit_settings is settings.get_fit_settings
-    assert set_fit_settings is settings.set_fit_settings
+    from jinwu.settings import fit_settings, get_fit_settings
 
     original = get_fit_settings()
     method = "chain" if original.method == "mle" else "mle"
@@ -986,52 +980,38 @@ def test_model_comparison_resolves_outputs_inside_xspec_lock(monkeypatch, tmp_pa
     assert not (temporary / "comparison").exists()
 
 
-def test_core_aliases_resolve_to_single_domain_definitions():
-    from jinwu.core import bxa_fit, fit, io, temporal_fit, timescale
-    from jinwu.core.config import WXT
-    from jinwu.core.data import PhaData
-    from jinwu.core.products import render_observation_summary
-    from jinwu.core.upperlimit import rapid_xmm_upper_limit
+def test_domain_exports_resolve_to_defining_modules():
+    from jinwu import ogip, spectral, timing
     from jinwu.ep import WXT as EPWXT
     from jinwu.ep.reporting import render_observation_summary as ep_summary
-    from jinwu import ogip, spectral, timing
-    from jinwu.statistics import rapid_xmm_upper_limit as count_limit
-    from jinwu.timing import timescale as timing_module
+    from jinwu.instruments.config import WXT
+    from jinwu.instruments.ep_reports import render_observation_summary
+    from jinwu.integrations.xspec.fit import fit_prepared
+    from jinwu.ogip.data import PhaData
+    from jinwu.ogip.io import read_pha
+    from jinwu.spectral.bxa_fit import fit_prepared_bxa
+    from jinwu.statistics import rapid_xmm_upper_limit
+    from jinwu.statistics.upperlimit import rapid_xmm_upper_limit as count_limit
+    from jinwu.timing.fit import LightcurveFitter
+    from jinwu.timing.temporal_fit import fit_binned_lightcurve
 
-    from jinwu.spectral import fit as spectral_module
-
-    assert "LightcurveFitter" not in spectral_module.__all__
-    assert fit.LightcurveFitter is timing.LightcurveFitter
-    assert fit.fit_prepared is spectral.fit_prepared
-    assert temporal_fit.fit_binned_lightcurve is timing.fit_binned_lightcurve
-    assert timescale is timing_module
-    assert bxa_fit.fit_prepared_bxa is spectral.fit_prepared_bxa
-    assert io.read_pha is ogip.read_pha
-    assert PhaData is ogip.PhaData
+    assert "LightcurveFitter" not in fit.__all__
+    assert timing.LightcurveFitter is LightcurveFitter
+    assert timing.fit_binned_lightcurve is fit_binned_lightcurve
+    assert spectral.fit_prepared is fit_prepared
+    assert spectral.fit_prepared_bxa is fit_prepared_bxa
+    assert ogip.read_pha is read_pha
+    assert ogip.PhaData is PhaData
     assert rapid_xmm_upper_limit is count_limit
     assert render_observation_summary is ep_summary
     assert WXT is EPWXT
 
 
-@pytest.mark.parametrize("module", ["jinwu.core.config", "jinwu.core.settings"])
-def test_old_upper_limit_config_pickle_resolves_derived_float(module):
+def test_upper_limit_config_roundtrips_through_pickle():
     import pickle
 
-    from jinwu.settings import UpperLimitConfig
+    from jinwu.settings import UpperLimitConfig, _DerivedAliasFloat
 
-    # Protocol 0 GLOBAL lookups mirror the names stored by older pickles.
-    legacy_type = pickle.loads(f"c{module}\n_DerivedAliasFloat\n.".encode())
-    config = UpperLimitConfig()
-    assert pickle.loads(f"c{module}\nUpperLimitConfig\n.".encode()) is UpperLimitConfig
-    assert type(config.upper_confidence_sigma) is legacy_type
-
-
-def test_legacy_dispatch_patch_restores_canonical_operation():
-    from unittest.mock import patch
-    from jinwu.core import fit as legacy
-    from jinwu.spectral import fit as canonical
-
-    original = canonical.fit_prepared
-    with patch.object(legacy, "fit_prepared") as replacement:
-        assert canonical.fit_prepared is replacement
-    assert canonical.fit_prepared is legacy.fit_prepared is original
+    restored = pickle.loads(pickle.dumps(UpperLimitConfig()))
+    assert isinstance(restored, UpperLimitConfig)
+    assert type(restored.upper_confidence_sigma) is _DerivedAliasFloat

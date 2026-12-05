@@ -1,11 +1,11 @@
-"""Regression for the shared light sky-map reader (jinwu.core.skymap)."""
+"""Regression for the shared light sky-map reader (jinwu.localization.skymap)."""
 import re
 
 import numpy as np
 import pytest
 from astropy.io import fits
 
-from jinwu.core.skymap import SkyMapData, load_skymap, sky_map_pixel_vectors
+from jinwu.localization.skymap import SkyMapData, load_skymap, sky_map_pixel_vectors
 
 
 def _flat_map(path, ordering="RING"):
@@ -103,7 +103,7 @@ def test_pixel_vectors_subdivide_and_conserve_mass(tmp_path):
 
 
 def test_reader_contract_agrees_between_core_and_gw(tmp_path):
-    """jinwu.core.skymap and jinwu.gw.skymap must agree on the pixel contract."""
+    """jinwu.localization.skymap and jinwu.gw.skymap must agree on the pixel contract."""
     from jinwu.gw.skymap import load_skymap as gw_load_skymap
 
     p = tmp_path / "m.fits"

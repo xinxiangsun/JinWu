@@ -6,10 +6,10 @@ from astropy.io import fits
 import numpy as np
 import pytest
 
-from jinwu.core.data import RmfData
-from jinwu.core.fit import fit_prepared
-from jinwu.core.io import write_rmf
-from jinwu.core.spectrum_prep import prepare_ogip_spectrum
+from jinwu.ogip.data import RmfData
+from jinwu.integrations.xspec.fit import fit_prepared
+from jinwu.ogip.io import write_rmf
+from jinwu.spectral.spectrum_prep import prepare_ogip_spectrum
 
 
 @pytest.fixture
@@ -121,7 +121,7 @@ def test_type2_preparation_rejects_correction_files(tmp_path, type2_products, co
 
 def test_pyxspec_mixed_statistics_and_calibration_replay(tmp_path, type2_products, monkeypatch):
     xspec = pytest.importorskip("xspec")
-    from jinwu.core import plot
+    from jinwu.plotting import plot
 
     monkeypatch.chdir(tmp_path)
     source, background, response = type2_products

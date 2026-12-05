@@ -72,7 +72,7 @@ class _ModelStructure:
     Notes
     -----
     * ``TBabs.nH`` is in units of **10²² cm⁻²**.  If you obtain a
-      Galactic column density from ``jinwu.core.utils.nhtot()``
+      Galactic column density from ``jinwu.integrations.nhtot.nhtot()``
       (atoms cm⁻²) you **must** divide by ``1e22`` before passing it
       as ``nH_galactic`` to the extrapolator.
     """
@@ -320,7 +320,7 @@ class RedshiftTriggerExtrapolator:
         - back_exposure: 背景区域曝光时间（秒，默认1.0）
         - nH_galactic: 银河系中性氢柱密度（单位 **10²² cm⁻²**）。
           若提供且模型含 TBabs，初始化时将覆盖 TBabs.nH 参数。
-          注意：``jinwu.core.utils.nhtot()`` 返回的是 atoms cm⁻²，
+          注意：``jinwu.integrations.nhtot.nhtot()`` 返回的是 atoms cm⁻²，
           需要 **除以 1e22** 后才能传入此参数。
         """
         # 光变曲线数据

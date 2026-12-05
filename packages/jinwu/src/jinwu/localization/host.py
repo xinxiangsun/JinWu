@@ -25,7 +25,7 @@ try:
     import requests
 except ImportError as exc:  # pragma: no cover - depends on optional runtime env
     raise ImportError(
-        "jinwu.core.host requires the 'crossmatch' extra; "
+        "jinwu.localization.host requires the 'crossmatch' extra; "
         "install it with `pip install jinwu[crossmatch]`"
     ) from exc
 

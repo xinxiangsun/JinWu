@@ -5,7 +5,7 @@ matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib import font_manager
 from matplotlib.patches import FancyBboxPatch
-from jinwu.core.plotstyle import apply_style
+from jinwu.plotting.plotstyle import apply_style
 
 if __name__ == '__main__':
     apply_style()

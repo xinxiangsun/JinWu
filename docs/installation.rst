@@ -106,7 +106,7 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
 
    from importlib.metadata import version
    import inspect
-   from jinwu.core import read_pha
+   from jinwu.ogip.io import read_pha
 
    print(version('jinwu'))
    print(inspect.getfile(read_pha))

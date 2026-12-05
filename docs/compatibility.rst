@@ -4,7 +4,7 @@
 规范导入路径
 ------------
 
-现有 ``jinwu.core`` 导入继续可用。新代码可按分析职责选择下表的定义模块，
+0.4.0 移除了 ``jinwu.core`` 和早期 LF 转发模块。请按下表更新导入，
 也可通过 ``jinwu.spectral`` 导入常用谱拟合入口。
 
 .. list-table::
@@ -53,15 +53,26 @@ LF 模拟与背景先验
 
 从 0.3.9 升级并继续使用红移模拟、背景先验或触发预测时，请安装
 ``jinwu[lf]`` 或 ``jinwu-lf``。日常 FITS、光变、持续时间、Li–Ma 统计与谱拟合仍由基础包提供。
-安装后，``jinwu.background.backprior``、``jinwu.timing.trigger``、``jinwu.core.utils``
-和旧光变、谱模拟入口可继续导入原对象。新的规范入口见 :doc:`usage/simulation`。
+将背景先验、触发和模拟分别从 ``jinwu.lf.backprior``、``jinwu.lf.trigger``
+和 ``jinwu.lf.lcfake`` / ``jinwu.lf.specfake`` 导入。示例见 :doc:`usage/simulation`。
+
+旧 pickle 归档
+---------------
+
+对于含有旧类路径的可信单对象 pickle，在装齐原分析依赖的环境中运行：
+
+.. code-block:: console
+
+   python -m jinwu.utils.legacy_pickle old.pkl migrated.pkl
+
+输出路径必须是新文件。使用前请核对日期、配置及其他关键字段。涉及 LF 类时安装
+``jinwu[lf]``。只含普通数值数组及 JSON 元数据的 NPZ 可直接读取。
 
 0.3.11 配置、工具与资源
 -----------------------
 
 仪器预设和注册表位于 ``jinwu.instruments.config``，共享配置类和拟合设置位于
-``jinwu.settings``。原有的 ``jinwu.core.config`` 和 ``jinwu.core.settings``
-仍可导入同一组对象。gzip 解压可从 ``jinwu.utils`` 导入 ``gunzip``，
+``jinwu.settings``。gzip 解压可从 ``jinwu.utils`` 导入 ``gunzip``，
 产物哈希和 JSON 写入函数位于 ``jinwu.utils.provenance``。
 
 直接使用 ``importlib.resources.files("jinwu.data")`` 的脚本需更新资源位置。
@@ -102,7 +113,7 @@ XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``；
    * - 大写文件名 ``BATObservation`` / ``GBMObservation``
      - 包导出的类或小写定义模块
    * - ``from jinwu.core import timescale`` 作为分析器类
-     - 该名称现在是模块；使用 ``lc.timescale(...)`` 或 ``jinwu.core.data.timescale``
+     - 该名称现在是模块；使用 ``lc.timescale(...)`` 或 ``jinwu.ogip.data.timescale``
    * - ``fig, (ax, ax_res) = fitter.plot_fit(...)``
      - 返回 ``ax, ax_res``；figure 为 ``ax.figure``
    * - ``fit_prepared(plot_dpi=...)``

@@ -22,7 +22,7 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy.time import Time
 
-from jinwu.core.time import Time as JinwuTime
+from jinwu.time import Time as JinwuTime
 from jinwu.fermi.gbm import (
     estimate_gbm_orbit_period,
     fetch_poshist_for_time,

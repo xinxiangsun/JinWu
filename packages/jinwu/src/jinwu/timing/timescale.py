@@ -1,13 +1,13 @@
 """时标（T100/T90/T50 等）计算方法。
 
-从 ``jinwu.core.ops`` 拆分出来的时标专题模块，汇集两种独立方法学：
+时标分析模块提供两种方法：
 
 1. :func:`txx` —— EXTraS 背景时间变换定窗 + 有符号累计 + Koshut 误差；
 2. :func:`txx_iterbkg` —— 迭代背景自洽的分箱贝叶斯块法（移植自
    HEASoft 6.37 ``burstcube/lib/bayesian_lc.py``），含 Giacomo 技巧、
    循环检测收敛与整条流水线的 Poisson 重采样误差。
 
-推荐入口为 ``jinwu.core.data.timescale`` 分析器（``method`` 参数可选方法）；
+推荐入口为 ``jinwu.ogip.data.timescale`` 分析器（``method`` 参数可选方法）；
 ``jinwu.timing.timescale.txx`` / ``ops.txx_iterbkg`` 作为兼容别名保留。
 """
 
@@ -1391,7 +1391,7 @@ def txx_iterbkg(
       再用背景扣除累积计数插值出各分位时长；
     - ``nsamples > 0`` 时，用 Poisson 重采样把 **整条流水线** 重跑得到
       时长统计误差（含块选择效应），并叠加时间分箱系统误差。
-    - 通过 ``jinwu.core.data.timescale.compute(method='iterbkg')`` 使用，可与默认方法对比。
+    - 通过 ``jinwu.ogip.data.timescale.compute(method='iterbkg')`` 使用，可与默认方法对比。
 
     参数
     ----

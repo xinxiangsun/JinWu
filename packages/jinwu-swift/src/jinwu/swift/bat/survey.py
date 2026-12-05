@@ -33,14 +33,14 @@ from astropy.io import fits
 from astropy.table import Table, vstack
 import numpy as np
 
-from ...core.config import (
+from ...instruments.config import (
     BATSurvey,
     InstrumentConfig,
     SwiftBATSurveyConfig,
     SwiftBATSurveyDownloadConfig,
 )
-from ...core.fit import fit_prepared
-from ...core.pipeline import (
+from ...integrations.xspec.fit import fit_prepared
+from ...workflows.pipeline import (
     InstrumentPipeline,
     PipelineInput,
     PipelineStage,
@@ -51,9 +51,9 @@ from ...core.pipeline import (
     module_source_path,
     register_pipeline,
 )
-from ...core.products import safe_filename_token, write_json
-from ...core.spectrum_prep import PreparedSpectrum
-from ...core.time import Time
+from ...utils.provenance import safe_filename_token, write_json
+from ...spectral.spectrum_prep import PreparedSpectrum
+from ...time import Time
 from .._parsing import coerce_float
 
 logger = logging.getLogger(__name__)
@@ -592,7 +592,7 @@ class BATSurveySensitivityAdapter:
                 raise ValueError("false_alarm_probability must be between 0 and 1")
 
     def estimate(self, *, sigma: float = 3.0) -> Any:
-        from jinwu.core.upperlimit import OneSidedLevel
+        from jinwu.statistics.upperlimit import OneSidedLevel
 
         level = OneSidedLevel.from_sigma(sigma)
         return estimate_bat_survey_sensitivity(
@@ -702,7 +702,8 @@ def estimate_bat_survey_sensitivity(
     # 参考：HEASoft batsurvey 文档与 BatAnalysis bat_survey.py（同 signed_snr 注释）；
     #       注入-回收法的功效/虚警框架见 Cowan, Cranmer, Gross & Vitells, 2011,
     #       Eur. Phys. J. C 71, 1554 (arXiv:1007.1727)。
-    from jinwu.core.upperlimit import DetectionSensitivity, OneSidedLevel
+    from jinwu.spectral.upperlimit import DetectionSensitivity
+    from jinwu.statistics.upperlimit import OneSidedLevel
 
     items = tuple(controls)
     if level is None:
@@ -1023,7 +1024,7 @@ def _native_control_vector(
 
 def _sensitivity_policy(policy: Any | None) -> tuple[Any, float, float]:
     """Return the shared (level, false-alarm probability, power) policy view."""
-    from jinwu.core.upperlimit import OneSidedLevel
+    from jinwu.statistics.upperlimit import OneSidedLevel
 
     sigma = float(
         getattr(
@@ -1048,7 +1049,7 @@ def _unavailable_bat_sensitivity(
     flux_unit: str | None = "erg / (s cm2)",
     policy: Any | None = None,
 ) -> Any:
-    from jinwu.core.upperlimit import DetectionSensitivity
+    from jinwu.spectral.upperlimit import DetectionSensitivity
 
     _level, alpha, target_power = _sensitivity_policy(policy)
 
@@ -2521,12 +2522,8 @@ def _core_survey_gaussian_profile(
     rate error exactly once.  A deterministic XSPEC ``fakeit`` template is
     folded through the same response and exposure, then converted to rate.
     """
-    from jinwu.core.upperlimit import (
-        GaussianNetRateObservation,
-        UpperLimitObservation,
-        XspecCountPredictor,
-        profile_gaussian_upper_bound,
-    )
+    from jinwu.spectral.upperlimit import UpperLimitObservation, XspecCountPredictor
+    from jinwu.statistics.upperlimit import GaussianNetRateObservation, profile_gaussian_upper_bound
 
     emin, emax = (float(value) for value in energy_range_keV)
     with fits.open(pha, memmap=False) as hdus:
@@ -2734,7 +2731,7 @@ def profile_survey_upper_limit(
     if not np.isfinite(delta_stat) or delta_stat <= 0:
         raise ValueError("delta_stat must be finite and positive")
     try:
-        from jinwu.core.upperlimit import UpperLimit
+        from jinwu.spectral.upperlimit import UpperLimit
         import xspec
     except Exception as exc:  # pragma: no cover - depends on HEASoft/PyXspec
         return SurveyUpperLimitResult(
@@ -4619,7 +4616,7 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
         if candidate is None:
             return inherited
 
-        from ...core.ops import ensure_headas_env
+        from ...integrations.commands import ensure_headas_env
 
         stage_token = safe_filename_token(stage_name)
         pfiles = self.workspace / ".pfiles" / stage_token
@@ -4874,14 +4871,22 @@ class BATSurveyPipeline(InstrumentPipeline[BATSurveyInput, BATSurveyResult]):
             raise ValueError("online BAT survey query requires at least one time window")
 
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
-        from ...core import config as config_module
-        from ...core import fit as fit_module, products as products_module
+        from ... import time
+        from ...instruments import config
+        from ...integrations import commands
+        from ...integrations.xspec import fit
+        from ...spectral import spectrum_prep, upperlimit
+        from ...utils import provenance
 
         return (
             Path(__file__).resolve(),
-            module_source_path(config_module),
-            module_source_path(fit_module),
-            module_source_path(products_module),
+            module_source_path(config),
+            module_source_path(fit),
+            module_source_path(provenance),
+            module_source_path(commands),
+            module_source_path(spectrum_prep),
+            module_source_path(upperlimit),
+            module_source_path(time),
         )
 
     def stage_input_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:

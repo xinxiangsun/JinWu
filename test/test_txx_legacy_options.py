@@ -7,8 +7,8 @@ import inspect
 import numpy as np
 import pytest
 
-from jinwu.core.data import EventData
-from jinwu.core.timescale import txx
+from jinwu.ogip.data import EventData
+from jinwu.timing.timescale import txx
 
 T0, T1 = 0.0, 100.0
 BACKSCAL_SRC, BACKSCAL_BKG = 0.05, 0.20

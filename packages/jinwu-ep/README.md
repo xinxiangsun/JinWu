@@ -145,7 +145,7 @@ wxt_caldb=..., fxt_image=..., fxt_caldb=...)` 创建 WXT/FXT runner，归约后�
 `LightcurveData` 绘图接口。读入后保留时间基准、分箱、有效曝光和计数率误差。
 
 ```python
-from jinwu.core.products import load_net_lightcurve
+from jinwu.workflows.products import load_net_lightcurve
 
 curve = load_net_lightcurve("analysis/count_rate.ecsv").as_lightcurve()
 ax = curve.plot(fmt=".", show_bin_width=True)

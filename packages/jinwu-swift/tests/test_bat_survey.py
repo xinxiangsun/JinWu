@@ -15,10 +15,11 @@ from astropy.io import fits
 import numpy as np
 import pytest
 
-from jinwu.core.config import BATSurvey, FitConfig, SwiftBATSurveyConfig, UpperLimitConfig, instrument
-from jinwu.core.fit import _freeze_prepared_parameters
-from jinwu.core.pipeline import PipelineStage, StageResult
-from jinwu.core.time import Time
+from jinwu.instruments.config import BATSurvey, SwiftBATSurveyConfig, instrument
+from jinwu.settings import FitConfig, UpperLimitConfig
+from jinwu.integrations.xspec.prepare import _freeze_prepared_parameters
+from jinwu.workflows.pipeline import PipelineStage, StageResult
+from jinwu.time import Time
 import jinwu.swift.bat.survey as survey_module
 from jinwu.swift.bat.survey import (
     BATSurveyInput,
@@ -1064,7 +1065,7 @@ def test_survey_upper_limit_rechecks_profile_and_rejects_bad_status(tmp_path, mo
             )
             return SimpleNamespace(limits={"norm": point})
 
-    import jinwu.core.upperlimit as upperlimit_module
+    import jinwu.spectral.upperlimit as upperlimit_module
 
     monkeypatch.setitem(sys.modules, "xspec", fake_xspec)
     monkeypatch.setattr(survey_module, "PreparedSpectrum", lambda **kwargs: kwargs)

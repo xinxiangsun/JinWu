@@ -8,8 +8,8 @@ from astropy.io import fits
 import numpy as np
 import pytest
 
-from jinwu.core.pipeline import PipelineStatus, pipeline
-from jinwu.core.time import Time
+from jinwu.workflows.pipeline import PipelineStatus, pipeline
+from jinwu.time import Time
 from jinwu.gecam import GECAMConfig, GECAMInput, GECAMPipeline, extract_lightcurve
 from jinwu.gecam import backend
 

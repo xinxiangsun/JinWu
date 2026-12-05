@@ -7,15 +7,15 @@ from astropy.table import Table
 import numpy as np
 import pytest
 
-from jinwu.core import fit as fit_module
-from jinwu.core.source_analysis import (
+from jinwu.spectral import fit as fit_module
+from jinwu.workflows.source_analysis import (
     LightcurveProduct,
     SourceAnalysisConfig,
     SourceAnalysisInput,
     SourceAnalysisPipeline,
     SpectralObservation,
 )
-from jinwu.core.spectrum_prep import PreparedSpectrum
+from jinwu.spectral.spectrum_prep import PreparedSpectrum
 
 
 T0 = "2026-01-19T00:13:08.8249"
@@ -58,7 +58,7 @@ def test_lightcurve_rebasing_resume_and_zero_error(tmp_path):
 
 @pytest.mark.parametrize("unit, scale", [(u.ct / u.s, "linear"), (u.erg / u.cm**2 / u.s, "log")])
 def test_source_pipeline_bin_average_uses_exposure_and_reports_fit(tmp_path, monkeypatch, unit, scale):
-    from jinwu.core import plotstyle
+    from jinwu.plotting import plotstyle
 
     scales = []
     save = plotstyle.save_figure

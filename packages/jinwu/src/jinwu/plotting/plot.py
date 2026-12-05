@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-jinwu.core.plot
+jinwu.plotting.plot
 
 只负责绘图（plot-only）。本模块提供对 OGIP 数据的基础可视化：
 - PHA 能谱图（EP/WXT、Swift/BAT 等）
 - 光变曲线（支持单能段与多能段）
 
-与 jinwu.core.data / jinwu.core.io 的数据类和读取器配合使用：
+与 jinwu.ogip.data / jinwu.ogip.io 的数据类和读取器配合使用：
 - 接受 PhaData / LightcurveData 直接绘图；
 - 也可传入路径，内部自动读取并路由；
 - 一切筛选/切片/重采样逻辑请放在其他模块完成后再调用这里的绘图。

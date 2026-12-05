@@ -8,7 +8,7 @@ from astropy.table import Table
 import numpy as np
 import pytest
 
-from jinwu.core.time import Time
+from jinwu.time import Time
 from jinwu.gecam import GECAMConfig, GECAMInput, GECAMPipeline, backend, gecam_lightcurve_products
 from jinwu.gecam.analysis import _met_reference, prepare_gecam_spectra
 

@@ -146,7 +146,7 @@ jobs:
           wheel-env/bin/python -m pip install -q dist/jinwu-[0-9]*.whl
           wheel-env/bin/python - <<'PYTHON'
           from importlib.util import find_spec
-          from jinwu.core.utils import li_ma_snr
+          from jinwu.statistics.significance import li_ma_snr
           from jinwu.time import Time
           from jinwu.timing import txx
 
@@ -178,10 +178,13 @@ jobs:
           from pathlib import Path
           from packaging.requirements import Requirement
 
-          import jinwu.core
-          from jinwu.timing.trigger import TriggerDecider
+          from importlib.util import find_spec
+          from jinwu.lf import TriggerDecider
           from jinwu.lf.trigger import TriggerDecider as LFTriggerDecider
           assert TriggerDecider is LFTriggerDecider
+          assert all(find_spec(name) is None for name in (
+              "jinwu.core", "jinwu.lightcurve", "jinwu.background", "jinwu.spectrum", "jinwu.timing.trigger",
+          ))
           assert not {p for p in files("jinwu") if str(p).startswith("jinwu/")} & set(files("jinwu-lf"))
           import jinwu.ep.wxt.pipeline
           import jinwu.swift.bat.survey
@@ -196,7 +199,7 @@ jobs:
           core_specifier = next(req.specifier for req in ep_requires if req.name == "jinwu")
           assert "0.3.6" not in core_specifier and version("jinwu") in core_specifier
 
-          from jinwu.core import timescale
+          import jinwu.timing.timescale as timescale
           p = Path(inspect.getsourcefile(timescale))
           assert p.is_file(), f"wheel layout lost module file: {p}"
 

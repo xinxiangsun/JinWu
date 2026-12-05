@@ -11,7 +11,7 @@ UltraNest).  The BXA path lives in :mod:`jinwu.spectral.bxa_fit` and produces a
 log-evidence (``logZ``) per model, enabling rigorous Bayesian model comparison
 in addition to posterior sampling.
 
-The whole BXA surface is **lazily imported**: ``import jinwu.core`` never
+The whole BXA surface is **lazily imported**: ``import jinwu.spectral`` never
 requires ``bxa`` or HEASoft/PyXspec to be installed.  Dependencies are only
 touched when you actually run a ``method="bxa"`` fit.
 
@@ -79,7 +79,7 @@ already present.
 ``method`` vs ``backend``
 ~~~~~~~~~~~~~~~~~~~~~~~~~
 
-:class:`jinwu.core.FitConfig` carries two orthogonal selectors:
+:class:`jinwu.settings.FitConfig` carries two orthogonal selectors:
 
 ``method`` -- *how* the spectrum is inferred
     One of ``"mle"`` (maximum likelihood), ``"chain"`` (XSPEC MCMC), or
@@ -150,7 +150,7 @@ the process wait for the block to exit.
         result = fit_spectral(prepared, outdir="fit/bxa")
     # settings are back to whatever they were before the block
 
-**(4) Pipeline level** -- pass a :class:`jinwu.core.FitConfig` into the
+**(4) Pipeline level** -- pass a :class:`jinwu.settings.FitConfig` into the
 instrument config. WXT uses its instrument default when no method is supplied:
 
 .. code-block:: python
@@ -164,7 +164,7 @@ instrument config. WXT uses its instrument default when no method is supplied:
 .. note::
 
    ``model_name`` is deliberately **not** resolved from the global settings:
-   the packaged :class:`jinwu.core.FitConfig` default (``"tbabs*powerlaw"``)
+   the packaged :class:`jinwu.settings.FitConfig` default (``"tbabs*powerlaw"``)
    differs from ``fit_prepared``'s own hard-coded default, so pulling it from
    the global singleton would silently change existing behaviour.  Set
    ``model_name`` explicitly per call (or via ``fit_spectral``/pipeline config)
@@ -389,7 +389,7 @@ Statistic must be Poisson
     ``Fit.statMethod`` must be one of ``cstat`` / ``cash`` / ``pstat`` (BXA's
     allowed statistics).  Any other value raises ``ValueError`` before sampling
     starts.  ``stat_method`` defaults to the global
-    :class:`jinwu.core.FitConfig` ``statistic`` (``"cstat"``) via a ``None``
+    :class:`jinwu.settings.FitConfig` ``statistic`` (``"cstat"``) via a ``None``
     sentinel.
 
 No thread / process-shared parallelism

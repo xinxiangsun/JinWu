@@ -92,7 +92,7 @@ Python API
 
 .. code-block:: python
 
-   from jinwu.core.config import BATSurvey
+   from jinwu.instruments.config import BATSurvey
    from jinwu.swift.bat.survey import BATSurveyInput, BATSurveyPipeline
 
    job = BATSurveyInput(

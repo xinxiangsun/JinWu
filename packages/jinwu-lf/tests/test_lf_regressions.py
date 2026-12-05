@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
-from jinwu.core.xspec_session import xspec_session
+from jinwu.integrations.xspec.session import xspec_session
 from jinwu.lf import BackgroundSpectralPrior
 
 
@@ -45,7 +45,7 @@ def test_simulation_removes_input_background_before_response_scaling(tmp_path, m
 
 
 def test_background_posterior_rejects_unphysical_inputs_and_samples_latent_rate():
-    from jinwu.background.backprior import BackgroundCountsPosterior
+    from jinwu.lf.backprior import BackgroundCountsPosterior
     for args in [(-1, 1, .5), (1, 0, .5), (1, 1, 0), (np.nan, 1, .5)]:
         with pytest.raises(ValueError):
             BackgroundCountsPosterior(*args)
@@ -96,7 +96,7 @@ class TestTriggerDeciderTarget:
     """Verify that decide() propagates the target parameter correctly."""
 
     def test_decide_respects_target(self):
-        from jinwu.core.utils import BackgroundSimple, TriggerDecider
+        from jinwu.lf.trigger import BackgroundSimple, TriggerDecider
 
         bg = BackgroundSimple(area_ratio=1.0, t_off_ref=1.0, n_off_ref=1)
         # Single bin: n_on=15, n_off=1, alpha=1.0 → SNR ≈ 3.83

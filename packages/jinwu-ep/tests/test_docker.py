@@ -5,7 +5,7 @@ import subprocess
 
 import pytest
 
-from jinwu.core import DockerMount, DockerRunner
+from jinwu.integrations.docker import DockerMount, DockerRunner
 from jinwu.ep import FXTDockerRunner, LocalDockerConfig, WXTDockerRunner
 from jinwu.ep.docker import _INITIALIZE
 

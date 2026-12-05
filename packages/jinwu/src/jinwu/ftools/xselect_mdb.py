@@ -8,7 +8,7 @@ This module provides:
 Caching: by default an in-memory cache is used keyed by file path and mtime. Optionally a
 persistent cache file (pickle) can be used via `cache_path`.
 
-This is a lightweight, dependency-free implementation intended for use by `jinwu.core.xselect`.
+This is a lightweight, dependency-free implementation intended for use by `jinwu.integrations.xselect`.
 """
 from __future__ import annotations
 

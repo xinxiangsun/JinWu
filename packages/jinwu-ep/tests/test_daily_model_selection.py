@@ -1,6 +1,6 @@
 """Regression checks for the daily XSPEC comparison without PyXspec."""
 
-from jinwu.core.fit import (
+from jinwu.spectral.model_comparison import (
     _candidate_is_well_constrained,
     _choose_xray_model,
     calculate_model_fit_metrics,

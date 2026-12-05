@@ -20,7 +20,7 @@ import pytest
 from jinwu.gw.alert import _event_from_notice, _validate_http_url
 from jinwu.gw.gracedb import GraceDBClient
 from jinwu.gw.models import scalar_time
-from jinwu.core.time import Time
+from jinwu.time import Time
 
 
 def _fake_resolution(monkeypatch, address: str):

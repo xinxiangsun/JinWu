@@ -13,7 +13,7 @@ and sky map plotting with support for ligo.skymap style projections.
 视场可视化和支持 ligo.skymap 风格投影的天图绘制。
 """
 
-from ...core.time import Time
+from ...time import Time
 from astropy.coordinates import SkyCoord, get_sun, get_body
 import astropy.units as u
 from pathlib import Path

@@ -1,4 +1,4 @@
-from jinwu.core.instruments import Catalog, DataFile, Manifest, SpectrumBundle
+from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle
 
 
 def test_catalog_orders_fxt_pairs_and_skips_ineligible_members(tmp_path):

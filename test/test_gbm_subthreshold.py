@@ -13,7 +13,7 @@ from astropy.coordinates import SkyCoord
 from astropy.table import QTable
 import pytest
 
-from jinwu.core.time import Time
+from jinwu.time import Time
 from jinwu.fermi.gbm.subthreshold import (
     GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchPipeline,
     estimate_candidate_far, calibration_from_searches,
@@ -57,7 +57,7 @@ def test_point_map_conflict_and_input_time(tmp_path):
 
 
 def test_fermi_time_includes_leap_seconds_independent_of_gdt():
-    from jinwu.core.time import TimeFermi
+    from jinwu.time import TimeFermi
     from astropy.time import Time as AstroTime
     epoch = AstroTime(TimeFermi.epoch_val, scale=TimeFermi.epoch_scale)
     target = AstroTime('2017-08-17T12:41:04.429126', scale='utc')
@@ -274,7 +274,7 @@ def test_prepared_roundtrip_and_pipeline_code_dependencies(tmp_path):
     restored = PreparedSearchData.open(path)
     assert restored.detectors == ("n0",) and np.array_equal(restored.counts, prepared.counts)
     pipe = GBMTargetedSearchPipeline(job(tmp_path))
-    from jinwu.core.time import TimeFermi
+    from jinwu.time import TimeFermi
 
     time_source = Path(getfile(TimeFermi))
     for stage in pipe.stages:

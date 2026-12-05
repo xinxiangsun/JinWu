@@ -25,7 +25,7 @@ is `False`).
 ## BAT+XRT GRB pipeline (`jinwu.swift.grb`)
 
 Resumable per-GRB pipeline ported from the `swift_highz_grb` research
-workflow, registered as `"swift.grb"` and built on `jinwu.core.pipeline`:
+workflow, registered as `"swift.grb"` and built on `jinwu.workflows.pipeline`:
 
 ```
 catalog → download → {lightcurve, prompt, galactic_absorption, bblocks}
@@ -46,21 +46,21 @@ catalog → download → {lightcurve, prompt, galactic_absorption, bblocks}
 - **prompt** — strict prompt-stage judgment (XRT start inside the absolute
   BAT T90 window); missing inputs yield `UNDECIDED`.
 - **galactic_absorption** — weighted Galactic N_H via
-  `jinwu.core.galactic.resolve_galactic_absorption` (cached per workspace).
+  `jinwu.spectral.galactic.resolve_galactic_absorption` (cached per workspace).
 - **bblocks** — Bayesian blocks on XRT source/background events (WT per-GTI,
   PC per observation, GTI fallback), Li-Ma significance with SRCAREA/BGAREA
   alpha, and low-SNR merging.  An absent area scale stops that segment rather
   than assuming alpha = 1.
 - **spectra** — XSELECT source/background PHA per segment (right edge +ε),
   `grppha_hsp` grouping with interval0 RMF/ARF links.
-- **fit** — `jinwu.core.fit.fit_prepared` per segment with the research
+- **fit** — `jinwu.spectral.fit.fit_prepared` per segment with the research
   model `tbabs*ztbabs*cflux*powerlaw`, frozen Galactic N_H, catalog redshift
   (requires a HEASoft/PyXspec environment).
 - **report** — `grb_summary.json`, `summary.txt`, and
   `spectral_parameters.csv`; the optional overlay is written as a separate
   report NPZ/PNG and never rewrites the lightcurve-stage NPZ.
 
-`SwiftGRB` in `jinwu.core.config` is the public preset.  Its BAT Burst
+`SwiftGRB` in `jinwu.instruments.config` is the public preset.  Its BAT Burst
 Analyser product is `SNR5_sinceT0:BATBand` and **BATBand is 15--50 keV**;
 that product band is distinct from Swift/BAT's 15--150 keV instrument range.
 XRT fitting uses 0.3--10 keV, C-stat (reported as W-stat when a Poisson
@@ -83,8 +83,8 @@ python -m jinwu.swift.grb --root ~/research/swift_highz_grb/output --grb 050904 
 Python API:
 
 ```python
-from jinwu.core.config import SwiftGRB
-from jinwu.core.pipeline import pipeline
+from jinwu.instruments.config import SwiftGRB
+from jinwu.workflows.pipeline import pipeline
 from jinwu.swift.grb import SwiftGRBInput
 
 result = pipeline(
@@ -104,7 +104,7 @@ result = pipeline(
 ```
 
 ```python
-from jinwu.core.config import BATSurvey
+from jinwu.instruments.config import BATSurvey
 from jinwu.swift.bat.survey import BATSurveyInput, BATSurveyPipeline
 
 job = BATSurveyInput(

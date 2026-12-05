@@ -2019,7 +2019,7 @@ def single_response(
     The output is post-processed for the two consumers of this file:
 
     - PyXspec ``fakeit`` requires the OGIP "SPECRESP MATRIX" name, while
-      ``jinwu.core.io.read_rmf`` requires the legacy "MATRIX" name: keep the
+      ``jinwu.ogip.io.read_rmf`` requires the legacy "MATRIX" name: keep the
       latter, ``fakeit`` accepts both.
     - jinwu maps ``fakeit`` output channels (1-based) through the response
       EBOUNDS CHANNEL column, so stored 0-based channels are renumbered.

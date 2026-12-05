@@ -1,7 +1,7 @@
 计数实验显著性（SNR）
 =============================================
 
-``jinwu.core.snr`` provides five cases from Vianello (2018) and the matching
+``jinwu.statistics.significance.snr`` provides five cases from Vianello (2018) and the matching
 ``gv_significance`` source. The method is selected explicitly; rates and net
 counts must not be passed as ON total counts.
 
@@ -74,7 +74,7 @@ The main source equations are preserved, including the default SciPy
 one-dimensional systematic optimization, initial k=0 and tolerance 1e-3.
 
 The existing scalar ``li_ma_snr`` implementation is unchanged and remains
-available from ``jinwu.core.utils`` and the historical lightcurve wrapper.
+available from ``jinwu.statistics.significance``.
 Plain and fixed-adjustment PP reuse it. Its analytic zero-count limits
 replace upstream's 1e-25 padding; the tiny numerical differences are recorded
 in the source-equivalence evidence. The new ``snr`` API validates inputs more

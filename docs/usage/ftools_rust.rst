@@ -55,7 +55,7 @@ Rust 是可选后端
 ---------------
 
 ``jinwurs`` 当前提供重分箱底层加速接口，Python 分发和构建源码位于 ``packages/jinwurs``。
-核心适配见 :mod:`jinwu.core.rebin_rs`，缺少扩展时该入口抛出 ImportError，不自动回退；应核对两种实现的语义一致性，
+核心适配见 :mod:`jinwu.timing.rebin_rs`，缺少扩展时该入口抛出 ImportError，不自动回退；应核对两种实现的语义一致性，
 不要把性能优化当成算法校准。
 
 .. code-block:: bash

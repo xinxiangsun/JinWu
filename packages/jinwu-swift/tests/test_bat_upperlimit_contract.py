@@ -6,13 +6,13 @@ import astropy.units as u
 import numpy as np
 import pytest
 
-from jinwu.core.config import BATSurvey
-from jinwu.core.upperlimit import (
+from jinwu.instruments.config import BATSurvey
+from jinwu.spectral.upperlimit import (
     CountTemplateModel,
-    OneSidedLevel,
     UpperLimitObservation,
     estimate_upper_limit,
 )
+from jinwu.statistics.upperlimit import OneSidedLevel
 from jinwu.swift.bat.survey import (
     BATSurveySensitivityAdapter,
     SurveyRatePoint,

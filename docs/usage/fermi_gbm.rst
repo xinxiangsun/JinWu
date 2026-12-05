@@ -115,7 +115,7 @@ Exit codes: ``0`` = completed, ``2`` = finished with
 Python API
 ~~~~~~~~~~~~
 
-The :class:`jinwu.core.config.GBMContinuous` preset carries the
+The :class:`jinwu.instruments.config.GBMContinuous` preset carries the
 instrument configuration; analysis parameters (detector angle limits,
 background windows, photon-index grid, energy band, significance
 threshold, …) are centralised in ``GBMAnalysisConfig`` and can be

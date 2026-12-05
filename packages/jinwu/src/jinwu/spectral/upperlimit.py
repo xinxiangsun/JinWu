@@ -1405,7 +1405,7 @@ def estimate_upper_limit(
         config=_json_safe(asdict(policy)),
         observations=[_observation_summary(item) for item in prepared],
         provenance={
-            "calculator": "jinwu.core.upperlimit.estimate_upper_limit",
+            "calculator": "jinwu.spectral.upperlimit.estimate_upper_limit",
             "random_seed": int(seed),
             "model": _json_safe(model_info["metadata"]),
             "response_folding": policy.response_folding,

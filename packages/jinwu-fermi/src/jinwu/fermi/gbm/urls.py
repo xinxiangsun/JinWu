@@ -1,8 +1,4 @@
-"""GBM 任务数据 URL / 下载辅助（自 jinwu.core.utils 移植，0.2.0）。
-
-Fermi/GBM 属于可选仪器包，任务数据相关的 URL 生成不应放在核心包
-``jinwu.core.utils``（核心层不应内置单仪器逻辑）。原位置保留弃用垫片。
-"""
+"""GBM 任务数据 URL / 下载辅助。"""
 
 from __future__ import annotations
 

@@ -16,5 +16,4 @@ from jinwu.lf import load_counts_npz, load_on_off_lightcurve
 
 EP/WXT 背景模板可通过 `importlib.resources.files("jinwu.lf")` 访问。
 
-旧的 `jinwu.background`、`jinwu.lightcurve`、`jinwu.spectrum`、
-`jinwu.timing.trigger`、`jinwu.core.lf`、`jinwu.core.redshift` 导入可在安装本包后使用。
+从 0.3.x 升级时，将背景先验、模拟、触发与红移外推的旧导入改为 `jinwu.lf`。

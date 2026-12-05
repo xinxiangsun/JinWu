@@ -42,10 +42,10 @@ from astropy.io import fits
 from astropy.stats import bayesian_blocks
 from astropy.time import Time, TimeDelta
 
-from ...core.config import InstrumentConfig, SwiftGRB
-from ...core.fit import fit_prepared
-from ...core.galactic import resolve_galactic_absorption
-from ...core.pipeline import (
+from ...instruments.config import InstrumentConfig, SwiftGRB
+from ...integrations.xspec.fit import fit_prepared
+from ...spectral.galactic import resolve_galactic_absorption
+from ...workflows.pipeline import (
     InstrumentPipeline,
     PipelineInput,
     PipelineStage,
@@ -54,10 +54,10 @@ from ...core.pipeline import (
     module_source_path,
     register_pipeline,
 )
-from ...core.products import safe_filename_token, write_json
-from ...core.spectrum_prep import PreparedSpectrum
-from ...core.utils import li_ma_snr
-from ...core.xselect import XSelectRunResult, extract_products_with_xselect
+from ...utils.provenance import safe_filename_token, write_json
+from ...spectral.spectrum_prep import PreparedSpectrum
+from ...statistics.significance import li_ma_snr
+from ...integrations.xselect import XSelectRunResult, extract_products_with_xselect
 from ...ftools.grppha_hsp import grppha_hsp
 from .._parsing import coerce_float
 
@@ -894,29 +894,29 @@ class SwiftGRBPipeline(InstrumentPipeline[SwiftGRBInput, SwiftGRBResult]):
             raise FileNotFoundError(f"sample workspace root does not exist: {root}")
 
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
-        from ...core import fit, galactic, pipeline as core_pipeline, products, spectrum_prep, utils, xselect
-        from ...ftools import grppha_hsp
+        from ...ftools import grppha_hsp as grouping
+        from ...instruments import config as instrument_config
+        from ...integrations import xselect
+        from ...integrations.xspec import fit
+        from ...plotting import plotstyle
+        from ...spectral import galactic, spectrum_prep
+        from ...statistics import significance
+        from ...utils import provenance
+        from ...workflows import pipeline
 
-        core = {
-            "pipeline.py": module_source_path(core_pipeline),
-            "galactic.py": module_source_path(galactic),
-            "products.py": module_source_path(products),
-            "spectrum_prep.py": module_source_path(spectrum_prep),
-            "utils.py": module_source_path(utils),
-            "xselect.py": module_source_path(xselect),
-            "fit.py": module_source_path(fit),
-            "grppha_hsp.py": module_source_path(grppha_hsp),
-        }
-        dependencies: dict[str, tuple[Path, ...]] = {
-            "catalog": (core["pipeline.py"],),
-            "download": (),
-            "galactic_absorption": (core["galactic.py"], core["utils.py"]),
-            "lightcurve": (),
-            "prompt": (),
-            "bblocks": (core["utils.py"],),
-            "spectra": (core["xselect.py"], core["grppha_hsp.py"]),
-            "fit": (core["fit.py"], core["spectrum_prep.py"]),
-            "report": (core["products.py"],),
+        provenance_path = module_source_path(provenance)
+        config_path = module_source_path(instrument_config)
+
+        dependencies = {
+            "catalog": (module_source_path(pipeline), provenance_path),
+            "download": (config_path, provenance_path),
+            "galactic_absorption": (module_source_path(galactic), config_path, provenance_path),
+            "lightcurve": (module_source_path(plotstyle),),
+            "prompt": (provenance_path,),
+            "bblocks": (module_source_path(significance), config_path, provenance_path),
+            "spectra": (module_source_path(xselect), module_source_path(grouping), config_path, provenance_path),
+            "fit": (module_source_path(fit), module_source_path(spectrum_prep), config_path, provenance_path),
+            "report": (provenance_path,),
         }
         return dependencies.get(stage.name, ())
 
@@ -1409,7 +1409,7 @@ class SwiftGRBPipeline(InstrumentPipeline[SwiftGRBInput, SwiftGRBResult]):
         spectral: Mapping[str, Any] | None = None,
     ) -> None:
         """Research figure (flux / N_H / Gamma panels); empty panels are dropped."""
-        from ...core.plotstyle import PALETTE, apply_style, save_figure
+        from ...plotting.plotstyle import PALETTE, apply_style, save_figure
 
         apply_style()
         import matplotlib.pyplot as plt

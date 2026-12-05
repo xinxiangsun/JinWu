@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from jinwu.core.data import LightcurveData
-from jinwu.core.products import NetLightcurve, load_net_lightcurve, save_net_lightcurve
-from jinwu.core.temporal_fit import fit_binned_lightcurve
+from jinwu.ogip.data import LightcurveData
+from jinwu.workflows.products import NetLightcurve, load_net_lightcurve, save_net_lightcurve
+from jinwu.timing.temporal_fit import fit_binned_lightcurve
 from jinwu.ep.daily_lightcurve import fit_daily_lightcurve
 
 

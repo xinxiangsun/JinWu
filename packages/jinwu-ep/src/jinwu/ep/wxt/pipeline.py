@@ -1495,12 +1495,9 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
         """声明各阶段依赖的核心源码文件，用于阶段缓存失效指纹（AUD-01）。
 
-        旧实现用 ``Path(__file__).resolve().parents[2] / "core"`` 拼接路径，
-        monorepo 拆分后该路径指向不存在的 ``packages/jinwu-ep/src/jinwu/core/``，
-        指纹退化为常量、核心算法改动永不触发缓存失效。现改为"导入真实模块 +
-        ``inspect.getsourcefile``"定位实际加载的源文件（与 Swift GRB/BAT 一致），
-        editable 与 wheel 安装均正确；声明了但不存在的文件由基类
-        ``_stage_code_fingerprint`` 显式报错。
+        通过 ``inspect.getsourcefile`` 定位实际加载的模块，兼容 editable 和
+        wheel 安装。声明了但不存在的文件由基类 ``_stage_code_fingerprint``
+        显式报错。
 
         声明以各阶段实际执行路径为准（含函数内延迟导入）：
         - duration 依赖 timescale 的持续时间估计与 binning 的重叠分配；

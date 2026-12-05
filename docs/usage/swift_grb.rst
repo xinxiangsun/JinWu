@@ -8,7 +8,7 @@ Swift BAT + XRT GRB 流程
 Burst Analyser products together with XRT data.  It is a resumable,
 per-GRB pipeline ported from the ``swift_highz_grb`` research workflow,
 registered as ``"swift.grb"`` and built on the generic
-:mod:`jinwu.core.pipeline` machinery: stage outputs are cached in a
+:mod:`jinwu.workflows.pipeline` machinery: stage outputs are cached in a
 workspace manifest, so reruns pick up at the first incomplete stage.
 
 Installation
@@ -44,14 +44,14 @@ Stages
 * **prompt** — strict prompt-stage judgment (XRT start inside the absolute
   BAT T90 window); missing inputs yield ``UNDECIDED``.
 * **galactic_absorption** — weighted Galactic N_H via
-  ``jinwu.core.galactic.resolve_galactic_absorption``, cached per workspace.
+  ``jinwu.spectral.galactic.resolve_galactic_absorption``, cached per workspace.
 * **bblocks** — Bayesian blocks on XRT source/background events (WT
   per-GTI, PC per observation, GTI fallback), Li-Ma significance with
   SRCAREA/BGAREA alpha, and low-SNR segment merging.  A missing area scale
   stops that segment instead of assuming alpha = 1.
 * **spectra** — XSELECT source/background PHA per segment, grouped with
   ``grppha_hsp`` and linked to the interval-0 RMF/ARF.
-* **fit** — :func:`jinwu.core.fit.fit_prepared` per segment with the
+* **fit** — :func:`jinwu.spectral.fit.fit_prepared` per segment with the
   research model ``tbabs*ztbabs*cflux*powerlaw`` and frozen Galactic
   N_H (HEASoft/PyXspec required).
 * **report** — ``grb_summary.json``, ``summary.txt`` and
@@ -105,14 +105,14 @@ The CLI works against a research-style workspace:
 Python API
 ~~~~~~~~~~~~
 
-The :class:`jinwu.core.config.SwiftGRB` preset carries the instrument
+The :class:`jinwu.instruments.config.SwiftGRB` preset carries the instrument
 configuration; the input dataclass is
 :class:`jinwu.swift.grb.SwiftGRBInput`:
 
 .. code-block:: python
 
-   from jinwu.core.config import SwiftGRB
-   from jinwu.core.pipeline import pipeline
+   from jinwu.instruments.config import SwiftGRB
+   from jinwu.workflows.pipeline import pipeline
    from jinwu.swift.grb import SwiftGRBInput
 
    result = pipeline(

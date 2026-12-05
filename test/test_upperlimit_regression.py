@@ -10,20 +10,20 @@ import numpy as np
 import pytest
 from scipy.integrate import quad
 
-from jinwu.core import rapid_xmm_upper_limit
+from jinwu.statistics.upperlimit import rapid_xmm_upper_limit
 
-from jinwu.core.config import instrument
-from jinwu.core.upperlimit import (
+from jinwu.instruments.config import instrument
+from jinwu.spectral.upperlimit import (
     DEFAULT_CHAIN_LEVELS,
     DEFAULT_ONE_SIDED_CHAIN_LEVELS,
     CountTemplateModel,
     DetectionSensitivity,
-    OneSidedLevel,
     UpperLimit,
     UpperLimitObservation,
     estimate_upper_limit,
 )
-import jinwu.core.upperlimit as upperlimit
+from jinwu.statistics.upperlimit import OneSidedLevel
+import jinwu.spectral.upperlimit as upperlimit
 
 
 def _write_chain(path):
@@ -305,7 +305,7 @@ def test_fakeit_pha_reader_aligns_ebounds_by_channel(tmp_path):
 
 
 def test_fakeit_pha_reader_falls_back_to_response_ebounds(monkeypatch, tmp_path):
-    import jinwu.core.io as io
+    import jinwu.ogip.io as io
 
     monkeypatch.setattr(
         io,

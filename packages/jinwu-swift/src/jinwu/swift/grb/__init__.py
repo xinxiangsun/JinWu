@@ -4,7 +4,7 @@ Ported from the ``swift_highz_grb`` research workflow: catalog merging with
 redshift priority selection, Burst Analyser ingestion with BadBin handling,
 per-GRB flux lightcurve products, strict prompt-stage classification,
 Bayesian-block time-resolved spectroscopy, and XSPEC fitting through
-``jinwu.core.fit.fit_prepared``.
+``jinwu.integrations.xspec.fit.fit_prepared``.
 
 The concrete pipeline is registered as ``"swift.grb"`` via
 ``jinwu.instruments`` entry points.

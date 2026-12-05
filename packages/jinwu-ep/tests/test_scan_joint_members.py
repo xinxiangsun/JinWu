@@ -2,8 +2,8 @@ from dataclasses import replace
 
 import pytest
 
-from jinwu.core import spectrum_prep
-from jinwu.core.instruments import Catalog, DataFile, Manifest, SpectrumBundle
+from jinwu.spectral import spectrum_prep
+from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle
 
 
 @pytest.mark.parametrize("selected_ready", [True, False])

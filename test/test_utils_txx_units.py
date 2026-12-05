@@ -1,11 +1,11 @@
 """
-Tutorial-style tests for jinwu.core.utils and jinwu.core.units
+Tutorial-style tests for significance, error and photometry utilities
 ================================================================================
 
 --- 中文说明 ---
 本文件包含三个部分：
-  Part 1: jinwu.core.utils — 信噪比、误差转换、文件解压等工具函数测试
-  Part 3: jinwu.core.units — 星等/流量转换、滤光片系统测试
+  Part 1: significance, error and compression utilities — 信噪比、误差转换、文件解压等工具函数测试
+  Part 3: jinwu.photometry — 星等/流量转换、滤光片系统测试
 
 每个测试函数包含中英双语 docstring 和行内注释，可作为 API 教程阅读。
 所有测试可直接运行：
@@ -13,8 +13,8 @@ Tutorial-style tests for jinwu.core.utils and jinwu.core.units
 
 --- English ---
 This file has three parts:
-  Part 1: jinwu.core.utils — SNR, error conversion, file decompression utilities
-  Part 3: jinwu.core.units — magnitude/flux conversion, filter system
+  Part 1: significance, error and compression utilities — SNR, error conversion, file decompression utilities
+  Part 3: jinwu.photometry — magnitude/flux conversion, filter system
 
 Every test function has bilingual (Chinese+English) docstrings and inline
 comments and can be read as an API tutorial.  Run with:
@@ -27,7 +27,6 @@ import gzip
 import os
 import shutil
 import tempfile
-import warnings
 from pathlib import Path
 from typing import Optional
 
@@ -35,20 +34,16 @@ import numpy as np
 import pytest
 
 # =============================================================================
-# Part 1 — jinwu.core.utils
+# Part 1 — significance, error and compression utilities
 # =============================================================================
 
-from jinwu.core.utils import (
-    li_ma_snr,
-    flux_err_from_log10,
-    get_asym_err,
-    gunzip,
-    extract_all_gz_recursive,
-)
+from jinwu.integrations.xspec.results import flux_err_from_log10, get_asym_err
+from jinwu.statistics.significance import li_ma_snr
+from jinwu.utils.compression import extract_all_gz_recursive, gunzip
 
 try:  # 0.2.0 起 generate_download_url 移植到 jinwu-fermi（可选包）
     from jinwu.fermi.gbm import generate_download_url
-except ImportError:  # 无 fermi extra 时仍可测核心垫片的弃用告警
+except ImportError:  # 无 fermi extra 时跳过 GBM URL 测试
     generate_download_url = None
 
 
@@ -380,30 +375,6 @@ class TestGenerateDownloadUrl:
         assert "01" in url1
         assert "12" in url2
 
-    def test_core_shim_warns_and_delegates(self):
-        """
-        Test the deprecated core.utils shim warns and delegates to jinwu.fermi.
-
-        测试核心包垫片发出 DeprecationWarning 并委托新实现（需 fermi extra）。
-        """
-        if generate_download_url is None:
-            pytest.skip("jinwu-fermi extra not installed")
-        import warnings
-        from astropy.time import Time
-
-        from jinwu.core.utils import generate_download_url as shim
-
-        t = Time("2024-06-15T12:00:00", format="isot")
-        with warnings.catch_warnings(record=True) as caught:
-            warnings.simplefilter("always")
-            url = shim(t)
-
-        assert any(issubclass(w.category, DeprecationWarning) for w in caught), (
-            "core shim should emit DeprecationWarning"
-        )
-        assert url == generate_download_url(t), "shim must delegate to the new home"
-
-
 # ---------------------------------------------------------------------------
 # 1d. get_asym_err — XSPEC 参数非对称误差提取
 #     / Extract asymmetric errors from XSPEC parameters
@@ -647,13 +618,13 @@ class TestGunzip:
 
 
 # =============================================================================
-# Part 2 — jinwu.core.units
+# Part 2 — jinwu.photometry
 # =============================================================================
 
 from astropy import units as u
 from astropy import constants as const
 
-from jinwu.core.units import (
+from jinwu.photometry import (
     FilterInfo,
     Magnitude,
     magnitude_to_flux,

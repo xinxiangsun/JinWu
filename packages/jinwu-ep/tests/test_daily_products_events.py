@@ -10,8 +10,8 @@ from astropy.io import fits
 import numpy as np
 import pytest
 
-from jinwu.core.products import load_net_lightcurve
-from jinwu.core.time import Time
+from jinwu.workflows.products import load_net_lightcurve
+from jinwu.time import Time
 from jinwu.ep import daily_products
 from jinwu.ep.daily import main
 from jinwu.ftools import ftgrouppha

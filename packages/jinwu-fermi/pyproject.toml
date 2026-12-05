@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-fermi"
-version = "0.3.11"
+version = "0.4.0"
 description = "Fermi/GBM instrument support for the jinwu analysis toolkit."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -13,7 +13,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.3,<0.4",
+    "jinwu>=0.4.0,<0.5",
     "astro-gdt>=2.2",
     "astro-gdt-fermi>=2.2",
     "requests>=2.25",
@@ -32,7 +32,7 @@ classifiers = [
 
 [project.optional-dependencies]
 search = ["healpy>=1.17", "astropy-healpix>=1.0", "rich>=13", "PyYAML>=6"]
-# Reuse JinWu's existing flat/multi-order probability-map reader (jinwu.core.skymap).
+# Reuse JinWu's existing flat/multi-order probability-map reader (jinwu.localization.skymap).
 # Only astropy-healpix is needed; no longer depends on jinwu-gw (breaks the
 # former jinwu-fermi <-> jinwu-gw dependency cycle).
 search-skymap = ["astropy-healpix>=1.0"]

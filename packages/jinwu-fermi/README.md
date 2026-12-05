@@ -20,7 +20,7 @@ Import as `jinwu.fermi`, e.g. `from jinwu.fermi.gbm import GBMObservation`.
 ## GBM 连续数据单目标管线 (`jinwu.fermi.gbm.pipeline`)
 
 可恢复的单目标 Fermi/GBM 连续数据（continuous/TTE）分析管线，注册为 `"fermi.gbm"`
-，构建于 `jinwu.core.pipeline`，阶段图：
+，构建于 `jinwu.workflows.pipeline`，阶段图：
 
 ```
 preflight → coverage → detectors → download → windows
@@ -48,7 +48,7 @@ preflight → coverage → detectors → download → windows
   1-based CHANNEL 重编号与 `MATRIX` EXTNAME 后处理，并通过 `read_ogip_products`
   一致性校验。
 - **fit** — 逐探测器组（nai/bgo）× 光子指数网格（2.0 主值 + 1.5/2.5 敏感性）用
-  `jinwu.core.upperlimit.estimate_upper_limit` 做固定谱形幂律剖面。源区计数仍按
+  `jinwu.spectral.upperlimit.estimate_upper_limit` 做固定谱形幂律剖面。源区计数仍按
   Poisson 处理，BAK 的 `STAT_ERR`（以及显式协方差扩展）作为 Gaussian 背景 nuisance
   进入 profile；不会默认加入未经校准的 5% 系统误差，也不会把同一误差再转换成
   分数系统学。结果同时写出 `observed_upper_bound` 和独立的
@@ -74,8 +74,8 @@ python -m jinwu.fermi.gbm.pipeline Mrk421 \
 Python API：
 
 ```python
-from jinwu.core.config import GBMContinuous
-from jinwu.core.pipeline import pipeline
+from jinwu.instruments.config import GBMContinuous
+from jinwu.workflows.pipeline import pipeline
 from jinwu.fermi.gbm import GBMPipelineInput
 
 result = pipeline(
@@ -90,7 +90,7 @@ result = pipeline(
 print(result.science_status, result.science_result, result.products["report"])
 ```
 
-`GBMContinuous` 是 `jinwu.core.config` 中的公开预设，分析参数（探测器角度上限、背景窗、
+`GBMContinuous` 是 `jinwu.instruments.config` 中的公开预设，分析参数（探测器角度上限、背景窗、
 光子指数网格、能段、显著性阈值等）集中在 `GBMAnalysisConfig`，可通过关键字直接覆盖，
 如 `GBMContinuous(lc_bin_s=0.5, response_backend="gbm_drm_gen")`。中断后重跑同一命令即从
 工作区 `.pipeline/` manifest 断点恢复。

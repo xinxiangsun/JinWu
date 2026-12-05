@@ -23,7 +23,7 @@
 ``jinwu.integrations`` 管理 HEASoft、XSELECT 等外部程序，以及 PyXspec 的会话、准备、执行与产物。
 MLE 和 BXA 共用 PyXspec 的谱与模型准备，并各自配置统计量、误差或后验采样。
 ``jinwu.workflows`` 编排流程与共享产物，``jinwu.plotting`` 提供绘图和样式。
-仪器扫描与配置入口位于 ``jinwu.instruments``，通用设置与序列化工具留在 ``jinwu.core``。
+仪器扫描与配置入口位于 ``jinwu.instruments``，通用设置和序列化工具分别位于 ``jinwu.settings`` 与 ``jinwu.utils.provenance``。
 
 一般源模型放共享层；仅仪器专属的前向或校准模型属于任务包。
 优先复用成熟科学实现，通过显式适配接入；替换算法需说明数值、性能或科学收益。

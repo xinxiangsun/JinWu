@@ -255,7 +255,7 @@ def test_tapipeline_accepts_named_target_settings(tmp_path):
 
 
 def test_named_analysis_resumes_through_event_file_with_configured_output(tmp_path):
-    from jinwu.core.products import jsonable
+    from jinwu.utils.provenance import jsonable
     from jinwu.ep import TApipeline
     from jinwu.ep.daily import main
 
@@ -323,8 +323,8 @@ def test_product_stage_preserves_failed_attempt_and_checks_cache(tmp_path, monke
 
 
 def test_public_wxt_pipeline_factory_constructs_pointing_pipeline(tmp_path):
-    from jinwu.core.config import WXT
-    from jinwu.core.pipeline import pipeline
+    from jinwu.instruments.config import WXT
+    from jinwu.workflows.pipeline import pipeline
     from jinwu.ep.wxt import WXTPointingInput, WXTPointingPipeline
 
     inputs = WXTPointingInput(target_id="EPexample", root=tmp_path, ra_deg=1, dec_deg=2,

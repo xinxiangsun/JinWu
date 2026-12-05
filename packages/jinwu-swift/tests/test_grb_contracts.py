@@ -8,7 +8,7 @@ import tarfile
 import numpy as np
 import pytest
 
-from jinwu.core.config import SwiftGRB, instrument
+from jinwu.instruments.config import SwiftGRB, instrument
 from jinwu.swift.bat.survey import _float as survey_float
 from jinwu.swift.grb.pipeline import (
     _alpha_from_area_file,

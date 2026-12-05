@@ -7,9 +7,9 @@ from astropy.coordinates import SkyCoord
 import numpy as np
 import pytest
 
-from jinwu.core.config import instrument
-from jinwu.core.time import Time
-from jinwu.core.upperlimit import (
+from jinwu.instruments.config import instrument
+from jinwu.time import Time
+from jinwu.spectral.upperlimit import (
     CountTemplateModel,
     UpperLimitObservation,
     profile_source_amplitude,

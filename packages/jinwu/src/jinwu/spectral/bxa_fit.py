@@ -18,7 +18,7 @@ Key technical constraints honoured here (see the approved plan):
   ``mkdir(parents=True, exist_ok=True)`` before the solver is constructed.
 
 All ``bxa`` / ``xspec`` imports are lazy, so importing this module (and
-therefore ``jinwu.core``) never requires BXA or HEASoft to be installed.
+therefore ``jinwu.spectral``) never requires BXA or HEASoft to be installed.
 """
 
 import json

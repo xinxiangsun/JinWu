@@ -209,7 +209,7 @@ Python 的 ``TApipeline.run`` 和 ``observe`` 接受 ``remote_config``。
 扩展边界
 --------
 
-通用分析由 ``jinwu.core`` 提供。通用分阶段基类是 ``InstrumentPipeline``，
+通用分析入口见 :doc:`../compatibility`。通用分阶段基类是 ``InstrumentPipeline``，
 ``SourceAnalysisPipeline`` 消费已归约的 OGIP 谱和带单位光变，复用
 ``fit_prepared``、``fit_binned_lightcurve`` 与 ``plotstyle``。
 EP 的源级入口也调用这些共享拟合与绘图接口。EP 插件负责观测查找、时间基准、

@@ -4,7 +4,7 @@
 本版本以有符号累计净计数定义时标，保留显式观测窗口、背景变换与 Koshut 误差状态。
 先核查共同连续 GTI、时间零点与 alpha，再查看分块、累计曲线、窗口和未跨越阈值。
 
-``timescale.compute(method="aanda")`` and ``jinwu.core.ops.txx`` retain their
+``timescale.compute(method="aanda")`` and ``jinwu.timing.timescale.txx`` retain their
 public route and result shapes. The corrected implementation is identified by
 ``implementation_version="extras_timewarp_reference_edges_signed_koshut_onoff_v4"``. This is an
 algorithm correction; it deliberately changes scientific results and error

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from jinwu.core.galactic import load_galactic_absorption_cache
+from jinwu.spectral.galactic import load_galactic_absorption_cache
 from jinwu.ep import ta, ta_prepared
 from jinwu.ep.fxt import FXTInput
 

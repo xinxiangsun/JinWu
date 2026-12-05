@@ -7,9 +7,9 @@ Verifies numerical identity between `ops.rebin_lightcurve()` and
 import numpy as np
 import pytest
 
-from jinwu.core.data import LightcurveData
-from jinwu.core.ops import rebin_lightcurve
-from jinwu.core.rebin_rs import rebin_lightcurve_rs, _HAS_RUST
+from jinwu.ogip.data import LightcurveData
+from jinwu.timing.binning import rebin_lightcurve
+from jinwu.timing.rebin_rs import rebin_lightcurve_rs, _HAS_RUST
 
 
 def make_lc(

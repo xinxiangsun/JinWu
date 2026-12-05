@@ -8,7 +8,7 @@ probability sky map without pulling in the full ``jinwu-gw`` distribution.
 
 Layering contract (breaks the former ``jinwu-fermi -> jinwu-gw`` dependency):
 
-* ``jinwu.core.skymap`` — parse a local FITS file into :class:`SkyMapData`.
+* ``jinwu.localization.skymap`` — parse a local FITS file into :class:`SkyMapData`.
 * ``jinwu.gw.skymap`` — builds on the same pixel contract and adds
   alert-provenance fetching, credible regions and MOC integration.  Its public
   ``load_skymap`` / ``SkyMap`` names remain valid for backward compatibility.

@@ -225,7 +225,7 @@ $$
 - 优先复用 [XspecKFactory](../packages/jinwu-lf/src/jinwu/lf/specfake.py) 的 `get_K_with_values()`；其旧返回值 `(K, rate, flux)` 在适配边界命名为 `(kappa, source_rate, energy_flux)`。当 $N_2$ 已有绝对振幅时，直接折叠返回源率，不再额外乘 $d$、$r^2$ 或 $A$。
 - 对只有参考率轮廓的固定谱形输入，明确 $p(t)=C_{{\rm source},1}(t)/C_{{\rm model},1}$，并采用 $C_2(t)=p(t/r)C_{{\rm model},2}$。两个模型率必须以一致的物理参数配对；此路径依赖谱形假设，不能从一条宽能段计数光变唯一恢复任意时变谱。
 - 若继续走 $F_1=C_1/\kappa_1$ 路径，必须显式计算目标 $F_2$，再求 $C_2=\kappa_2F_2$。不能把 $\kappa_2/\kappa_1$ 当作宇宙学振幅比。
-- [core.ops](../packages/jinwu/src/jinwu/core/ops.py) 已有 `rebin_lightcurve` 及按区间重叠投影的代码。未来实现先核对其 counts/rate、曝光和方差契约；满足时复用，不满足时提升共享的重叠积分函数，避免在 `lf` 再复制一份算法。
+- [timing.binning](../packages/jinwu/src/jinwu/timing/binning.py) 已有 `rebin_lightcurve` 及按区间重叠投影的代码。未来实现先核对其 counts/rate、曝光和方差契约；满足时复用，不满足时提升共享的重叠积分函数，避免在 `lf` 再复制一份算法。
 - [BackgroundCountsPosterior](../packages/jinwu-lf/src/jinwu/lf/backprior.py) 已有内部 Gamma 率采样 `_sample_lambda_off`。未来需要公共率采样接口时，在此模块封装该能力，不复制后验推导或调用 `sample_off` 代替率采样。
 
 ### 5.2 单位、状态和失败边界
