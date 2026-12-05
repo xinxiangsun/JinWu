@@ -39,7 +39,7 @@
 自定义 pipeline 使用 ``register_pipeline`` 注册；实现输入校验、stage 执行和结果构建。
 可覆盖配置/输入/代码依赖指纹接口缩小重跑范围。
 保留临时 PFILES 的隔离与环境清理，不能污染并行任务。
-API：:mod:`jinwu.workflows.pipeline`、:mod:`jinwu.instruments.config`、:mod:`jinwu.core.settings`。
+API：:mod:`jinwu.workflows.pipeline`、:mod:`jinwu.instruments.config`、:mod:`jinwu.settings`。
 
 XSPEC 会话
 ----------

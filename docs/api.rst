@@ -36,7 +36,7 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
    * - BXA 先验和结果
      - :mod:`jinwu.spectral.bxa_fit`
    * - 仪器预设、拟合配置
-     - :mod:`jinwu.instruments.config`、:mod:`jinwu.core.settings`
+     - :mod:`jinwu.instruments.config`、:mod:`jinwu.settings`
    * - 计数与 Gaussian 净计数率上限、响应折叠上限
      - :mod:`jinwu.statistics.upperlimit`、:mod:`jinwu.spectral.upperlimit`
    * - 流程、绘图、产物

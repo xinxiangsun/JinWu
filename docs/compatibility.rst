@@ -38,7 +38,7 @@
      - ``jinwu.workflows.pipeline``、``jinwu.workflows.source_analysis``
    * - ``core.products``
      - 光变与通量产物见 :mod:`jinwu.workflows.products`，拟合会话产物见
-       :mod:`jinwu.integrations.xspec.products`，序列化见 :mod:`jinwu.core.provenance`，
+       :mod:`jinwu.integrations.xspec.products`，序列化见 :mod:`jinwu.utils.provenance`，
        EP 观测摘要见 :mod:`jinwu.instruments.ep_reports`。
    * - ``core.heasoft``、``core.xselect``、``core.xspec_session``
      - ``jinwu.integrations.heasoft``、``jinwu.integrations.xselect``、``jinwu.integrations.xspec.session``

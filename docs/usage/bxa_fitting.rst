@@ -126,7 +126,7 @@ every subsequent bare ``fit_spectral`` call defaults to BXA until you reset it:
 
 .. code-block:: python
 
-    from jinwu.core.settings import set_fit_method, set_fit_settings, reset_fit_settings
+    from jinwu.settings import set_fit_method, set_fit_settings, reset_fit_settings
 
     set_fit_method("bxa")                       # shortcut for method only
     # BXA also reads global defaults for its unspecified fitting settings:
@@ -143,7 +143,7 @@ the process wait for the block to exit.
 
 .. code-block:: python
 
-    from jinwu.core.settings import fit_settings
+    from jinwu.settings import fit_settings
     from jinwu.spectral import fit_spectral
 
     with fit_settings(method="bxa"):
@@ -155,7 +155,7 @@ instrument config. WXT uses its instrument default when no method is supplied:
 
 .. code-block:: python
 
-    from jinwu.core.settings import FitConfig
+    from jinwu.settings import FitConfig
     from jinwu.instruments.config import WXT
 
     cfg = WXT(fitting=FitConfig(method="bxa"))
@@ -190,16 +190,16 @@ the WXT pipeline passes its instrument settings explicitly for either backend.
 
 Two ways to keep a change from leaking across call sites:
 
-* **Isolate it** with the :func:`jinwu.core.settings.fit_settings` context manager,
+* **Isolate it** with the :func:`jinwu.settings.fit_settings` context manager,
   which restores the previous settings on exit (even if the block raises).
 * **Override at the call site** -- passing ``stat_method=`` / ``abundance=`` /
   ``cross_section=`` explicitly takes precedence over the supplied settings
   or backend defaults.
 
-Reserve the persistent :func:`jinwu.core.settings.set_fit_settings` /
-:func:`jinwu.core.settings.set_fit_method` for when you intend the whole
+Reserve the persistent :func:`jinwu.settings.set_fit_settings` /
+:func:`jinwu.settings.set_fit_method` for when you intend the whole
 process/session to adopt the new defaults, and call
-:func:`jinwu.core.settings.reset_fit_settings` to restore the packaged defaults.
+:func:`jinwu.settings.reset_fit_settings` to restore the packaged defaults.
 
 
 Running a BXA fit
@@ -428,8 +428,8 @@ See also
 * :doc:`spectral` -- prepare/fit flow, MLE fitting and chain analysis.
 * :mod:`jinwu.spectral.bxa_fit` -- BXA nested-sampling implementation.
 * :func:`jinwu.spectral.fit.fit_spectral` -- unified method-routing entry point.
-* :class:`jinwu.core.settings.FitConfig` and the process-wide settings API
-  (:func:`jinwu.core.settings.get_fit_settings`,
-  :func:`jinwu.core.settings.set_fit_settings`,
-  :func:`jinwu.core.settings.set_fit_method`,
-  :func:`jinwu.core.settings.fit_settings`).
+* :class:`jinwu.settings.FitConfig` and the process-wide settings API
+  (:func:`jinwu.settings.get_fit_settings`,
+  :func:`jinwu.settings.set_fit_settings`,
+  :func:`jinwu.settings.set_fit_method`,
+  :func:`jinwu.settings.fit_settings`).

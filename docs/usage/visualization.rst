@@ -74,4 +74,4 @@
 :mod:`jinwu.workflows.products` 提供净光变与通量曲线、环境记录、产物索引和 quicklook 图。
 通量表的 ``kind`` 标记分时谱拟合、汇总谱拟合和固定谱形的 quicklook 换算。
 EP 观测摘要见 :mod:`jinwu.instruments.ep_reports`。
-:mod:`jinwu.core.provenance` 的 JSON 工具统一处理非有限值和原子写入。
+:mod:`jinwu.utils.provenance` 的 JSON 工具统一处理非有限值和原子写入。
