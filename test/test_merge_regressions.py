@@ -592,7 +592,7 @@ def test_gbm_fits_detector_aliases_are_zero_based(index):
 
 @pytest.mark.parametrize('keyword', ['BACKFILE', 'ANCRFILE', 'RESPFILE'])
 def test_explicit_missing_spectrum_link_does_not_select_another_candidate(keyword):
-    from jinwu.core.instruments import _choose_related
+    from jinwu.instruments.ep import _choose_related
     source = SimpleNamespace(path=Path('source.pha'), header={keyword: 'missing.fits'})
     candidate = SimpleNamespace(path=Path('another.fits'))
     diagnostics = []

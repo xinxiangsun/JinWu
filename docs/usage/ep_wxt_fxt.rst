@@ -102,6 +102,13 @@ FXT 扫描与能谱
    catalog = scan('/data/fxt_observation', instrument='FXT')
    prepared_catalog = prepare_spectra(catalog, outdir='analysis/fxt/prepared')
 
+基础包单独安装即可使用上述入口。WXT 和 FXT 的扫描器在
+``jinwu.instruments.ep`` 中继承 ``LayoutScanner``，安装 EP 流水线后也可从
+``jinwu.ep`` 导入这两个类。FXT 按观测号配对 ready 的 FXTA、FXTB，成员顺序固定为
+A、B。同一观测和模块有多个 ready 候选时沿用清单顺序中的最后一个。
+``prepare_spectra()`` 使用扫描选定的成员，两者均准备成功才输出对应联合谱。
+单模块仍保留在 ``prepared_catalog.spectra`` 中。
+
 检查每个 module 的源/背景 PHA、RMF 和 ARF 是否匹配，再按 :doc:`spectral` 拟合。
 FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 ``FXT().energy_range_keV`` 是 0.3–10 keV 仪器名义能段，
