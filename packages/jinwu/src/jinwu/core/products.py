@@ -1001,9 +1001,19 @@ def _compact_scientific_measurement(
 
 
 def _fit_flux_text(fit: Mapping[str, Any], *, include_errors: bool) -> str:
-    flux = _parameter(fit.get("parameters") or {}, "cflux.lg10flux")
+    parameters = fit.get("parameters") or {}
+    flux = _parameter(parameters, "cflux.lg10flux")
     if not flux:
-        return "N/A"
+        return "未吸收流量=N/A"
+    label = "未吸收流量"
+    try:
+        emin = float((_parameter(parameters, "cflux.emin") or {})["value"])
+        emax = float((_parameter(parameters, "cflux.emax") or {})["value"])
+    except (KeyError, TypeError, ValueError):
+        pass
+    else:
+        if 0.0 < emin < emax and math.isfinite(emax):
+            label = f"{emin:g}-{emax:g} keV {label}"
     value = float(flux["value"])
     central = 10.0**value
     lo = flux.get("error_lo")
@@ -1011,8 +1021,10 @@ def _fit_flux_text(fit: Mapping[str, Any], *, include_errors: bool) -> str:
     if include_errors and lo is not None and hi is not None:
         error_low = central - 10.0 ** (value - float(lo))
         error_high = 10.0 ** (value + float(hi)) - central
-        return _compact_scientific_measurement(central, error_low, error_high)
-    return _compact_scientific_measurement(central)
+        measurement = _compact_scientific_measurement(central, error_low, error_high)
+    else:
+        measurement = _compact_scientific_measurement(central)
+    return f"{label}={measurement}"
 
 
 def _fit_interval_text(interval: Mapping[str, Any], t0_met: Any) -> str:
@@ -1289,7 +1301,7 @@ def _render_wechat_fit_message(
         statistic_dof = str(stats.get("dof", "N/A"))
     fit_line = (
         f"{absorption_text}{_wechat_shape_text(fit, include_errors=errors_ok)}；"
-        f"0.5-4 keV 未吸收流量={_fit_flux_text(fit, include_errors=errors_ok)} erg s^-1 cm^-2；"
+        f"{_fit_flux_text(fit, include_errors=errors_ok)} erg s^-1 cm^-2；"
         f"{stat_name}/dof={statistic_value}/{statistic_dof}"
     )
     if metrics.get("aicc") is not None:
@@ -1463,7 +1475,7 @@ def render_observation_summary(payload: Mapping[str, Any]) -> str:
                 (
                     f"{_xray_shape_parameter_text(interval_fit, include_errors=errors_ok)}；"
                     f"zTBabs.nH={_value_error(params, 'ztbabs.nh', include_errors=errors_ok)} "
-                    f"x10^22 cm^-2；0.5-4 keV 未吸收流量="
+                    f"x10^22 cm^-2；"
                     f"{_fit_flux_text(interval_fit, include_errors=errors_ok)} erg s^-1 cm^-2；"
                     f"{stat_name}={stats.get('value', 'N/A')}/{stats.get('dof', 'N/A')}；"
                     f"AIC={metrics.get('aic', 'N/A')}，AICc={metrics.get('aicc', 'N/A')}，"

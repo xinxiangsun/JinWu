@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from html import escape
 from pathlib import Path
 import re
-from typing import Any, Iterable
+from typing import Any, Iterable, Iterator, TypeVar
 
 from astropy.io import fits
 
@@ -34,6 +34,8 @@ _HEADER_KEYS = (
     "ANCRFILE",
 )
 _FITS_SUFFIXES = {".arf", ".fits", ".fit", ".pha", ".rmf", ".evt"}
+_FXT_PAIR_MODULES = ("FXTA", "FXTB")
+_SpectrumT = TypeVar("_SpectrumT")
 _SCANNERS: dict[str, type["LayoutScanner"]] = {}
 _KEY_FILE_ROLES = {
     "arf",
@@ -401,6 +403,21 @@ class Manifest:
         )
 
 
+def _iter_fxt_pairs(
+    candidates: Iterable[tuple[str | None, str | None, _SpectrumT]],
+) -> Iterator[tuple[str, tuple[_SpectrumT, _SpectrumT]]]:
+    """Pair eligible items by observation, keeping the last item per module."""
+    by_obsid: dict[str, dict[str, _SpectrumT]] = {}
+    for obsid, module, spectrum in candidates:
+        if obsid and module in _FXT_PAIR_MODULES:
+            by_obsid.setdefault(obsid, {})[module] = spectrum
+
+    module_a, module_b = _FXT_PAIR_MODULES
+    for obsid, modules in by_obsid.items():
+        if module_a in modules and module_b in modules:
+            yield obsid, (modules[module_a], modules[module_b])
+
+
 @dataclass(slots=True)
 class Catalog:
     root: Path
@@ -413,23 +430,11 @@ class Catalog:
 
     @property
     def joint_bundles(self) -> list[JointSpectrumBundle]:
-        by_obsid: dict[str, dict[str, SpectrumBundle]] = {}
-        for bundle in self.bundles:
-            if not bundle.ready or not bundle.obsid or bundle.module not in {"FXTA", "FXTB"}:
-                continue
-            by_obsid.setdefault(bundle.obsid, {})[bundle.module] = bundle
-
-        joints: list[JointSpectrumBundle] = []
-        for obsid, modules in by_obsid.items():
-            if {"FXTA", "FXTB"} <= modules.keys():
-                joints.append(
-                    JointSpectrumBundle(
-                        bundles=(modules["FXTA"], modules["FXTB"]),
-                        obsid=obsid,
-                        modules=("FXTA", "FXTB"),
-                    )
-                )
-        return joints
+        candidates = ((bundle.obsid, bundle.module, bundle) for bundle in self.bundles if bundle.ready)
+        return [
+            JointSpectrumBundle(bundles, obsid, _FXT_PAIR_MODULES)
+            for obsid, bundles in _iter_fxt_pairs(candidates)
+        ]
 
     def select_source(self, source_id: str) -> "Catalog":
         """Return one source view of a catalog with shared files preserved."""

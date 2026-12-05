@@ -1467,12 +1467,24 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             return config
         dependencies = {name: getattr(config, name) for name in groups[stage.name]}
         dependencies["instrument"] = (config.name, config.pipeline)
+        if stage.name == "fit" and config.fitting.enabled and config.fitting.method != "bxa":
+            dependencies["flux_band_keV"] = self._fit_flux_band_keV
         if stage.name in {
             "provisional_events", "final_events", "lightcurves",
             "t100_spectra", "t90_spectra", "bayesian_block_spectra",
         }:
             dependencies["command_timeout_s"] = config.execution.command_timeout_s
         return dependencies
+
+    @property
+    def _fit_flux_band_keV(self) -> tuple[float, float]:
+        return self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV
+
+    @property
+    def _flux_curve_band_label(self) -> str:
+        # BXA has its own flux configuration and keeps its existing display label.
+        emin, emax = EP_FLUX_BAND_KEV if self.config.fitting.method == "bxa" else self._fit_flux_band_keV
+        return f"{emin:g}-{emax:g} keV"
 
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
         """声明各阶段依赖的核心源码文件，用于阶段缓存失效指纹（AUD-01）。
@@ -1487,15 +1499,18 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         声明以各阶段实际执行路径为准（含函数内延迟导入）：
         - duration 经 ``...core.ops.txx`` 使用 ops，而 ops 仅从 timescale
           重导出（真实算法在 timescale.py），两者都须登记；
-        - fit 经 ``_fit_one`` 使用 fit/spectrum_prep，method 为 ``"bxa"`` 时
-          再经 bxa_fit。
+        - fit 经 spectrum_prep、heasoft_grouping 和 heasoft 调用 ftgrouppha，
+          再经 fit 或 bxa_fit 调用 XSPEC。
         """
+        from .. import fit_kwargs
         from ...core import (
             base as _base,
             bxa_fit,
             config as _config,
             data as _data,
             fit as _fit,
+            heasoft as _heasoft,
+            heasoft_grouping as _heasoft_grouping,
             instruments as _instruments,
             io as _io,
             ops as _ops,
@@ -1517,6 +1532,8 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "config.py": module_source_path(_config),
             "data.py": module_source_path(_data),
             "fit.py": module_source_path(_fit),
+            "heasoft.py": module_source_path(_heasoft),
+            "heasoft_grouping.py": module_source_path(_heasoft_grouping),
             "xspec_session.py": module_source_path(_xspec_session),
             "galactic.py": module_source_path(_galactic),
             "instruments.py": module_source_path(_instruments),
@@ -1565,9 +1582,12 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 core["fit.py"],
                 core["xspec_session.py"],
                 core["spectrum_prep.py"],
+                core["heasoft_grouping.py"],
+                core["heasoft.py"],
                 core["bxa_fit.py"],
                 core["products.py"],
                 core["plot.py"],
+                module_source_path(fit_kwargs),
             ),
             "fluxcurve": (core["products.py"], core["plotstyle.py"]),
             "report": (core["products.py"],),
@@ -2636,7 +2656,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             selection_metric=self.config.fitting.selection_metric,
             galactic_nh_1e22=galactic_nh_1e22,
             redshift=self.input.redshift,
-            flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
+            flux_band_keV=self._fit_flux_band_keV,
             srcname=self.input.target_id,
             instname=f"WXT_{label}",
             **model_fit_options(self.config, plots=True),
@@ -2696,7 +2716,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             candidate_keys=self.config.fitting.candidate_keys,
             selection_metric=self.config.fitting.selection_metric,
             galactic_nh_1e22=galactic_nh_1e22, redshift=self.input.redshift,
-            flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
+            flux_band_keV=self._fit_flux_band_keV,
             shared_absorption_only=True,
             srcname=self.input.target_id, instname="WXT_bins_joint",
             **model_fit_options(self.config, plots=True))
@@ -2920,11 +2940,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             manifest = _json_dump(output_base.with_suffix(".json"), {"status": status})
             return StageResult(outputs={"manifest": str(manifest)}, data={"status": status})
 
-        energy_range = (
-            self.config.flux_curve.energy_range_keV
-            or self.config.spectrum.fit_energy_range_keV
-            or self.config.energy_range_keV
-        )
+        energy_range = self._fit_flux_band_keV
+        if self.config.fitting.method == "bxa":
+            energy_range = (
+                self.config.flux_curve.energy_range_keV
+                or self.config.spectrum.fit_energy_range_keV
+                or self.config.energy_range_keV
+            )
         segments = context["bayesian_block_spectra"].data.get("segments", [])
         duration = context["duration"].data
         fallback = None
@@ -2972,7 +2994,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             output_base,
             formats=self.config.plotting.formats if self.config.plotting.enabled else (),
             dpi=self.config.plotting.dpi,
-            title=f"{self.input.target_id} WXT unabsorbed 0.5-4 keV flux curve",
+            title=f"{self.input.target_id} WXT unabsorbed {self._flux_curve_band_label} flux curve",
         )
         if self.config.plotting.enabled and self.config.plotting.required:
             missing_formats = [
@@ -3238,7 +3260,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 )
         if "fluxcurve" in context:
             add_plot(
-                "0.5-4 keV flux curve",
+                f"{self._flux_curve_band_label} flux curve",
                 (context["fluxcurve"].outputs.get("plot_png"), context["fluxcurve"].outputs.get("plot_svg")),
             )
         report_outputs = context["report"].outputs if "report" in context else {}

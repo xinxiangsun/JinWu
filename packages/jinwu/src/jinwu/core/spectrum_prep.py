@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 from typing import Iterable
 
 from .config import instrument
-from .instruments import Catalog, Manifest, SpectrumBundle
+from .instruments import Catalog, Manifest, SpectrumBundle, _FXT_PAIR_MODULES, _iter_fxt_pairs
 from .heasoft_grouping import ftgrouppha
 
 __all__ = [
@@ -389,22 +389,14 @@ def _joint_spectra(prepared: Iterable[PreparedSpectrum]) -> list[PreparedJointSp
     Include ready FXT spectra with obsid and known module; last duplicate wins.
     Return complete pairs ordered FXTA then FXTB. No fitting or file validation.
     """
-    by_obsid: dict[str, dict[str, PreparedSpectrum]] = {}
-    for spectrum in prepared:
-        if not spectrum.ready or spectrum.instrument.upper() != "FXT":
-            continue
-        if not spectrum.obsid or spectrum.module not in {"FXTA", "FXTB"}:
-            continue
-        by_obsid.setdefault(spectrum.obsid, {})[spectrum.module] = spectrum
-
+    candidates = (
+        (spectrum.obsid, spectrum.module, spectrum)
+        for spectrum in prepared
+        if spectrum.ready and spectrum.instrument.upper() == "FXT"
+    )
     return [
-        PreparedJointSpectrum(
-            spectra=(modules["FXTA"], modules["FXTB"]),
-            obsid=obsid,
-            modules=("FXTA", "FXTB"),
-        )
-        for obsid, modules in by_obsid.items()
-        if {"FXTA", "FXTB"} <= modules.keys()
+        PreparedJointSpectrum(spectra, obsid, _FXT_PAIR_MODULES)
+        for obsid, spectra in _iter_fxt_pairs(candidates)
     ]
 
 
