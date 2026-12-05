@@ -13,6 +13,10 @@
 
    * - 历史入口
      - 当前定义或常用入口
+   * - ``core.time``、``core.gti``、``core.units``
+     - :mod:`jinwu.time`、:mod:`jinwu.gti`、:mod:`jinwu.photometry`。事件曝光回退见 :func:`jinwu.ogip.operations.estimate_exposure_from_eventdata`。
+   * - ``core.galactic``、``physics.galactic``
+     - :mod:`jinwu.spectral.galactic` 提供银河系柱密度查询和缓存。
    * - ``core.io``、``core.data``、``core.datasets``
      - ``jinwu.ogip.io``、``jinwu.ogip.data``、``jinwu.ogip.datasets``
    * - ``core.ops``、``core.timescale``
@@ -43,6 +47,14 @@
    :maxdepth: 1
 
    api/compatibility_modules
+
+LF 模拟与背景先验
+-----------------
+
+从 0.3.9 升级并继续使用红移模拟、背景先验或触发预测时，请安装
+``jinwu[lf]`` 或 ``jinwu-lf``。日常 FITS、光变、持续时间、Li–Ma 统计与谱拟合仍由基础包提供。
+安装后，``jinwu.background.backprior``、``jinwu.timing.trigger``、``jinwu.core.utils``
+和旧光变、谱模拟入口可继续导入原对象。新的规范入口见 :doc:`usage/simulation`。
 
 仪器入口迁移
 ------------

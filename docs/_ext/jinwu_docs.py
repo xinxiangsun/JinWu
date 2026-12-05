@@ -21,7 +21,7 @@ CATEGORIES = [
     ("gw", "GW 定位与覆盖"),
 ]
 
-# One row per historical core module. Split modules keep the original reference
+# Unqualified keys refer to historical core modules. Split modules keep the original reference
 # URL while each object links to its canonical definition.
 COMPATIBILITY_MODULES = {
     "base": ("ogip.base",),
@@ -34,7 +34,13 @@ COMPATIBILITY_MODULES = {
         "spectral.fit", "spectral.model_comparison", "integrations.xspec.fit",
         "integrations.xspec.results", "timing.fit",
     ),
-    "galactic": ("physics.galactic",),
+    "galactic": ("spectral.galactic",),
+    "physics.galactic": ("spectral.galactic",),
+    "time": ("time",),
+    "units": ("photometry",),
+    "gti": ("gti", "ogip.operations.estimate_exposure_from_eventdata"),
+    "background.backprior": ("lf.backprior",),
+    "timing.trigger": ("lf.trigger",),
     "grouping": ("ogip.grouping",),
     "heasoft": ("integrations.heasoft",),
     "heasoft_grouping": ("integrations.heasoft_grouping",),
@@ -69,13 +75,22 @@ MOVED_MEMBERS = {
         "physics.basic.HydroDynamics",
         "physics.basic.SFH",
         "integrations.nhtot.nhtot",
-        "timing.trigger",
+        "lf.trigger",
+        "plotting.plotstyle.needs_sci",
+        "plotting.plotstyle.format_math_label",
+        "integrations.xspec.results.get_asym_err",
+        "integrations.xspec.results.flux_err_from_log10",
+        "integrations.xspec.results.generate_xspec_result",
     ),
 }
 
 
+def compatibility_name(module):
+    return f"jinwu.{module}" if "." in module else f"jinwu.core.{module}"
+
+
 def compatibility_page(module):
-    return f"api/module-jinwu.core.{module}"
+    return f"api/module-{compatibility_name(module)}"
 
 
 def register_compatibility_objects(app, env):
@@ -97,7 +112,7 @@ def register_compatibility_objects(app, env):
                 if entry.objtype == "module":
                     continue
                 member = name.removeprefix(f"{parent}.")
-                alias = f"jinwu.core.{module}.{member}"
+                alias = f"{compatibility_name(module)}.{member}"
                 domain.objects[alias] = entry._replace(docname=docname, node_id=alias, aliased=True)
                 page[alias] = (member, entry)
     env.jinwu_compatibility_targets = aliases
@@ -224,15 +239,18 @@ def generate_api_pages(app):
     target = docs / "api"
     target.mkdir(exist_ok=True)
     modules, excluded = [], []
+    legacy_modules = {compatibility_name(key) for key in COMPATIBILITY_MODULES}
     for path in sorted((root / "packages").glob("*/src/jinwu/**/*.py")):
         namespace = path.parts[path.parts.index("src") + 1:]
         module = ".".join(namespace)[:-3]
         reason = None
         if "_vendor" in namespace:
             reason = "第三方冻结实现；公开包装见 MVT / targeted search"
+        elif module == "jinwu._lf_compat":
+            reason = "内部可选包兼容入口"
         elif path.name in {"__init__.py", "__main__.py"}:
             reason = "包导出或 CLI；对象在定义模块记录，CLI 见流程指南"
-        elif module.startswith("jinwu.core.") and path.stem in COMPATIBILITY_MODULES:
+        elif module in legacy_modules:
             reason = "兼容转发；见旧模块路径和规范定义"
         elif module.startswith(("jinwu.lightcurve.", "jinwu.spectrum.")) or module in {
             "jinwu.core.lf", "jinwu.core.redshift", "jinwu.fermi.gbm.GBMObservation", "jinwu.swift.bat.BATObservation"
@@ -245,7 +263,9 @@ def generate_api_pages(app):
         if reason or not names:
             excluded.append({"module": module, "source": str(path.relative_to(root)), "reason": reason or "没有本模块定义的公共函数或类"})
             continue
-        if module.startswith("jinwu.cluster"):
+        if module in {"jinwu.time", "jinwu.gti", "jinwu.photometry"}:
+            category = "core"
+        elif module.startswith("jinwu.cluster"):
             category = "host"
         elif module.startswith(("jinwu.model", "jinwu.background")):
             category = "model"
@@ -267,7 +287,7 @@ def generate_api_pages(app):
     legacy = "旧模块路径\n================\n\n历史引用链接至相应的规范定义。\n\n"
     legacy += ".. toctree::\n   :maxdepth: 1\n\n"
     for module in COMPATIBILITY_MODULES:
-        name = f"jinwu.core.{module}"
+        name = compatibility_name(module)
         page = compatibility_page(module)
         legacy += f"   {Path(page).name}\n"
         content = f"{name}\n{'=' * len(name)}\n\n.. py:module:: {name}\n\n"

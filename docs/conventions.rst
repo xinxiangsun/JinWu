@@ -19,7 +19,7 @@ profile 区间未跨越阈值、参数触及边界、后验受先验主导或校
 时间与背景
 ------------
 
-EP MET 使用 ``jinwu.core.time.Time(format='ep')``；不要手动拼接 MJDREF。
+EP MET 使用 ``jinwu.time.Time(format='ep')``；不要手动拼接 MJDREF。
 数组上的相对秒不能在缺乏参考零点时标成 UTC。
 源区/背景区应在共同时间网格和可用曝光上比较；计数、计数率与曝光修正值必须区分。
 保留有符号净计数，Poisson 计数观测与 Gaussian 背景扣减观测使用相应似然。

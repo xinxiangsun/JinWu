@@ -4,6 +4,9 @@
 接口选择
 ------------
 
+安装 ``jinwu[lf]`` 或 ``jinwu-lf`` 后可运行本节示例。
+背景先验从 :mod:`jinwu.lf.backprior` 导入，触发预测从 :mod:`jinwu.lf.trigger` 导入。
+
 ``jinwu.lf.specfake`` 管理 XSPEC session、响应折叠与背景 fakeit 准备；
 ``jinwu.lf.lcfake`` 从 counts NPZ 建立模拟光变和显式 ON/OFF 样本。
 ``save_on_off_lightcurve`` / ``load_on_off_lightcurve`` 保存可追溯的模拟对象。

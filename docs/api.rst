@@ -20,7 +20,7 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
    * - readfits、read_pha、read_lc、read_evt
      - :mod:`jinwu.ogip.io`
    * - Time、TimeDelta
-     - :mod:`jinwu.core.time`
+     - :mod:`jinwu.time`
    * - LightcurveData、PhaData、EventData
      - :mod:`jinwu.ogip.data`
    * - netdata、数据集合
