@@ -203,7 +203,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, l
     Verified downloads may be reused in local-only mode. The resume parameter
     controls the downstream daily command workspace.
     """
-    from jinwu.core.products import write_json
+    from jinwu.utils.provenance import write_json
 
     observation = config["observation"]
     allowed = {"data_root", "wxt_obsids", "fxt_obsids", "wxt_cmos", "jobs", "infer_target",

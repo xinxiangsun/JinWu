@@ -26,7 +26,7 @@ import astropy.units as u
 from astropy.table import QTable
 import numpy as np
 
-from jinwu.core.products import jsonable as _json_safe
+from jinwu.utils.provenance import jsonable as _json_safe
 
 __all__ = ['absorption_budget', 'AbsorptionBudget']
 ELEMENTS = ('H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn').split()

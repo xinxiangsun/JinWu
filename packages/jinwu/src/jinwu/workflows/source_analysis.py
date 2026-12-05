@@ -17,9 +17,9 @@ import astropy.units as u
 from astropy.table import Table
 import numpy as np
 
-from jinwu.core.config import ExecutionConfig, FitConfig
+from jinwu.settings import ExecutionConfig, FitConfig
 from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline
-from jinwu.core.provenance import jsonable, write_json
+from jinwu.utils.provenance import jsonable, write_json
 from jinwu.spectral.spectrum_prep import PreparedSpectrum
 from jinwu.time import Time
 

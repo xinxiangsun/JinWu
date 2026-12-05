@@ -1,6 +1,6 @@
 """Compatibility imports for analysis settings and instrument presets."""
 
-from jinwu.core.settings import (
+from jinwu.settings import (
     _DerivedAliasFloat,  # stored in existing pickled UpperLimitConfig instances
     XSPEC_COSMO_PLANCK18,
     EnergyBandConfig,

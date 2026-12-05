@@ -25,7 +25,7 @@ import astropy.units as u
 if TYPE_CHECKING:
     from jinwu.ogip.data import LightcurveData
 
-from jinwu.core.provenance import jsonable, safe_filename_token, sha256_file, write_json
+from jinwu.utils.provenance import jsonable, safe_filename_token, sha256_file, write_json
 from jinwu.spectral.parameters import _parameter
 
 __all__ = [

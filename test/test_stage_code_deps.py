@@ -255,3 +255,24 @@ def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
     assert {Path(gti.__file__), Path(operations.__file__)} <= sources["t100_spectra"]
     assert Path(galactic.__file__) in sources["galactic_absorption"]
     assert all("lf" not in p.parts and p.name != "trigger.py" for paths in sources.values() for p in paths)
+
+
+def test_wxt_tracks_packaged_and_override_xselect_mdb(tmp_path, monkeypatch):
+    from jinwu.ftools import xselect_mdb
+    from jinwu.workflows.dependencies import code_dependency_files
+
+    bundled = Path(xselect_mdb.__file__).with_name("xselect.mdb")
+    job = object.__new__(WXTPointingPipeline)
+    extraction = PipelineStage("provisional_events")
+    discovery = PipelineStage("discover")
+    assert bundled in code_dependency_files(job.stage_code_dependencies(extraction))
+    assert bundled not in code_dependency_files(job.stage_code_dependencies(discovery))
+
+    override = tmp_path / "custom.mdb"
+    monkeypatch.setenv("XSELECT_MDB", str(override))
+    override.write_text("version one")
+    first = job._stage_input_fingerprint(extraction)
+    unrelated = job._stage_input_fingerprint(discovery)
+    override.write_text("version two")
+    assert job._stage_input_fingerprint(extraction) != first
+    assert job._stage_input_fingerprint(discovery) == unrelated

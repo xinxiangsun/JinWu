@@ -455,7 +455,7 @@ def check_independent_flux_intervals(path):
 
 def save_transient_evolution(output, target, ta_result, larry_report, event_report):
     from jinwu.core.transient import plot_transient_evolution
-    from jinwu.core.products import write_json
+    from jinwu.utils.provenance import write_json
 
     directory = output / "evolution"
     rows = collect_ta_spectral_evolution(ta_result) if ta_result else []

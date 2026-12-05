@@ -31,7 +31,7 @@
    * - ``core.upperlimit``
      - 计数与 Gaussian 净计数率上限见 ``jinwu.statistics.upperlimit``，响应折叠与 XSPEC 路径见 ``jinwu.spectral.upperlimit``。
    * - ``core.config``、``core.instruments``
-     - ``jinwu.core.settings``、``jinwu.instruments.config``、``jinwu.instruments``
+     - ``jinwu.settings``、``jinwu.instruments.config``、``jinwu.instruments``
    * - ``core.plot``、``core.plotpanel``、``core.plotstyle``
      - ``jinwu.plotting.plot``、``jinwu.plotting.plotpanel``、``jinwu.plotting.plotstyle``
    * - ``core.pipeline``、``core.source_analysis``
@@ -55,6 +55,21 @@ LF 模拟与背景先验
 ``jinwu[lf]`` 或 ``jinwu-lf``。日常 FITS、光变、持续时间、Li–Ma 统计与谱拟合仍由基础包提供。
 安装后，``jinwu.background.backprior``、``jinwu.timing.trigger``、``jinwu.core.utils``
 和旧光变、谱模拟入口可继续导入原对象。新的规范入口见 :doc:`usage/simulation`。
+
+0.3.11 配置、工具与资源
+-----------------------
+
+仪器预设和注册表位于 ``jinwu.instruments.config``，共享配置类和拟合设置位于
+``jinwu.settings``。原有的 ``jinwu.core.config`` 和 ``jinwu.core.settings``
+仍可导入同一组对象。gzip 解压可从 ``jinwu.utils`` 导入 ``gunzip``，
+产物哈希和 JSON 写入函数位于 ``jinwu.utils.provenance``。
+
+直接使用 ``importlib.resources.files("jinwu.data")`` 的脚本需更新资源位置。
+XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``；
+两个 EP 背景模板改用 ``files("jinwu.lf").joinpath(原文件名)``。
+向外部程序传递路径时，在 ``importlib.resources.as_file`` 的上下文内完成调用。
+使用 EP 或 LF 的环境请一并升级，如 ``python -m pip install -U "jinwu[ep,lf]"``。
+旧版 EP 会在原目录查找任务库。
 
 仪器入口迁移
 ------------

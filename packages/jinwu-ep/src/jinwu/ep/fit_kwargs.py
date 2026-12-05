@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from ..core.config import InstrumentConfig
+from jinwu.instruments.config import InstrumentConfig
 
 __all__ = ["model_fit_options"]
 

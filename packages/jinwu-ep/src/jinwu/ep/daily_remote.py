@@ -164,7 +164,7 @@ def _verified_request(destination, target, pipeline, job_id, obsids, detectors):
 
 
 def _download_files(destination):
-    from jinwu.core.products import sha256_file
+    from jinwu.utils.provenance import sha256_file
 
     # The upstream manifest covers these directories. The locally generated
     # FXT aliases are outside them and are reconstructed independently.
@@ -178,7 +178,7 @@ def observation_job(config, target, state_root, pipeline, obsids, detectors, *, 
                      submit_missing, wait, ssh_password, local_only=False, remote_config=None):
     """Attach/submit once, persist identity, and return verified local results or pause details."""
     import fcntl
-    from jinwu.core.products import write_json
+    from jinwu.utils.provenance import write_json
 
     if job_id is not None:
         job_id = _job_uuid(job_id)

@@ -169,7 +169,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `_k_config_kwargs` / `_k_for_config` | `packages/jinwu-lf/src/jinwu/lf/lcfake.py` | 将 `XspecConfig` 显式映射为 XSPEC factory 参数，并统一单配置 `K` 查询，供 NPZ 模拟与红移光变共用 | 是 |
 | `_flux_on_target_grid` | `packages/jinwu-lf/src/jinwu/lf/lcfake.py` | 统一 NPZ 模板读取、输入背景扣除、`K_ref→flux`、红移时间伸缩/线性重采样及 `K_tgt` 准备；采样与目标背景策略由公共入口保留 | 是 |
 | `estimate_exposure_from_eventdata` | `packages/jinwu/src/jinwu/ogip/operations.py` | 从合并 GTI、`OgipMeta` TSTART/TSTOP 或事件跨度估算曝光，可选 `tmin/tmax` 裁剪；供 xselect 与 fextract 共用 | 是 |
-| `positive_scalar_or_none` | `packages/jinwu/src/jinwu/core/utils.py` | 将任意标量/数组规整为正有限中位数，否则返回 `None`；供 alpha 与 txx 计算共用 | 是 |
+| `positive_scalar_or_none` | `packages/jinwu/src/jinwu/timing/binning.py` | 将任意标量/数组规整为正有限中位数，否则返回 `None`；供 alpha 与 txx 计算共用 | 是 |
 | `load_skymap_with_table` | `packages/jinwu/src/jinwu/core/skymap.py` | 解析本地路径或二进制流中的 HEALPix FITS，返回 `SkyMapData` 与原始表副本；GW 层仅保留 URL 获取与 `SkyMap` 包装 | 是 |
 | `inverse_gnomonic` | `packages/jinwu/src/jinwu/ftools/teldef_helpers.py` | 将弧度切平面坐标反投影为弧度 RA/Dec；可传入预计算 `sin_dec0/cos_dec0`，供 Teldef 直接路径与 `Det2Sky` 缓存路径共用 | 是 |
 | `PipelineInput.resolve_path` | `packages/jinwu/src/jinwu/core/pipeline.py` | 将绝对路径原样解析，否则相对输入根目录解析；供 source-analysis 与 GECAM 输入依赖复用 | 是 |
@@ -213,3 +213,7 @@ from jinwu.core.fit import fit_prepared, fit_xray_models
 | `register_scanner` / `LayoutScanner.joint_bundles` | `packages/jinwu/src/jinwu/instruments/base.py` | 注册仪器目录扫描器并选择跨清单联合谱成员，扫描与谱准备共用 | 是 |
 | `_prepare_xspec_fit` | `packages/jinwu/src/jinwu/integrations/xspec/prepare.py` | MLE 与 BXA 共用的 XSPEC 装谱、选道、模型初始化、冻结和组间链接入口 | 是 |
 | `code_dependency_files` | `packages/jinwu/src/jinwu/workflows/dependencies.py` | 将阶段声明的历史模块路径展开为实际执行的源码文件，用于基础流水线与 EP 日常流程的缓存指纹 | 是 |
+| `load_bundled_mdb` / `xselect_mdb_environment` | `packages/jinwu/src/jinwu/ftools/xselect_mdb.py` | 共用 XSELECT 任务库定位，供 Python 任务读取默认参数及 WXT/FXT 子进程访问 MDB | 是 |
+| `load_bundled_mdb` / `xselect_mdb_environment` | `packages/jinwu/src/jinwu/ftools/xselect_mdb.py` | 读取随包分发的 XSELECT 任务库，向外部提取程序提供调用期间有效的文件路径 | 是 |
+| `extract_all_gz_recursive` / `gunzip` | `packages/jinwu/src/jinwu/utils/compression.py` | 递归解压 gzip 文件 | 是 |
+| `sha256_file` / `safe_filename_token` / `jsonable` / `write_json` | `packages/jinwu/src/jinwu/utils/provenance.py` | 跨仪器复用的产物哈希、文件名和 JSON 写入 | 是 |

@@ -9,13 +9,14 @@ from typing import Any, Mapping, Sequence
 import numpy as np
 from astropy.table import Table
 
-from ..core.config import InstrumentConfig, WXT
+from jinwu.instruments.config import InstrumentConfig, WXT
 from ..core.fit import fit_xray_models
 from ..core.galactic import load_galactic_absorption_cache
 from ..core.plotstyle import apply_style, save_figure
-from ..core.products import collect_runtime_environment, write_json
+from ..core.products import collect_runtime_environment
 from ..core.spectrum_prep import prepare_spectra
 from ..core.time import Time
+from ..utils.provenance import write_json
 from .fxt import FXTInput, FXTPipeline, FXTResult
 from .wxt import WXTPointingInput, WXTPointingPipeline, WXTPointingResult
 from .wxt.pipeline import build_wxt_spectrum_manifest

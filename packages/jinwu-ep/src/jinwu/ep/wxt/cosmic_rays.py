@@ -13,7 +13,7 @@ from typing import Sequence
 import numpy as np
 from astropy.io import fits
 
-from ...core.products import write_json
+from ...utils.provenance import write_json
 
 
 def screen_cosmic_ray_frames(

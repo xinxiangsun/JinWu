@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
-from importlib.resources import files as resource_files
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -18,7 +18,8 @@ from astropy.io import fits
 from astropy.time import Time, TimeDelta
 from astropy.wcs import WCS
 import astropy.units as u
-from ...core.config import InstrumentConfig
+from jinwu.ftools.xselect_mdb import xselect_mdb_environment
+from jinwu.instruments.config import InstrumentConfig
 from ...core.galactic import resolve_galactic_absorption
 from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, WXTScanner, scan
 from ...core.time import mission_time_format, time_from_mission_seconds
@@ -34,7 +35,7 @@ from ...core.pipeline import (
     module_source_path,
     register_pipeline,
 )
-from ...core.utils import li_ma_snr
+from ...statistics.significance import li_ma_snr
 from ...core.products import (
     FluxCurveResult,
     build_flux_curve,
@@ -47,19 +48,17 @@ from ...core.products import (
     plot_net_lightcurve,
     render_observation_summary,
     render_wechat_fit_messages,
-    safe_filename_token,
     save_flux_curve,
     save_net_lightcurve,
-    sha256_file,
-    write_json,
 )
 from ...core.xselect import (
     XSelectRunResult,
     build_effective_ds9_region,
     extract_products_with_xselect,
 )
+from ...utils.provenance import safe_filename_token, sha256_file, write_json
 
-# 落盘/哈希/文件名统一复用 core.products 的唯一实现
+# 落盘/哈希/文件名统一复用溯源工具
 # （支持 dataclass/Enum/np 类型、NaN→None、原子写入）。
 _json_dump = write_json
 
@@ -1380,6 +1379,12 @@ def build_wxt_spectrum_manifest(
     )
 
 
+_XSELECT_STAGES = frozenset({
+    "provisional_events", "final_events", "lightcurves", "t100_spectra",
+    "t90_spectra", "bayesian_block_spectra",
+})
+
+
 @register_pipeline("ep.wxt.pointing")
 class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult]):
     """Normal-pointing WXT workflow with explicit region review."""
@@ -1436,6 +1441,11 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         """Let each WXT stage track its own configuration dependencies."""
         return False
 
+    def stage_input_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
+        """Include a user-supplied XSELECT mission database in extraction fingerprints."""
+        override = os.environ.get("XSELECT_MDB")
+        return (Path(override),) if override and stage.name in _XSELECT_STAGES else ()
+
     def stage_config_dependencies(self, stage: PipelineStage) -> Any:
         """Track consumed configuration groups; upstream hashes cover propagation.
 
@@ -1469,10 +1479,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         dependencies["instrument"] = (config.name, config.pipeline)
         if stage.name == "fit" and config.fitting.enabled and config.fitting.method != "bxa":
             dependencies["flux_band_keV"] = self._fit_flux_band_keV
-        if stage.name in {
-            "provisional_events", "final_events", "lightcurves",
-            "t100_spectra", "t90_spectra", "bayesian_block_spectra",
-        }:
+        if stage.name in _XSELECT_STAGES:
             dependencies["command_timeout_s"] = config.execution.command_timeout_s
         return dependencies
 
@@ -1519,7 +1526,6 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             spectrum_prep as _spectrum_prep,
             time as _time,
             timescale as _timescale,
-            utils as _utils,
             xselect as _xselect,
             xspec_session as _xspec_session,
             galactic as _galactic,
@@ -1545,7 +1551,6 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "spectrum_prep.py": module_source_path(_spectrum_prep),
             "time.py": module_source_path(_time),
             "timescale.py": module_source_path(_timescale),
-            "utils.py": module_source_path(_utils),
             "xselect.py": module_source_path(_xselect),
         }
         # bxa_fit 单独定位：模块本身可安全导入（bxa/ultranest 在函数内惰性导入）
@@ -1553,7 +1558,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
         dependencies = {
             "discover": scan_dependencies,
-            "galactic_absorption": (core["galactic.py"], core["utils.py"]),
+            "galactic_absorption": (core["galactic.py"],),
             "pipeline_spectrum": (),
             "regions": (core["xselect.py"],),
             "provisional_events": (core["xselect.py"],),
@@ -1574,7 +1579,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             ),
             "t100_spectra": (core["xselect.py"],),
             "t90_spectra": (core["xselect.py"],),
-            "ogip_finalize": (core["utils.py"], core["products.py"]),
+            "ogip_finalize": (module_source_path(li_ma_snr), core["products.py"]),
             "bayesian_block_spectra": (core["xselect.py"],),
             "fit": (
                 *scan_dependencies,
@@ -1707,8 +1712,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         if band is None:
             raise ValueError(f"Unknown extraction band: {band_name}")
         pha_range = band.pi_range if band is not None and filter_energy_band else None
-        with self.stage_environment(stage) as env:
-            env.setdefault("XSELECT_MDB", str(resource_files("jinwu.data").joinpath("xselect.mdb")))
+        with self.stage_environment(stage) as env, xselect_mdb_environment(env) as extraction_env:
             return self.extractor(
                 files.cleaned_event,
                 outdir,
@@ -1728,7 +1732,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                     self.config.extraction.image_binsize if "image" in products else None
                 ),
                 overwrite=True,
-                env=env,
+                env=extraction_env,
                 timeout=(
                     self.config.extraction.timeout_s
                     or self.config.execution.command_timeout_s

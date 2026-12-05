@@ -23,7 +23,7 @@ from astropy.stats import bayesian_blocks
 
 from jinwu.ogip.base import LightcurveDataBase, EventDataBase
 from jinwu.statistics.significance import li_ma_snr
-from jinwu.core.utils import positive_scalar_or_none as _txx54_positive_scalar
+from jinwu.timing.binning import positive_scalar_or_none as _txx54_positive_scalar
 
 if TYPE_CHECKING:
     from jinwu.ogip.data import LightcurveData, EventData

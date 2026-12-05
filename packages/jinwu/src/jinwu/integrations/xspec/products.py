@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from jinwu.core.provenance import write_json
+from jinwu.utils.provenance import write_json
 from jinwu.integrations.xspec.session import xspec_session
 
 

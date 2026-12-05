@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import Any, ClassVar, Iterator, Literal, Mapping
 
-from jinwu.core.settings import (
+from jinwu.settings import (
     BXAConfig,
     BackgroundScalingConfig,
     BayesianBlockSpectrumConfig,

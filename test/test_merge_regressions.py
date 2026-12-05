@@ -899,7 +899,14 @@ def test_mle_to_chain_holds_one_reentrant_session(monkeypatch, tmp_path):
 
 
 def test_fit_settings_override_is_restored_before_the_next_session():
-    from jinwu.core.config import fit_settings, get_fit_settings
+    from jinwu import settings
+    from jinwu.core import fit_settings, get_fit_settings, settings as legacy_settings
+    from jinwu.core.config import set_fit_settings
+
+    assert legacy_settings is settings
+    assert fit_settings is settings.fit_settings
+    assert get_fit_settings is settings.get_fit_settings
+    assert set_fit_settings is settings.set_fit_settings
 
     original = get_fit_settings()
     method = "chain" if original.method == "mle" else "mle"
@@ -908,7 +915,7 @@ def test_fit_settings_override_is_restored_before_the_next_session():
     def fit_in_other_thread():
         attempted.set()
         with xspec_session():
-            return get_fit_settings()
+            return settings.get_fit_settings()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with pytest.raises(RuntimeError, match="stop fit"):
@@ -978,14 +985,16 @@ def test_core_aliases_resolve_to_single_domain_definitions():
     assert WXT is EPWXT
 
 
-def test_old_upper_limit_config_pickle_resolves_derived_float():
+@pytest.mark.parametrize("module", ["jinwu.core.config", "jinwu.core.settings"])
+def test_old_upper_limit_config_pickle_resolves_derived_float(module):
     import pickle
 
-    from jinwu.core.config import UpperLimitConfig
+    from jinwu.settings import UpperLimitConfig
 
-    # Protocol 0 GLOBAL is the module and class name saved by the 0.3.9 pickle.
-    legacy_type = pickle.loads(b"cjinwu.core.config\n_DerivedAliasFloat\n.")
+    # Protocol 0 GLOBAL lookups mirror the names stored by older pickles.
+    legacy_type = pickle.loads(f"c{module}\n_DerivedAliasFloat\n.".encode())
     config = UpperLimitConfig()
+    assert pickle.loads(f"c{module}\nUpperLimitConfig\n.".encode()) is UpperLimitConfig
     assert type(config.upper_confidence_sigma) is legacy_type
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path as _Path
 from typing import Literal, Optional, Sequence, TYPE_CHECKING
 import warnings
 
@@ -12,7 +11,6 @@ from astropy.stats import bayesian_blocks
 from jinwu import gti as gtimod
 from jinwu.statistics.significance import li_ma_snr
 from jinwu.time import Time, TimeDelta
-from jinwu.core.utils import positive_scalar_or_none as _alpha_scalar_or_none
 
 if TYPE_CHECKING:
     from jinwu.ogip.data import EventData, LightcurveData
@@ -29,6 +27,22 @@ __all__ = [
 
 
 from jinwu.ogip.bins import _effective_exposure_from_lc, _infer_bin_geometry, _lc_to_counts
+
+
+def positive_scalar_or_none(v: object) -> Optional[float]:
+    """Return the finite positive median of a scalar/array, else ``None``."""
+    if v is None:
+        return None
+    try:
+        arr = np.asarray(v, dtype=float).reshape(-1)
+    except Exception:
+        return None
+    if arr.size == 0:
+        return None
+    val = float(np.nanmedian(arr))
+    if (not np.isfinite(val)) or val <= 0.0:
+        return None
+    return val
 
 
 def _project_by_overlap(
@@ -311,18 +325,11 @@ def rebin_lightcurve(
         orig_bin_expos = np.asarray(orig_bin_expos, dtype=float)
         # If MDB requests adjustgti, attempt to rebuild original per-bin exposures
         try:
-            # load MDB tree (package-local cache)
             from jinwu.ftools import xselect_mdb
 
-            base = _Path(__file__).resolve().parents[1]
-            mdb_path = base / 'data' / 'xselect.mdb'
-            cache_path = xselect_mdb.default_cache_path()
-            if mdb_path.exists():
-                tree = xselect_mdb.load_mdb(str(mdb_path), use_cache=True, cache_path=cache_path)
-            else:
-                tree = xselect_mdb.load_mdb('jinwu/src/jinwu/data/xselect.mdb') if _Path('jinwu/src/jinwu/data/xselect.mdb').exists() else {}
-
-            adj_flag, tp_val, frame_dt = xselect_mdb.infer_adjustgti_timepixr_and_frame(tree, lc.header if hasattr(lc,'header') else None, lc.meta if hasattr(lc,'meta') else None)
+            adj_flag, tp_val, frame_dt = xselect_mdb.infer_adjustgti_timepixr_and_frame(
+                xselect_mdb.load_bundled_mdb(), getattr(lc, 'header', None), getattr(lc, 'meta', None),
+            )
             if adj_flag and (frame_dt is not None):
                 # build GTI intervals from original per-bin exposures: contiguous bins with exposure>0
                 pos = orig_bin_expos > 0.0
@@ -530,21 +537,11 @@ def rebin_events_to_lightcurve(
         gti_e = np.asarray(evt.gti_stop, dtype=float)
         # Attempt to apply adjustgti/frame alignment based on xselect.mdb
         try:
-            # lazy load and reuse MDB tree
-            try:
-                from jinwu.ftools import xselect_mdb
+            from jinwu.ftools import xselect_mdb
 
-                base = _Path(__file__).resolve().parents[1]
-                mdb_path = base / 'data' / 'xselect.mdb'
-                cache_path = xselect_mdb.default_cache_path()
-                if mdb_path.exists():
-                    mdb_path_tree = xselect_mdb.load_mdb(str(mdb_path), use_cache=True, cache_path=cache_path)
-                else:
-                    mdb_path_tree = xselect_mdb.load_mdb('jinwu/src/jinwu/data/xselect.mdb') if _Path('jinwu/src/jinwu/data/xselect.mdb').exists() else {}
-            except Exception:
-                mdb_path_tree = {}
-
-            adj_flag, tp_val, fd_val = xselect_mdb.infer_adjustgti_timepixr_and_frame(mdb_path_tree, evt.header if hasattr(evt,'header') else None, evt.meta if hasattr(evt,'meta') else None)
+            adj_flag, tp_val, fd_val = xselect_mdb.infer_adjustgti_timepixr_and_frame(
+                xselect_mdb.load_bundled_mdb(), getattr(evt, 'header', None), getattr(evt, 'meta', None),
+            )
             if adj_flag and fd_val is not None:
                 ms_adj, me_adj = gtimod.adjust_gti_to_frame(gti_s, gti_e, fd_val, timepixr=float(tp_val or 0.0))
                 if ms_adj is not None and me_adj is not None:
@@ -1220,29 +1217,29 @@ def _resolve_alpha_for_src_bkg(
 ) -> float:
     """解析 src/bkg 的 alpha。优先显式参数，其次数据元信息，最后报错。"""
     if alpha is not None:
-        alpha_val = _alpha_scalar_or_none(alpha)
+        alpha_val = positive_scalar_or_none(alpha)
         if alpha_val is None:
             raise ValueError(f"{context}: alpha 必须为正且有限，当前={alpha}")
         return alpha_val
 
-    area_ratio = _alpha_scalar_or_none(dataset_area_ratio)
+    area_ratio = positive_scalar_or_none(dataset_area_ratio)
     if area_ratio is not None:
         return area_ratio
 
-    ratio_attr = _alpha_scalar_or_none(getattr(lc_src, 'ratio', None))
+    ratio_attr = positive_scalar_or_none(getattr(lc_src, 'ratio', None))
     if ratio_attr is not None:
         return ratio_attr
 
-    bs_src = _alpha_scalar_or_none(getattr(lc_src, 'backscal', None))
-    bs_bkg = _alpha_scalar_or_none(getattr(lc_bkg, 'backscal', None))
+    bs_src = positive_scalar_or_none(getattr(lc_src, 'backscal', None))
+    bs_bkg = positive_scalar_or_none(getattr(lc_bkg, 'backscal', None))
     if bs_src is None:
-        bs_src = _alpha_scalar_or_none(
+        bs_src = positive_scalar_or_none(
             getattr(lc_src, 'get_keyword_ci', lambda *_args, **_kwargs: None)(
                 'BACKSCAL', None
             )
         )
     if bs_bkg is None:
-        bs_bkg = _alpha_scalar_or_none(
+        bs_bkg = positive_scalar_or_none(
             getattr(lc_bkg, 'get_keyword_ci', lambda *_args, **_kwargs: None)(
                 'BACKSCAL', None
             )
@@ -1250,8 +1247,8 @@ def _resolve_alpha_for_src_bkg(
     if bs_src is not None and bs_bkg is not None and bs_bkg > 0.0:
         return float(bs_src / bs_bkg)
 
-    a_src = _alpha_scalar_or_none(getattr(getattr(lc_src, 'region', None), 'area', None))
-    a_bkg = _alpha_scalar_or_none(getattr(getattr(lc_bkg, 'region', None), 'area', None))
+    a_src = positive_scalar_or_none(getattr(getattr(lc_src, 'region', None), 'area', None))
+    a_bkg = positive_scalar_or_none(getattr(getattr(lc_bkg, 'region', None), 'area', None))
     if a_src is not None and a_bkg is not None and a_bkg > 0.0:
         return float(a_src / a_bkg)
 

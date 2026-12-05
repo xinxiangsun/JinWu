@@ -1110,38 +1110,6 @@ def write_image(img: np.ndarray, xedges: np.ndarray, yedges: np.ndarray, outpath
     return outp
 
 
-# --- xselect.mdb integration (lazy load + optional persistent cache) ---
-_MDB_TREE = None
-
-
-def _get_mdb_tree(use_cache: bool = True):
-    """Lazy-load parsed xselect.mdb into module cache. Returns the parsed tree."""
-    global _MDB_TREE
-    if _MDB_TREE is not None:
-        return _MDB_TREE
-    # guess path relative to package
-    try:
-        base = Path(__file__).resolve().parents[1]
-        mdb_path = base / 'data' / 'xselect.mdb'
-        cache_path = xselect_mdb.default_cache_path()
-        if mdb_path.exists():
-            _MDB_TREE = xselect_mdb.load_mdb(str(mdb_path), use_cache=use_cache, cache_path=cache_path)
-            return _MDB_TREE
-    except Exception:
-        pass
-    # fallback: try to locate via package import path
-    try:
-        import importlib.resources as _ir
-        # attempt to read resource if installed as package
-        with _ir.open_text('jinwu.data', 'xselect.mdb') as f:
-            lines = f.readlines()
-        _MDB_TREE = xselect_mdb._parse_lines(lines)
-        return _MDB_TREE
-    except Exception:
-        _MDB_TREE = {}
-        return _MDB_TREE
-
-
 def _infer_adjustgti_timepixr_and_frame(ev: EventData, tree) -> tuple[bool, Optional[float], Optional[float]]:
     """Wrapper: call into `xselect_mdb.infer_adjustgti_timepixr_and_frame` for inference."""
     return xselect_mdb.infer_adjustgti_timepixr_and_frame(tree, getattr(ev, 'header', None), getattr(ev, 'meta', None))
@@ -1211,7 +1179,7 @@ def select_events(path: str | Path | EventData, *, tmin: Optional[float] = None,
 
         # Determine preferred X/Y columns based on mission DB and file metadata.
         try:
-            tree = _get_mdb_tree()
+            tree = xselect_mdb.load_bundled_mdb()
             mission = None
             instr = None
             mode = None
@@ -1590,7 +1558,7 @@ def filter_region(ev_or_path: EventData | str | Path, region: dict) -> EventData
     xs = None
     ys = None
     try:
-        tree = _get_mdb_tree()
+        tree = xselect_mdb.load_bundled_mdb()
         mission = None
         instr = None
         mode = None
@@ -1785,7 +1753,7 @@ def extract_curve(ev_or_path: EventData | str | Path, *, binsize: float, tmin: O
         else:
             # attempt to apply adjustgti/frame alignment based on xselect.mdb defaults
             try:
-                tree = _get_mdb_tree()
+                tree = xselect_mdb.load_bundled_mdb()
                 # infer mission/instrument/mode from metadata/header
                 adj, tp, frame_dt = _infer_adjustgti_timepixr_and_frame(ev, tree)
                 if adj:

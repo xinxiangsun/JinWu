@@ -9,7 +9,6 @@ No calibration, pile-up correction, or spectral shape is invented.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from importlib.resources import files as resource_files
 import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -20,7 +19,7 @@ from astropy.io import fits
 from astropy.table import Table
 
 from jinwu.core.base import EnergyBand
-from jinwu.core.config import FXT, InstrumentConfig
+from jinwu.instruments.config import FXT, InstrumentConfig
 from jinwu.core.fit import fit_xray_models
 from jinwu.core.galactic import resolve_galactic_absorption
 from jinwu.core.gti import exposure_per_bins, merge_gti
@@ -29,7 +28,7 @@ from jinwu.core.io import channel_mask_from_ebounds, read_pha, read_rmf
 from jinwu.core.pipeline import PipelineInput, register_pipeline
 from jinwu.core.products import (
     FluxCurveResult, FluxPoint, NetLightcurve, build_net_lightcurve, collect_runtime_environment,
-    plot_net_lightcurve, save_flux_curve, save_net_lightcurve, write_json,
+    plot_net_lightcurve, save_flux_curve, save_net_lightcurve,
 )
 from jinwu.core.significance import li_ma_snr
 from jinwu.core.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum, prepare_spectra
@@ -38,6 +37,8 @@ from jinwu.core.upperlimit import (
     CountTemplateModel, UpperLimitObservation, XspecCountPredictor, estimate_upper_limit,
 )
 from jinwu.core.xselect import extract_products_with_xselect
+from jinwu.ftools.xselect_mdb import xselect_mdb_environment
+from jinwu.utils.provenance import write_json
 
 from ..constants import EP_FLUX_BAND_KEV
 from ..fit_kwargs import model_fit_options
@@ -366,18 +367,19 @@ class FXTPipeline:
                 pfiles = outdir / spectrum.module / ".pfiles" / role
                 pfiles.mkdir(parents=True, exist_ok=True)
                 headas = self.xselect_env.get("HEADAS", os.environ.get("HEADAS"))
-                env = {"XSELECT_MDB": str(resource_files("jinwu.data").joinpath("xselect.mdb")),
+                env = {**os.environ,
                        "PFILES": f"{pfiles};{headas}/syspfiles" if headas else str(pfiles),
                        "HEADASNOQUERY": "1", "HEADASPROMPT": "/dev/null", **self.xselect_env}
                 end = interval[1] - offset
                 if right_open:
                     end = np.nextafter(end, -np.inf)
-                result = extract_products_with_xselect(
-                    event_path, outdir / spectrum.module, products=("spectrum",),
-                    prefix=key.replace(":", "_"), role=role, region=region,
-                    time_range=(interval[0] - offset, end), overwrite=overwrite,
-                    env=env, timeout=self.config.execution.command_timeout_s,
-                )
+                with xselect_mdb_environment(env) as extraction_env:
+                    result = extract_products_with_xselect(
+                        event_path, outdir / spectrum.module, products=("spectrum",),
+                        prefix=key.replace(":", "_"), role=role, region=region,
+                        time_range=(interval[0] - offset, end), overwrite=overwrite,
+                        env=extraction_env, timeout=self.config.execution.command_timeout_s,
+                    )
                 path = result.spectrum
                 original = spectrum.source_pha if role == "src" else spectrum.background_pha
                 with fits.open(path, mode="update") as hdul:

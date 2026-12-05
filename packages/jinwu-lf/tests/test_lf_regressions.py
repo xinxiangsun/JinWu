@@ -117,11 +117,10 @@ class TestTriggerDeciderTarget:
         assert result3["triggered"] is True
 
 
-def test_shared_data_namespace_serves_both_distributions():
+def test_lf_package_includes_background_templates():
     from importlib.resources import files
 
-    data = files("jinwu.data")
-    assert "MISSION" in data.joinpath("xselect.mdb").read_text().upper()
+    data = files("jinwu.lf")
     for filename in ("EP_bkg_Particles_PerCM2_12umCMOS.fits", "EP_bkg_Xray_PerCM2_12umCMOS.fits"):
         with data.joinpath(filename).open("rb") as stream, fits.open(stream) as template:
             assert len(template["SPECTRUM"].data["COUNTS"]) > 0

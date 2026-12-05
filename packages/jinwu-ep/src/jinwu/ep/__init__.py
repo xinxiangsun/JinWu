@@ -9,7 +9,7 @@ Submodules:
 
 from __future__ import annotations
 
-from jinwu.core.config import FXT, WXT
+from jinwu.instruments.config import FXT, WXT
 from jinwu.core.instruments import FXTScanner, WXTScanner
 
 from . import fxt, wxt

@@ -4,7 +4,8 @@ from contextlib import contextmanager
 import fcntl
 import json
 from jinwu.core import pipeline as pipeline_module
-from jinwu.core.products import collect_runtime_environment, jsonable, sha256_file, write_json
+from jinwu.core.products import collect_runtime_environment
+from jinwu.utils.provenance import jsonable, sha256_file, write_json
 
 
 @contextmanager

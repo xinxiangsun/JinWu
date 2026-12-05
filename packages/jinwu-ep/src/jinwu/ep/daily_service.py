@@ -125,7 +125,7 @@ def _run_source(config, target, base, output, **acquisition):
 def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None):
     from dataclasses import replace
 
-    from jinwu.core.config import FXT, WXT
+    from jinwu.instruments.config import FXT, WXT
     from .daily_fit import resolve_daily_fit_options
     from .ta_prepared import PreparedTA, TAInput
     from .wxt import WXTPointingInput
@@ -261,7 +261,7 @@ def _fit_curves(options, sources, output):
     if not options:
         return {}
     from .daily_lightcurve import fit_daily_lightcurve
-    from jinwu.core.products import write_json
+    from jinwu.utils.provenance import write_json
 
     results = {}
     temporal = output / "temporal"
@@ -297,7 +297,7 @@ def _curves_incomplete(results):
 
 def _request_identity(request, *, legacy_event_paths=None):
     """Normalize equivalent request representations, including saved reports."""
-    from jinwu.core.products import jsonable
+    from jinwu.utils.provenance import jsonable
 
     request = jsonable(request)
     request["target"].pop("output", None)
@@ -327,7 +327,7 @@ def _execute_observation(config, target, base, output, *,
                      submit_missing=False, local_only=False, wait=True, ssh_password=False, resume=False,
                      remote_config=None, wxt_pipelines=None):
     from jinwu import core
-    from jinwu.core.products import write_json
+    from jinwu.utils.provenance import write_json
     from .daily_archive import larry_input_files
     from .daily_fit import resolve_daily_fit_options
     from .daily_observation import prepare_observation

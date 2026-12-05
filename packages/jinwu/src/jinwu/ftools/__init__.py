@@ -13,6 +13,7 @@ Modules:
     - grppha_hsp: HEASoft grppha wrapper (**deprecated** — use ftgrouppha)
     - teldef: Teldef parsing and coordinate transformations
     - rmf_mapping: RMF to energy mapping
+    - xselect_mdb: XSELECT mission database reader and subprocess environment
 
 Example:
     >>> from jinwu.ftools.ftgrouppha import ftgrouppha
@@ -21,20 +22,7 @@ Example:
 
 from __future__ import annotations
 
-from . import fits_files
-from . import fextract
-from . import ftgrouppha
-from . import ftrbnpha
-from . import ftrbnrmf
-from . import ftselect
-from . import region
-from . import grppha
-from . import grouping_python
-from . import grppha_hsp  # deprecated: use ftgrouppha instead
-from . import teldef
-from . import rmf_mapping
-from . import teldef_helpers
-from . import xselect_mdb
+from importlib import import_module
 
 __all__ = [
     'fits_files',
@@ -52,3 +40,13 @@ __all__ = [
     'teldef_helpers',
     'xselect_mdb',
 ]
+
+
+def __getattr__(name: str):
+    if name not in __all__:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    return import_module(f".{name}", __name__)
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

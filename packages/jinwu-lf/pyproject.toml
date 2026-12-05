@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-lf"
-version = "0.3.10"
+version = "0.3.11"
 description = "Luminosity-function simulations and high-redshift detectability for JinWu."
 readme = "README.md"
 license = "GPL-3.0-or-later"
 license-files = ["LICENSE", "COPYRIGHT"]
 requires-python = ">=3.11"
-dependencies = ["jinwu>=0.3.10,<0.4"]
+dependencies = ["jinwu>=0.3.11,<0.4"]
 
 [project.urls]
 Repository = "https://github.com/xinxiangsun/jinwu"
@@ -21,4 +21,4 @@ where = ["src"]
 include = ["jinwu*"]
 
 [tool.setuptools.package-data]
-"jinwu.data" = ["EP_bkg_*.fits"]
+"jinwu.lf" = ["EP_bkg_*.fits"]

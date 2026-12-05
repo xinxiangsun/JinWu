@@ -13,9 +13,10 @@ from jinwu.core.data import EventData
 from jinwu.core.gti import exposure_per_bins, merge_gti
 from jinwu.core.instruments import DataFile, Manifest, SpectrumBundle
 from jinwu.core.products import (
-    NetLightcurve, collect_runtime_environment, plot_net_lightcurve, save_net_lightcurve, write_json,
+    NetLightcurve, collect_runtime_environment, plot_net_lightcurve, save_net_lightcurve,
 )
 from jinwu.core.time import Time, TimeDelta
+from jinwu.utils.provenance import write_json
 
 from .daily_common import EVENT_INPUT_PATHS, resolve_path
 
@@ -188,7 +189,7 @@ def _fit_review(fit):
 
 
 def _run_events(config, target, base, output):
-    from jinwu.core.config import instrument
+    from jinwu.instruments.config import instrument
     from .daily_fit import fit_daily_models, resolve_daily_fit_options
     from jinwu.core.spectrum_prep import prepare_spectra
 

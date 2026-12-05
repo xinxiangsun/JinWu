@@ -27,8 +27,9 @@ from scipy.linalg import cho_factor, cho_solve
 from scipy.optimize import brentq, minimize, minimize_scalar
 from scipy.special import gammaincc, gammainccinv, xlogy
 
-from jinwu.core.config import InstrumentConfig, UpperLimitConfig
-from jinwu.core.provenance import jsonable as _json_safe, sha256_file
+from jinwu.instruments.config import InstrumentConfig
+from jinwu.settings import UpperLimitConfig
+from jinwu.utils.provenance import jsonable as _json_safe, sha256_file
 from jinwu.integrations.xspec.session import xspec_session
 from jinwu.statistics.upperlimit import (
     OneSidedLevel, GaussianNetRateObservation, GaussianNetRateProfileResult,

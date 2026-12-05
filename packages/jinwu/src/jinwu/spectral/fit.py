@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
 
-from jinwu.core.settings import FitConfig, get_fit_settings
+from jinwu.settings import FitConfig, get_fit_settings
 from jinwu.integrations.xspec.fit import (
     XspecChainParameter,
     XspecChainResult,
@@ -66,7 +66,7 @@ def fit_spectral(
 
     The effective ``method`` resolves, from highest to lowest priority, as:
     explicit ``method`` argument > ``settings.method`` >
-    :func:`jinwu.core.config.get_fit_settings`.  Routing:
+    :func:`jinwu.settings.get_fit_settings`.  Routing:
 
     - ``"mle"``   -> :func:`fit_prepared` (returns its result ``dict``).
     - ``"chain"`` -> :func:`fit_prepared` then :func:`run_xspec_chain` on the

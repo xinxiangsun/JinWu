@@ -30,8 +30,8 @@ from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
 
-from jinwu.core.settings import get_fit_settings
-from jinwu.core.provenance import jsonable
+from jinwu.settings import get_fit_settings
+from jinwu.utils.provenance import jsonable
 from jinwu.integrations.xspec.prepare import (
     _prepare_xspec_fit,
     _prepared_energy_ranges,
@@ -247,7 +247,7 @@ def resolve_priors(
 def _json_safe(value: Any) -> Any:
     """Recursively convert a BXA payload into JSON-native containers.
 
-    Delegates to :func:`jinwu.core.provenance.jsonable`; unknown objects are
+    Delegates to :func:`jinwu.utils.provenance.jsonable`; unknown objects are
     stringified so nested sampler objects cannot break ``json.dumps``.
     """
     return jsonable(value, stringify_unknown=True)

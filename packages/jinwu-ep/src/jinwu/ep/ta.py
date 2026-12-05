@@ -11,7 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
-from jinwu.core.config import InstrumentConfig
+from jinwu.instruments.config import InstrumentConfig
 
 from .remote_config import RemoteConfigInput
 from .daily_service import run_config

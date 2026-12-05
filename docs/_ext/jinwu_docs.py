@@ -11,7 +11,7 @@ from sphinx.errors import NoUri
 from sphinx.util.nodes import make_refnode
 
 CATEGORIES = [
-    ("core", "公共设置、时间与单位"), ("ogip", "OGIP 数据与文件"),
+    ("core", "公共设置、时间与单位"), ("ogip", "OGIP 数据与文件"), ("utils", "通用工具"),
     ("timing", "时域分析"), ("spectral", "能谱分析"), ("statistics", "统计推断"),
     ("plotting", "绘图"), ("localization", "天区定位"), ("workflows", "流程与产物"),
     ("integrations", "外部工具"), ("instruments", "仪器配置与产品扫描"),
@@ -26,7 +26,9 @@ CATEGORIES = [
 COMPATIBILITY_MODULES = {
     "base": ("ogip.base",),
     "bxa_fit": ("spectral.bxa_fit",),
-    "config": ("core.settings", "instruments.config"),
+    "config": ("settings", "instruments.config"),
+    "settings": ("settings",),
+    "provenance": ("utils.provenance",),
     "data": ("ogip.data",),
     "datasets": ("ogip.datasets",),
     "docker": ("integrations.docker",),
@@ -56,7 +58,7 @@ COMPATIBILITY_MODULES = {
     "plotstyle": ("plotting.plotstyle",),
     "products": (
         "workflows.products", "integrations.xspec.products",
-        "core.provenance", "instruments.ep_reports",
+        "utils.provenance", "instruments.ep_reports",
     ),
     "rebin_rs": ("timing.rebin_rs",),
     "significance": ("statistics.significance",),
@@ -72,6 +74,8 @@ COMPATIBILITY_MODULES = {
 }
 MOVED_MEMBERS = {
     "utils": (
+        "utils.compression",
+        "timing.binning.positive_scalar_or_none",
         "physics.basic.HydroDynamics",
         "physics.basic.SFH",
         "integrations.nhtot.nhtot",
@@ -263,7 +267,7 @@ def generate_api_pages(app):
         if reason or not names:
             excluded.append({"module": module, "source": str(path.relative_to(root)), "reason": reason or "没有本模块定义的公共函数或类"})
             continue
-        if module in {"jinwu.time", "jinwu.gti", "jinwu.photometry"}:
+        if module in {"jinwu.time", "jinwu.gti", "jinwu.photometry", "jinwu.settings"}:
             category = "core"
         elif module.startswith("jinwu.cluster"):
             category = "host"

@@ -1,6 +1,6 @@
 """Historical product API. The defining modules are shared with the domain entry points."""
 
-from jinwu.core.provenance import jsonable, safe_filename_token, sha256_file, write_json
+from jinwu.utils.provenance import jsonable, safe_filename_token, sha256_file, write_json
 from jinwu.instruments.ep_reports import render_observation_summary, render_wechat_fit_messages
 from jinwu.integrations.xspec.products import FitProductSet, save_xspec_session
 from jinwu.workflows.products import (

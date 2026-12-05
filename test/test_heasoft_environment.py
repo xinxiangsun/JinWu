@@ -1,7 +1,9 @@
 """Initialization regressions without requiring a HEASoft installation."""
 
 import os
+from pathlib import Path
 import sys
+import zipfile
 
 import pytest
 
@@ -54,3 +56,38 @@ def test_init_reports_false_success_without_mutating_process(tmp_path, monkeypat
     with pytest.raises(RuntimeError, match="setup failed"):
         HeasoftEnvManager(init).init_heasoft()
     assert (dict(os.environ), sys.path) == before
+
+
+def test_xselect_mdb_stays_available_during_extraction(tmp_path, monkeypatch):
+    from jinwu.ftools import xselect_mdb
+
+    assert xselect_mdb.load_bundled_mdb()[('EP', 'FXT')]['ecol'] == 'PI'
+    archive = tmp_path / "resources.zip"
+    payload = b"EP:FXT:ecol PI\n"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("xselect.mdb", payload)
+    with zipfile.ZipFile(archive) as bundle:
+        resource = zipfile.Path(bundle, "xselect.mdb")
+        monkeypatch.setattr(xselect_mdb, "_bundled_mdb_resource", lambda: resource)
+        with xselect_mdb.xselect_mdb_environment({"XSELECT_MDB": ""}) as env:
+            path = Path(env["XSELECT_MDB"])
+            assert path.read_bytes() == payload
+        assert not path.exists()
+
+    override = {"XSELECT_MDB": "/explicit/xselect.mdb"}
+    with xselect_mdb.xselect_mdb_environment(override) as env:
+        assert env == override
+        assert env is not override
+
+
+def test_bundled_mdb_reload_considers_content(tmp_path, monkeypatch):
+    from jinwu.ftools import xselect_mdb
+
+    path = tmp_path / "xselect.mdb"
+    monkeypatch.setattr(xselect_mdb, "_bundled_mdb_resource", lambda: path)
+    path.write_text("EP:FXT:ecol PI\n", encoding="utf-8")
+    assert xselect_mdb.load_bundled_mdb()[('EP', 'FXT')]['ecol'] == 'PI'
+    stamp = path.stat()
+    path.write_text("EP:FXT:ecol PH\n", encoding="utf-8")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert xselect_mdb.load_bundled_mdb()[('EP', 'FXT')]['ecol'] == 'PH'

@@ -15,11 +15,11 @@ import re
 import tempfile
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Iterator, Mapping, Protocol, TypeVar
 
-from jinwu.core.provenance import jsonable as _jsonable
+from jinwu.utils.provenance import jsonable as _jsonable
 from jinwu.workflows.dependencies import code_dependency_files
 
 if TYPE_CHECKING:
-    from jinwu.core.config import ExecutionConfig
+    from jinwu.settings import ExecutionConfig
 
 __all__ = [
     "InstrumentPipeline",
@@ -44,7 +44,7 @@ class PipelineConfigProtocol(Protocol):
 
     Only ``name`` (error messages), ``pipeline`` (the registered key) and
     ``execution`` (workspace/resume) are consumed by the base class.  The
-    full :class:`~jinwu.core.config.InstrumentConfig` satisfies this
+    full :class:`~jinwu.instruments.config.InstrumentConfig` satisfies this
     protocol, but non-instrument pipelines (e.g. ``jinwu.gw``) may ship
     their own lightweight frozen dataclass instead of constructing energy
     bands and detector fields they never use.
@@ -251,7 +251,7 @@ def _file_fingerprint(path: Path) -> str:
 
     读取文件但不修改；I/O 错误向上传递。
     Read without modifying the file; propagate I/O errors."""
-    from jinwu.core.provenance import sha256_file
+    from jinwu.utils.provenance import sha256_file
 
     return sha256_file(path)
 

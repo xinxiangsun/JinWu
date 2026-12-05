@@ -75,7 +75,7 @@ def _ensure_axes(ax: Optional[Axes], figsize=None) -> Axes:
 
 def _safe_filename_token(value: Any) -> str:
     """Return a portable filename component without changing display labels."""
-    from jinwu.core.provenance import safe_filename_token
+    from jinwu.utils.provenance import safe_filename_token
 
     return safe_filename_token(value)
 
