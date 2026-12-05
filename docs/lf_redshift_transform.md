@@ -30,7 +30,7 @@ $$
 $D_L=(1+z)D_M$；仅空间平直时 $D_M=D_C$。不能将任意宇宙学中的 `comoving_distance` 都当作横向距离，也不将共动距离泛称为“真实物理距离”。这一区分及谱能流关系见 [Hogg 1999，2000 修订版，§§5–7、式 (21)–(22)](https://arxiv.org/pdf/astro-ph/9905116)。
 
 绝对时间另行保存：若参考时刻为 $T_{0,1},T_{0,2}$，应转换
-$T_2=T_{0,2}+r(T_1-T_{0,1})$，不能把 MJD、MET 或 EP 绝对时标直接乘 $r$。EP 时间通过 `jinwu.core.time.Time(format="ep")` 解释。
+$T_2=T_{0,2}+r(T_1-T_{0,1})$，不能把 MJD、MET 或 EP 绝对时标直接乘 $r$。EP 时间通过 `jinwu.time.Time(format="ep")` 解释。
 
 ## 2. 从光子数守恒重新推导
 
@@ -222,11 +222,11 @@ $$
 
 ### 5.1 复用与最小接入
 
-- 优先复用 [XspecKFactory](../packages/jinwu/src/jinwu/lf/specfake.py) 的 `get_K_with_values()`；其旧返回值 `(K, rate, flux)` 在适配边界命名为 `(kappa, source_rate, energy_flux)`。当 $N_2$ 已有绝对振幅时，直接折叠返回源率，不再额外乘 $d$、$r^2$ 或 $A$。
+- 优先复用 [XspecKFactory](../packages/jinwu-lf/src/jinwu/lf/specfake.py) 的 `get_K_with_values()`；其旧返回值 `(K, rate, flux)` 在适配边界命名为 `(kappa, source_rate, energy_flux)`。当 $N_2$ 已有绝对振幅时，直接折叠返回源率，不再额外乘 $d$、$r^2$ 或 $A$。
 - 对只有参考率轮廓的固定谱形输入，明确 $p(t)=C_{{\rm source},1}(t)/C_{{\rm model},1}$，并采用 $C_2(t)=p(t/r)C_{{\rm model},2}$。两个模型率必须以一致的物理参数配对；此路径依赖谱形假设，不能从一条宽能段计数光变唯一恢复任意时变谱。
 - 若继续走 $F_1=C_1/\kappa_1$ 路径，必须显式计算目标 $F_2$，再求 $C_2=\kappa_2F_2$。不能把 $\kappa_2/\kappa_1$ 当作宇宙学振幅比。
 - [core.ops](../packages/jinwu/src/jinwu/core/ops.py) 已有 `rebin_lightcurve` 及按区间重叠投影的代码。未来实现先核对其 counts/rate、曝光和方差契约；满足时复用，不满足时提升共享的重叠积分函数，避免在 `lf` 再复制一份算法。
-- [BackgroundCountsPosterior](../packages/jinwu/src/jinwu/background/backprior.py) 已有内部 Gamma 率采样 `_sample_lambda_off`。未来需要公共率采样接口时，在此模块封装该能力，不复制后验推导或调用 `sample_off` 代替率采样。
+- [BackgroundCountsPosterior](../packages/jinwu-lf/src/jinwu/lf/backprior.py) 已有内部 Gamma 率采样 `_sample_lambda_off`。未来需要公共率采样接口时，在此模块封装该能力，不复制后验推导或调用 `sample_off` 代替率采样。
 
 ### 5.2 单位、状态和失败边界
 
@@ -244,16 +244,16 @@ XSPEC 适配器须显式配置并记录模型参数、丰度、截面、宇宙�
 
 | 源码位置／符号 | 当前证据与影响 | 后续实现要求 |
 |---|---|---|
-| [redshift.py](../packages/jinwu/src/jinwu/lf/redshift.py)：`_adjust_params_for_redshift` | 普通幂律使用 $dr^{2-\Gamma}$，符合式 (6)；`zpowerlw/cflux` 抛出 `NotImplementedError`；`clumin` 保持光度 | 保留正确幂律因子，按第 3 节补齐模型语义和包裹范围检验 |
+| [redshift.py](../packages/jinwu-lf/src/jinwu/lf/redshift.py)：`_adjust_params_for_redshift` | 普通幂律使用 $dr^{2-\Gamma}$，符合式 (6)；`zpowerlw/cflux` 抛出 `NotImplementedError`；`clumin` 保持光度 | 保留正确幂律因子，按第 3 节补齐模型语义和包裹范围检验 |
 | 同文件：红移输入与宇宙学 | `max(float(z), 1e-6)` 静默改变目标红移，距离使用模块级 Planck18 | 显式校验红移，显式传宇宙学 |
 | 同文件：`_normalize_lightcurve_profile` 与 `_generate_lightcurve_at_redshift` | 归一化代数上是 `net_rate/rate_z0`，再乘 `rate_z`；没有额外距离因子重复相乘 | 固定谱形且输入源率／曝光正确时可复用；不是谱演化支持的证明 |
-| [lcfake.py](../packages/jinwu/src/jinwu/lf/lcfake.py)：两个 `build_fake_*_from_npz` | 用 $C_1/\kappa_1$ 得到能流，时间伸长后能流振幅保持原值，再乘 $\kappa_2$；纯归一化同时约去 rate 与 flux，因此不能携带距离衰减 | 明确为响应转换步骤，补目标能流转换，或采用成对的模型绝对率比 |
+| [lcfake.py](../packages/jinwu-lf/src/jinwu/lf/lcfake.py)：两个 `build_fake_*_from_npz` | 用 $C_1/\kappa_1$ 得到能流，时间伸长后能流振幅保持原值，再乘 $\kappa_2$；纯归一化同时约去 rate 与 flux，因此不能携带距离衰减 | 明确为响应转换步骤，补目标能流转换，或采用成对的模型绝对率比 |
 | 同文件：`load_counts_npz` → 两个构建入口 | 优先读 `corrected_counts_src`，或由 net+background 重建 ON 总计数；调用者随后将其当源信号，配置背景时再次加入 | 对这些 ON 输入分支会重复计算背景；分开 ON/OFF 数据、源期望和校正率的数据类型 |
 | 同文件：时间与无噪声分支 | `_infer_dt` 取中位数；部分路径对时间点插值；`add_poisson=False` 仍取整计数 | 显式边界及有效曝光重叠积分；期望计数始终为浮点 |
 | 同文件：`generate_redshift_lightcurves` | 用相邻时间差作宽度、末 bin 重复上一宽度；单 bin 使用未伸长 `dt`，且总时长为零；多 bin 的 `last-first` 也未包含末 bin 宽度 | 单 bin 与最后一个 bin 均采用明确左右边界；背景曝光与实际积分窗口一致 |
-| 同函数与 [backprior.py](../packages/jinwu/src/jinwu/background/backprior.py) | `sample_off(T)/T` 将后验预测计数变成率后再采样，额外增加方差；源 Poisson 均值使用 `clip(...,0,None)` | 直接抽潜在背景率；负净计数另行建模，不能静默裁零 |
-| [detectability.py](../packages/jinwu/src/jinwu/lf/detectability.py)：`simulate_snr_at_z` | 调用 `build_fake_from_npz(add_poisson=False)` 后再 Poisson，继承振幅、输入背景口径及提前取整的问题 | 用未取整的物理源期望与目标背景驱动检测模拟 |
-| [test_lf_model_structure.py](../test/test_lf_model_structure.py) | 当前 14 项通过，但主要是解析／mock 测试；`clumin` fixture 把 `lg10Lum` 放在 `Redshift` 前，与官方顺序相反 | 修正真实顺序的 fixture 并做真实 PyXspec 参数与谱积分测试；不能把通过数当作响应验证 |
+| 同函数与 [backprior.py](../packages/jinwu-lf/src/jinwu/lf/backprior.py) | `sample_off(T)/T` 将后验预测计数变成率后再采样，额外增加方差；源 Poisson 均值使用 `clip(...,0,None)` | 直接抽潜在背景率；负净计数另行建模，不能静默裁零 |
+| [detectability.py](../packages/jinwu-lf/src/jinwu/lf/detectability.py)：`simulate_snr_at_z` | 调用 `build_fake_from_npz(add_poisson=False)` 后再 Poisson，继承振幅、输入背景口径及提前取整的问题 | 用未取整的物理源期望与目标背景驱动检测模拟 |
+| [test_lf_model_structure.py](../packages/jinwu-lf/tests/test_lf_model_structure.py) | 当前 14 项通过，但主要是解析／mock 测试；`clumin` fixture 把 `lg10Lum` 放在 `Redshift` 前，与官方顺序相反 | 修正真实顺序的 fixture 并做真实 PyXspec 参数与谱积分测试；不能把通过数当作响应验证 |
 | [旧 RedshiftExtrapolator 文档](RedshiftExtrapolator.md) | 入口仍指向旧 `core.utils`，使用径向共动距离及含糊距离术语 | 标记历史说明；平直宇宙学下 $[D_C(z_1)/D_C(z_2)]^2r^{-\Gamma}=dr^{2-\Gamma}$，不能误报此代数关系错误；不将它推广到任意模型 |
 
 ## 7. 验证记录与未来验收

@@ -34,10 +34,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from jinwu.core import read_arf, read_lc, read_pha, readfits
-from jinwu.core.base import RegionArea
-from jinwu.core.data import ArfData, LightcurveData, PhaData
-from jinwu.core.io import write_arf, write_lc, write_pha
+from jinwu.ogip.base import ChannelBand, EnergyBand, RegionArea
+from jinwu.ogip.data import ArfData, LightcurveData, PhaData
+from jinwu.ogip.datasets import netdata
+from jinwu.ogip.io import read_arf, read_lc, read_pha, readfits, write_arf, write_lc, write_pha
 
 
 # ============================================================================
@@ -194,8 +194,7 @@ def test_reading_ogip_files(ogip_dir):
 
 def test_working_with_energy_bands(ogip_dir):
     """教程第二段：四字段 EnergyBand 构造 + EBOUNDS 通道掩码 + ARF 反查。"""
-    from jinwu.core import ChannelBand, EnergyBand, band_from_arf_bins
-    from jinwu.core import channel_mask_from_ebounds
+    from jinwu.ogip.io import band_from_arf_bins, channel_mask_from_ebounds
 
     # Define an energy band (emin/emax each carry their own unit string)
     soft_band = EnergyBand(emin=0.3, emin_unit="keV", emax=2.0, emax_unit="keV")
@@ -225,9 +224,8 @@ def test_working_with_energy_bands(ogip_dir):
 
 def test_index_page_energy_band_example():
     """docs/index.rst 顶部示例：四字段 EnergyBand 构造。"""
-    import jinwu.core as jw
 
-    band = jw.EnergyBand(emin=0.3, emin_unit="keV", emax=10.0, emax_unit="keV")
+    band = EnergyBand(emin=0.3, emin_unit="keV", emax=10.0, emax_unit="keV")
     assert band.emin_unit == "keV"
     assert band.emax_unit == "keV"
 
@@ -243,10 +241,9 @@ def test_computing_net_data(ogip_dir):
     这里按流水线的做法在读回对象上显式附加 RegionArea，
     使自动 ratio（面积×曝光加权）可以推断。
     """
-    import jinwu.core as jw
 
-    src = jw.read_lc(str(ogip_dir / "source.lc"))
-    bkg = jw.read_lc(str(ogip_dir / "background.lc"))
+    src = read_lc(str(ogip_dir / "source.lc"))
+    bkg = read_lc(str(ogip_dir / "background.lc"))
     src.region = RegionArea(role="src", shape="circle", area=100.0, component=0)
     bkg.region = RegionArea(role="bkg", shape="circle", area=400.0, component=0)
 
@@ -259,7 +256,7 @@ def test_computing_net_data(ogip_dir):
     )
 
     # 手动 ratio 与自动 ratio 一致
-    net_manual = jw.netdata(src, bkg, ratio=0.25)
+    net_manual = netdata(src, bkg, ratio=0.25)
     np.testing.assert_allclose(
         np.asarray(net_manual.value, dtype=float),
         np.asarray(net_auto.value, dtype=float),

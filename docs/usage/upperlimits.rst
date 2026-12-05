@@ -34,8 +34,8 @@ configuration when only the observed bound is needed.
    from dataclasses import replace
    import numpy as np
 
-   from jinwu.core.config import instrument
-   from jinwu.core.upperlimit import (
+   from jinwu.instruments.config import instrument
+   from jinwu.spectral.upperlimit import (
        CountTemplateModel,
        UpperLimitObservation,
        estimate_upper_limit,
@@ -77,10 +77,10 @@ signal level) are intentionally expensive.  Reduce them only for exploratory
 checks by replacing the corresponding fields in ``cfg.upper_limit`` and record
 that override with the result.
 
-Use :class:`~jinwu.core.upperlimit.CountTemplateModel` with
-:class:`~jinwu.core.upperlimit.XspecCountPredictor` for deterministic PyXspec
+Use :class:`~jinwu.spectral.upperlimit.CountTemplateModel` with
+:class:`~jinwu.spectral.upperlimit.XspecCountPredictor` for deterministic PyXspec
 ``fakeit(applyStats=False)`` folding, or with
-:class:`~jinwu.core.upperlimit.CallablePhotonModelPredictor` for a callable
+:class:`~jinwu.spectral.upperlimit.CallablePhotonModelPredictor` for a callable
 photon model and Jinwu's RMF/ARF readers.  Supply ``flux_per_amplitude`` or
 ``fluence_per_amplitude`` to report physical units in addition to model
 normalization.
@@ -91,14 +91,14 @@ Gaussian net-rate profile
 Instruments that publish background-subtracted rates with Gaussian errors
 (such as the Swift/BAT survey products and GBM background spectra) use the
 signed net-rate profile API.  A measurement is described by
-:class:`~jinwu.core.upperlimit.GaussianNetRateObservation` — the
+:class:`~jinwu.statistics.upperlimit.GaussianNetRateObservation` — the
 ``net_rate`` and response-folded ``unit_source_rate`` are
 :class:`~astropy.units.Quantity` vectors, with either ``rate_error`` for
 independent channels or a full channel ``covariance``:
 
 .. code-block:: python
 
-   from jinwu.core.upperlimit import (
+   from jinwu.statistics.upperlimit import (
        GaussianNetRateObservation,
        profile_gaussian_upper_bound,
    )
@@ -121,7 +121,7 @@ data, not a zero-flux replacement, and the resulting crossing is an
 *observed, conditional* profile bound.
 
 Detection sensitivity for these instruments is never folded into the same
-number.  An :class:`~jinwu.core.upperlimit.EmpiricalCalibrationAdapter`
+number.  An :class:`~jinwu.spectral.upperlimit.EmpiricalCalibrationAdapter`
 supplies blank-sky control samples plus fixed-position signal injections,
 and the pipelines report ``observed_upper_bound`` and
 ``detection_sensitivity`` as separate results; without adequate control
@@ -132,7 +132,7 @@ build on exactly this contract.
 Confidence semantics
 ~~~~~~~~~~~~~~~~~~~~
 
-The response-aware API uses :class:`~jinwu.core.upperlimit.OneSidedLevel`.
+The response-aware API uses :class:`~jinwu.statistics.upperlimit.OneSidedLevel`.
 A one-sided ``+3 sigma`` bound has probability ``Phi(3)=0.9986501`` and an
 asymptotic single-parameter profile threshold ``delta_stat=9``.  This is not
 the two-sided coverage ``0.9973002``.
@@ -150,7 +150,7 @@ For a count upper limit alone:
 
 .. code-block:: python
 
-   from jinwu.core import rapid_xmm_upper_limit
+   from jinwu.statistics.upperlimit import rapid_xmm_upper_limit
 
    counts_upper = rapid_xmm_upper_limit(counts=5, background=3.2, confidence=0.9)
    rate_upper = counts_upper / (exposure_s * encircled_energy_fraction)
@@ -165,7 +165,7 @@ The response-aware interface uses the same observations and model as above:
 
 .. code-block:: python
 
-   from jinwu.core.upperlimit import OneSidedLevel
+   from jinwu.statistics.upperlimit import OneSidedLevel
 
    cfg.upper_limit = replace(
        cfg.upper_limit,
@@ -215,7 +215,7 @@ The original helper remains available for direct XSPEC chain quantiles and
 
 .. code-block:: python
 
-   from jinwu.core.upperlimit import UpperLimit
+   from jinwu.spectral.upperlimit import UpperLimit
 
    chain_result = UpperLimit("lg10Flux__6").from_chain("chain.fits")
    error_result = UpperLimit(6).error()
@@ -229,7 +229,7 @@ result includes a warning.  Request explicit one-sided quantiles with
 
 .. code-block:: python
 
-   from jinwu.core.upperlimit import DEFAULT_ONE_SIDED_CHAIN_LEVELS
+   from jinwu.spectral.upperlimit import DEFAULT_ONE_SIDED_CHAIN_LEVELS
 
    chain_result = UpperLimit("lg10Flux__6").from_chain(
        "chain.fits",

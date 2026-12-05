@@ -26,8 +26,8 @@ ASCASIS 专用的 FAINT2BRIGHT / BRIGHT2LINEAR 压缩模式与 binfile/PHA 模�
 from __future__ import annotations
 
 import numpy as np
-from ..core.data import PhaData
-from .grppha import _derived_pha, fold_group_quality
+from jinwu.ogip.data import PhaData
+from ..ogip.grouping import _derived_pha, fold_group_quality
 
 # 参考：HEASoft 6.37 heasptools/ftrbnpha/ftrbnpha.cxx（LINEAR: binInfo.load(
 #       nChanIn/nChanOut, nChanIn)，整除校验见其 msg 分支）；

@@ -9,7 +9,7 @@ import warnings
 import astropy.units as u
 import numpy as np
 
-from jinwu.core.products import sha256_file as _sha256
+from jinwu.utils.provenance import sha256_file as _sha256
 
 from .models import CoverageResult, SkyFootprint, SkyMap, scalar_time
 from .skymap import ProbabilityIntegral, probability_in_footprint, refined_probability

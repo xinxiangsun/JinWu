@@ -108,12 +108,12 @@ def spatial_prior_weights(grid_icrs, visible, *, position=None, map_vectors=None
 def read_spatial_map(path):
     """Return ICRS unit vectors and pixel masses from a local HEALPix sky map.
 
-    Uses the shared light reader in ``jinwu.core.skymap`` (no ``jinwu-gw``
+    Uses the shared light reader in ``jinwu.localization.skymap`` (no ``jinwu-gw``
     dependency).  Coarse native cells are subdivided to order 6 with constant
     density; finer cells retain their original probability mass.
     """
     try:
-        from jinwu.core.skymap import load_skymap, sky_map_pixel_vectors
+        from jinwu.localization.skymap import load_skymap, sky_map_pixel_vectors
     except ImportError as exc:
         raise ImportError("sky-map input requires jinwu-fermi[search-skymap]") from exc
     return sky_map_pixel_vectors(load_skymap(path))

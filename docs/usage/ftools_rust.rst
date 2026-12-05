@@ -16,8 +16,10 @@ DS9 区域处理、TELDEF 变换、XSELECT mission database 与 PHA/RMF 通道�
      - 职责
    * - fextract / ftselect
      - FITS extension 与行筛选
-   * - ftgrouppha / grppha
-     - QUALITY/GROUPING；不完整尾组应核查标记
+   * - ftgrouppha
+     - 通过 HEASoft 写入 OGIP QUALITY 和 GROUPING
+   * - grouping_python
+     - 内存 PHA 的分组标志或物理通道合并
    * - ftrbnpha / ftrbnrmf
      - 通道/响应网格重分箱，核查整除与 REDIST 归一化
    * - rmf_mapping
@@ -27,10 +29,27 @@ DS9 区域处理、TELDEF 变换、XSELECT mission database 与 PHA/RMF 通道�
    * - xselect_mdb
      - mission database 读取与缓存
 
+谱准备默认调用 HEASoft 的 ``ftgrouppha``。先激活已安装 HEASoft 的环境，再运行：
+
+.. code-block:: python
+
+   from jinwu.ftools.ftgrouppha import ftgrouppha
+
+   result = ftgrouppha("source.pha", "grouped.pha", min_counts=3,
+                       channel_range=(51, 126))
+
+``channel_range`` 是包含两端的原生道编号。范围外原先可用的道会标为 ``QUALITY=5``。
+工具计算分组及不足阈值的尾组标志，输出沿用原始谱计数、GTI 和缩放。可用
+``bkg=``、``rmf=``、``arf=`` 写入输出目录对应的文件名。建议新分析使用独立输出目录，
+以便与旧工具的分组和统计量对照。
+
+若在内存中设置分组标志，使用 ``PhaData.group_python`` 或
+``jinwu.ftools.grouping_python.grppha_python``。需要物理合并通道时，
+可使用 ``group_min_counts_python``。已使用的旧函数名仍可导入。
 Python 实现不表示覆盖了原任务全部功能。
 迁移科学流程时用相同真实输入比较原 HEASoft 输出，记录版本、参数和容差，
 尤其检查矩阵、缩放、分组、边缘通道与元数据。
-``jinwu.core.xselect`` 的提取仍依赖真实 XSELECT；其产物需做 OGIP 核查。
+``jinwu.integrations.xselect`` 的提取仍依赖真实 XSELECT；其产物需做 OGIP 核查。
 
 Rust 是可选后端
 ---------------

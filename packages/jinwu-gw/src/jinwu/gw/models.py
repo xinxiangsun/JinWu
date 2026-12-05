@@ -14,7 +14,7 @@ from typing import Any, Mapping
 import astropy.units as u
 from astropy.coordinates import SkyCoord
 
-from jinwu.core.time import Time
+from jinwu.time import Time
 
 
 def scalar_time(value: Time | str) -> Time:

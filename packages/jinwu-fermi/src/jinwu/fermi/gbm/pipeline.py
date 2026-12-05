@@ -30,8 +30,9 @@ from astropy.coordinates import SkyCoord
 from astropy.time import TimeDelta
 import numpy as np
 
-from jinwu.core.config import GBM, GBMAnalysisConfig, UpperLimitConfig
-from jinwu.core.pipeline import (
+from jinwu.instruments.config import GBM, GBMAnalysisConfig
+from jinwu.settings import UpperLimitConfig
+from jinwu.workflows.pipeline import (
     InstrumentPipeline,
     PipelineInput,
     PipelineStage,
@@ -39,8 +40,8 @@ from jinwu.core.pipeline import (
     StageResult,
     register_pipeline,
 )
-from jinwu.core.products import sha256_file as _sha256
-from jinwu.core.time import Time
+from jinwu.utils.provenance import sha256_file as _sha256
+from jinwu.time import Time
 
 __all__ = [
     "GBMFlareInterval",
@@ -4343,7 +4344,7 @@ def _run_gamma_fit(
     upper_limit_policy: UpperLimitConfig | None = None,
 ) -> dict[str, Any]:
     """Profile one fixed-shape power law over a joint detector group."""
-    from jinwu.core.upperlimit import (
+    from jinwu.spectral.upperlimit import (
         CountTemplateModel,
         UpperLimitObservation,
         XspecCountPredictor,
@@ -4515,8 +4516,8 @@ def _run_gamma_fit(
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point: ``python -m jinwu.fermi.gbm.pipeline``."""
-    from jinwu.core.config import GBMContinuous
-    from jinwu.core.pipeline import pipeline
+    from jinwu.instruments.config import GBMContinuous
+    from jinwu.workflows.pipeline import pipeline
 
     parser = argparse.ArgumentParser(
         description="Resumable Fermi/GBM continuous-data pipeline for one target."

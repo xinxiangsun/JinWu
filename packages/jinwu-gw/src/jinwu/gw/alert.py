@@ -14,8 +14,8 @@ from urllib.parse import urljoin, urlparse
 
 import requests
 
-from jinwu.core.products import sha256_file as _sha256
-from jinwu.core.time import Time
+from jinwu.utils.provenance import sha256_file as _sha256
+from jinwu.time import Time
 
 from .gracedb import GraceDBClient, normalize_superevent_id
 from .models import GWEvent, scalar_time

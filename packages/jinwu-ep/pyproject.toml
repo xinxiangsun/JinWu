@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-ep"
-version = "0.3.4"
+version = "0.3.11"
 description = "Einstein Probe (WXT) instrument support for the jinwu analysis toolkit."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -13,7 +13,8 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.3.2,<0.4",
+    "jinwu>=0.3.11,<0.4",
+    "eptatools>=0.4,<0.5",
     "regions>=0.5",
 ]
 keywords = ["astrophysics", "transient", "einstein-probe", "wxt", "jinwu"]
@@ -27,6 +28,13 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Astronomy",
     "Development Status :: 3 - Alpha"
 ]
+
+[project.optional-dependencies]
+# Retained for existing installation commands.
+remote = []
+
+[project.scripts]
+jinwu-ep = "jinwu.ep.daily:main"
 
 [project.urls]
 Homepage = "https://github.com/xinxiangsun/jinwu"

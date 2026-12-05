@@ -4,7 +4,7 @@ LastEditors: Xinxiang Sun sunxx@nao.cas.cn
 LastEditTime: 2025-11-07 12:41:26
 FilePath: /research/jinwu/src/jinwu/missions/fermi/gbm/gbm_observation.py
 '''
-from ...core.time import Time
+from jinwu.time import Time
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 from gdt.missions.fermi.gbm.finders import ContinuousFinder

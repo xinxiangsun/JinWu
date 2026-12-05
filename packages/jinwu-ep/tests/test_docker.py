@@ -6,7 +6,7 @@ import subprocess
 import pytest
 
 from jinwu.core import DockerMount, DockerRunner
-from jinwu.ep import FXTDockerRunner, WXTDockerRunner
+from jinwu.ep import FXTDockerRunner, LocalDockerConfig, WXTDockerRunner
 from jinwu.ep.docker import _INITIALIZE
 
 
@@ -37,6 +37,24 @@ def test_ep_paths_parameters_and_environment(workspace):
     assert f"type=bind,src={caldb},dst=/caldb,readonly" in docker
     assert docker[-len(command):] == command
     assert runner.container_path("input/../output") == "/work/output"
+
+
+def test_local_docker_config_selects_instrument(workspace, tmp_path):
+    root, wxt_caldb = workspace
+    fxt_caldb = tmp_path / "fxt-caldb"
+    fxt_caldb.mkdir()
+    settings = LocalDockerConfig(
+        workspace=root, context="desktop-linux",
+        wxt_image="wxt:example", wxt_caldb=wxt_caldb, fxt_image="fxt:example", fxt_caldb=fxt_caldb,
+    )
+    for runner, task, image, caldb in (
+        (settings.wxt_runner(), ["wxtpipeline", "outdir=/work/wxt"], "wxt:example", wxt_caldb),
+        (settings.fxt_runner(), ["fxtchain", "outdir=/work/fxt"], "fxt:example", fxt_caldb),
+    ):
+        command = runner.build_command(task)
+        assert command[:3] == ["docker", "--context", "desktop-linux"]
+        assert image in command and f"type=bind,src={caldb},dst=/caldb,readonly" in command
+        assert command[-2:] == task
 
 
 def test_paths_reject_escape_and_overlap(workspace, tmp_path):

@@ -1,9 +1,9 @@
-"""HEASoft ``grppha`` wrapper used by prepared spectrum workflows.
+"""Compatibility wrapper for the HEASoft ``grppha`` task.
 
 .. deprecated::
     This module is deprecated and will be removed in a future version.
-    Use :mod:`jinwu.ftools.ftgrouppha` instead, which provides a modern
-    Pure-Python equivalent aligned with HEASoft 6.37 HEASPTOOLS.
+    Use :func:`jinwu.integrations.heasoft_grouping.ftgrouppha` for minimum-count grouping.
+    This compatibility entry still accepts legacy GRPPHA command strings.
 """
 
 from __future__ import annotations
@@ -88,7 +88,7 @@ def _grppha_output_error(outfile: Path, returncode: int, transcript: str) -> str
     if returncode != 0 or re.search(r'\bfatal\b|incomplete execution', transcript, re.IGNORECASE):
         return transcript.strip() or f'grppha exited with status {returncode}'
     try:
-        from jinwu.core.io import read_pha
+        from jinwu.ogip.io import read_pha
         pha = read_pha(outfile)
         if not len(pha.channels) or pha.grouping is None:
             return 'grppha output lacks spectrum channels or GROUPING'
@@ -179,11 +179,11 @@ def grppha_hsp(
 
     .. deprecated::
         ``grppha_hsp`` is deprecated and will be removed in a future version.
-        Use :func:`jinwu.ftools.ftgrouppha.group_min_counts` instead.
+        Use :func:`jinwu.integrations.heasoft_grouping.ftgrouppha` instead.
     """
     warnings.warn(
         "grppha_hsp is deprecated and will be removed in a future version. "
-        "Use jinwu.ftools.ftgrouppha.group_min_counts instead.",
+        "Use jinwu.ftools.ftgrouppha.ftgrouppha instead.",
         DeprecationWarning,
         stacklevel=2,
     )

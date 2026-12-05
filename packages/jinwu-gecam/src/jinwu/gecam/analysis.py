@@ -6,9 +6,9 @@ from astropy.io import fits
 from astropy.table import Table
 import numpy as np
 
-from jinwu.core.source_analysis import LightcurveProduct, SpectralObservation
-from jinwu.core.spectrum_prep import prepare_ogip_spectrum
-from jinwu.core.time import Time
+from jinwu.workflows.source_analysis import LightcurveProduct, SpectralObservation
+from jinwu.spectral.spectrum_prep import prepare_ogip_spectrum
+from jinwu.time import Time
 
 
 def _met_reference(header, telescope, *, allow_mission_epoch=True):

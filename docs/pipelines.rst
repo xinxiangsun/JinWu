@@ -55,3 +55,4 @@
    usage/gw_coverage
    usage/gecam
    usage/source_analysis
+   usage/transient_analysis

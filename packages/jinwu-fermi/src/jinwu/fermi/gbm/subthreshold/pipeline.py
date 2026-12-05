@@ -9,8 +9,8 @@ import numpy as np
 import astropy.units as u
 from astropy.table import QTable
 
-from jinwu.core.pipeline import InstrumentPipeline, PipelineStage, StageResult, PipelineStatus, register_pipeline
-from jinwu.core.products import write_json
+from jinwu.workflows.pipeline import InstrumentPipeline, PipelineStage, StageResult, PipelineStatus, register_pipeline
+from jinwu.utils.provenance import write_json
 from ..pipeline import fetch_gbm_products_for_interval, _sha256, _utc_hours, _utc_days, _merge_intervals
 from .models import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchResult, seconds, fingerprint
 from .data import latest_products, prepare_search_data, PreparedSearchData, MeasuredHistory
@@ -69,7 +69,7 @@ class GBMTargetedSearchPipeline(InstrumentPipeline):
 
     def stage_code_dependencies(self, stage):
         root = Path(__file__).parent
-        import jinwu.core.time as time_module
+        import jinwu.time as time_module
         return tuple(sorted(root.rglob("*.py"))) + (root.parent / "pipeline.py", root.parent / "poshist.py", root.parent / "tte.py", Path(time_module.__file__))
 
     def _bounds(self):
@@ -180,7 +180,7 @@ class GBMTargetedSearchPipeline(InstrumentPipeline):
         return self._save("search", diagnostics, outputs=outputs)
 
     def _contract(self, context):
-        import jinwu.core.time as time_module
+        import jinwu.time as time_module
         return {"settings": self.config.to_dict(), "templates": context["preflight"].data["templates"],
                 "time_code_sha256": _sha256(Path(time_module.__file__)),
                 "versions": context["preflight"].data["versions"],

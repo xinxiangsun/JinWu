@@ -16,7 +16,7 @@ WXT 输入与最小运行
 
 .. code-block:: python
 
-   from jinwu.core.config import instrument
+   from jinwu.instruments.config import instrument
    from jinwu.ep.wxt import WXTPointingInput, WXTPointingPipeline
 
    inp = WXTPointingInput(
@@ -97,20 +97,28 @@ FXT 扫描与能谱
 
 .. code-block:: python
 
-   from jinwu.core.instruments import scan
-   from jinwu.core.spectrum_prep import prepare_spectra
+   from jinwu.instruments import scan
+   from jinwu.spectral.spectrum_prep import prepare_spectra
    catalog = scan('/data/fxt_observation', instrument='FXT')
    prepared_catalog = prepare_spectra(catalog, outdir='analysis/fxt/prepared')
+
+基础包单独安装即可使用上述入口。WXT 和 FXT 的扫描器在
+``jinwu.instruments.ep`` 中继承 ``LayoutScanner``，安装 EP 流水线后也可从
+``jinwu.ep`` 导入这两个类。FXT 按观测号配对 ready 的 FXTA、FXTB，成员顺序固定为
+A、B。同一观测和模块有多个 ready 候选时沿用清单顺序中的最后一个。
+``prepare_spectra()`` 使用扫描选定的成员，两者均准备成功才输出对应联合谱。
+单模块仍保留在 ``prepared_catalog.spectra`` 中。
 
 检查每个 module 的源/背景 PHA、RMF 和 ARF 是否匹配，再按 :doc:`spectral` 拟合。
 FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 ``FXT().energy_range_keV`` 是 0.3–10 keV 仪器名义能段，
-``FXT().spectrum.fit_energy_range_keV`` 也默认采用 0.3–10 keV。如需缩小拟合能段，可通过谱配置覆盖。
+``FXT().spectrum.fit_energy_range_keV`` 也默认采用 0.3–10 keV。
+如需复现采用 0.5–10 keV 默认值的旧拟合，请显式设置该能段。
 
 .. code-block:: python
 
    from dataclasses import replace
-   from jinwu.core.config import FXT
+   from jinwu.instruments.config import FXT
    from jinwu.ep.fxt import FXTInput, FXTPipeline
 
    config = FXT()
@@ -123,7 +131,7 @@ FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 使用仪器名义能段。有效能段传给谱准备、计数、XSPEC 和通量上限。
 通量的积分能段由 ``config.flux_curve.energy_range_keV`` 或 ``flux_band_keV`` 指定。
 
-API：:mod:`jinwu.ep.fxt.pipeline`、:mod:`jinwu.core.instruments`。
+API：:mod:`jinwu.ep.fxt.pipeline`、:mod:`jinwu.instruments.base`。
 
 Docker 中运行官方 Level-1 处理
 ------------------------------
@@ -208,7 +216,7 @@ FXT 的 ``fxtchain`` 不支持 ``clobber`` 参数，默认拒绝非空输出目�
 .. code-block:: python
 
    import os
-   from jinwu.core import DockerRunner
+   from jinwu.integrations.docker import DockerRunner
 
    images = DockerRunner.load_image(os.environ['WXTDASIMG'], context='desktop-linux')
    print(images)  # 归档可以包含多个镜像；明确选择所需的 tag 或 ID
@@ -231,7 +239,7 @@ FXT 为 ``/caldb/caldb.config``；可通过 ``env={'JINWU_CALDB_CONFIG': ...}`` 
 
 .. code-block:: python
 
-   from jinwu.core import DockerMount, DockerRunner
+   from jinwu.integrations.docker import DockerMount, DockerRunner
 
    docker = DockerRunner(
        'ubuntu:24.04', mounts=[DockerMount(root, '/work')], workdir='/work',

@@ -7,9 +7,9 @@ from pathlib import Path
 import astropy.units as u
 import numpy as np
 
-from jinwu.core.pipeline import InstrumentPipeline, PipelineStage, StageResult, PipelineStatus, register_pipeline, _fingerprint
-from jinwu.core.products import write_json
-from jinwu.core.time import Time
+from jinwu.workflows.pipeline import InstrumentPipeline, PipelineStage, StageResult, PipelineStatus, register_pipeline, _fingerprint
+from jinwu.utils.provenance import write_json
+from jinwu.time import Time
 from ..pipeline import _sha256, _utc_hours, fetch_gbm_products_for_interval
 from ..tte import latest_products
 from .models import GBMMVTConfig, GBMMVTInput, GBMMVTResult, NAI_DETECTORS
@@ -43,7 +43,7 @@ class GBMMVTPipeline(InstrumentPipeline):
 
     def stage_code_dependencies(self, stage):
         root = Path(__file__).parent
-        import jinwu.core.time as time_module
+        import jinwu.time as time_module
         return tuple(sorted(root.rglob("*.py"))) + (root / "_vendor/mvt_snr_fit_model.npz",
                     root.parent / "tte.py", root.parent / "pipeline.py", Path(time_module.__file__))
 

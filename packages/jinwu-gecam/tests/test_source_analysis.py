@@ -4,6 +4,7 @@ from dataclasses import replace
 
 import astropy.units as u
 from astropy.table import Table
+import numpy as np
 import pytest
 
 from jinwu.core import fit as fit_module
@@ -53,6 +54,43 @@ def test_lightcurve_rebasing_resume_and_zero_error(tmp_path):
     wrong = replace(data, lightcurves=(replace(product, target_id="other"),))
     with pytest.raises(ValueError, match="another target"):
         SourceAnalysisPipeline(wrong, config=config).validate_input()
+
+
+@pytest.mark.parametrize("unit, scale", [(u.ct / u.s, "linear"), (u.erg / u.cm**2 / u.s, "log")])
+def test_source_pipeline_bin_average_uses_exposure_and_reports_fit(tmp_path, monkeypatch, unit, scale):
+    from jinwu.core import plotstyle
+
+    scales = []
+    save = plotstyle.save_figure
+
+    def capture_scales(fig, *args, **kwargs):
+        scales.append((fig.axes[0].get_xscale(), fig.axes[0].get_yscale()))
+        return save(fig, *args, **kwargs)
+
+    monkeypatch.setattr(plotstyle, "save_figure", capture_scales)
+    start = np.array([1., 4., 10., 24.])
+    stop = 2 * start
+    values = 4 * np.log(stop / start) / (stop - start)
+    table = Table({
+        "time_start": start * u.s, "time_stop": stop * u.s,
+        "value": values * unit, "error": 0.05 * values * unit,
+        "exposure": 0.5 * start * u.s,
+    })
+    table.write(tmp_path / "lc.ecsv", format="ascii.ecsv")
+    product = LightcurveProduct("lc.ecsv", "test detector", "calibrated band", T0)
+    data = SourceAnalysisInput("target", tmp_path, tmp_path / "out", lightcurves=(product,), reference_utc=T0)
+    config = SourceAnalysisConfig(lightcurve_model="powerlaw", lightcurve_sampling="bin_average")
+    result = SourceAnalysisPipeline(data, config=config).run()
+
+    summary = result["stages"]["lightcurves"]["data"]["lightcurves"][0]
+    assert summary["temporal_fit_status"] == "requires_review"
+    assert summary["temporal_fit_exposure"] == "ecsv_exposure"
+    fit = summary["temporal_fit"]
+    assert fit["fitted_bins"] == fit["partial_bins_assuming_uniform_exposure"] == 4
+    assert fit["parameters"]["index"]["value"] == pytest.approx(-1.)
+    outputs = result["stages"]["lightcurves"]["outputs"]
+    assert {"lightcurve_0", "lightcurve_fit_0", "lightcurve_predictions_0"} <= outputs.keys()
+    assert scales == [(scale, scale), (scale, scale)]
 
 
 @pytest.mark.parametrize(

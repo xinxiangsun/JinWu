@@ -6,7 +6,7 @@ import warnings
 import numpy as np
 import astropy.units as u
 
-from jinwu.core.time import Time
+from jinwu.time import Time
 from ..pipeline import _intersect_intervals, validate_background_residuals
 from .models import CHANNEL_EDGES, seconds
 

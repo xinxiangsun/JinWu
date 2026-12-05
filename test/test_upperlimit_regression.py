@@ -316,15 +316,15 @@ def test_fakeit_pha_reader_falls_back_to_response_ebounds(monkeypatch, tmp_path)
             ebounds=None,
         ),
     )
-    monkeypatch.setattr(
-        io,
-        "read_rmf",
-        lambda path: SimpleNamespace(
+    def read_bounds(path, *, read_matrix):
+        assert read_matrix is False
+        return SimpleNamespace(
             channel=np.array([1, 2]),
             e_min=np.array([0.0, 1.0]),
             e_max=np.array([1.0, 2.0]),
-        ),
-    )
+        )
+
+    monkeypatch.setattr(io, "read_rmf", read_bounds)
 
     counts, e_min, e_max = upperlimit._read_fakeit_expected_counts(
         tmp_path / "fake.pha",

@@ -12,7 +12,7 @@ from sklearn.preprocessing import StandardScaler
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 - ensure 3D projection is available
 
 try:
-    from ..core.plotstyle import apply_style
+    from jinwu.plotting.plotstyle import apply_style
 except Exception:  # pragma: no cover - cluster 可脱离包内相对导入独立使用
     def apply_style() -> None:
         return None

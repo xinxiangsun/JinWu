@@ -33,7 +33,7 @@ Usage / 调用
 .. code-block:: python
 
    import astropy.units as u
-   from jinwu.core import snr
+   from jinwu.statistics.significance import snr
 
    # ON/OFF: alpha = ON/OFF area ratio * ON/OFF livetime ratio.
    z_pp = snr(20, 80, method="pp", alpha=0.1)

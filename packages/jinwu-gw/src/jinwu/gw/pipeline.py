@@ -13,8 +13,8 @@ from typing import Any
 
 from astropy.table import Table
 
-from jinwu.core.config import ExecutionConfig
-from jinwu.core.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline
+from jinwu.settings import ExecutionConfig
+from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline
 
 from .alert import fetch_skymap_url, fetch_superevent, read_notice, skymap_from_notice
 from .coverage import gbm_coverage_for_skymap

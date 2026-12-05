@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field, replace
-from importlib.resources import files as resource_files
 import json
 import logging
 import math
+import os
 from pathlib import Path
 import re
 import shutil
@@ -18,13 +18,15 @@ from astropy.io import fits
 from astropy.time import Time, TimeDelta
 from astropy.wcs import WCS
 import astropy.units as u
-from ...core.config import InstrumentConfig
-from ...core.galactic import resolve_galactic_absorption
-from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, scan
-from ...core.time import mission_time_format, time_from_mission_seconds
+from jinwu.ftools.xselect_mdb import xselect_mdb_environment
+from jinwu.instruments.config import InstrumentConfig
+from jinwu.spectral.galactic import resolve_galactic_absorption
+from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle, WXTScanner, scan
+from jinwu.time import mission_time_format, time_from_mission_seconds
+from jinwu.integrations.xspec.session import xspec_session
 from ..constants import EP_FLUX_BAND_KEV
 from ..fit_kwargs import model_fit_options
-from ...core.pipeline import (
+from jinwu.workflows.pipeline import (
     InstrumentPipeline,
     PipelineInput,
     PipelineStage,
@@ -33,8 +35,8 @@ from ...core.pipeline import (
     module_source_path,
     register_pipeline,
 )
-from ...core.utils import li_ma_snr
-from ...core.products import (
+from ...statistics.significance import li_ma_snr
+from jinwu.workflows.products import (
     FluxCurveResult,
     build_flux_curve,
     build_artifact_index,
@@ -44,21 +46,18 @@ from ...core.products import (
     collect_runtime_environment,
     load_net_lightcurve,
     plot_net_lightcurve,
-    render_observation_summary,
-    render_wechat_fit_messages,
-    safe_filename_token,
     save_flux_curve,
     save_net_lightcurve,
-    sha256_file,
-    write_json,
 )
-from ...core.xselect import (
+from jinwu.instruments.ep_reports import render_observation_summary, render_wechat_fit_messages
+from jinwu.integrations.xselect import (
     XSelectRunResult,
     build_effective_ds9_region,
     extract_products_with_xselect,
 )
+from ...utils.provenance import safe_filename_token, sha256_file, write_json
 
-# 落盘/哈希/文件名统一复用 core.products 的唯一实现
+# 落盘/哈希/文件名统一复用溯源工具
 # （支持 dataclass/Enum/np 类型、NaN→None、原子写入）。
 _json_dump = write_json
 
@@ -1379,6 +1378,12 @@ def build_wxt_spectrum_manifest(
     )
 
 
+_XSELECT_STAGES = frozenset({
+    "provisional_events", "final_events", "lightcurves", "t100_spectra",
+    "t90_spectra", "bayesian_block_spectra",
+})
+
+
 @register_pipeline("ep.wxt.pointing")
 class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult]):
     """Normal-pointing WXT workflow with explicit region review."""
@@ -1435,6 +1440,11 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         """Let each WXT stage track its own configuration dependencies."""
         return False
 
+    def stage_input_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
+        """Include a user-supplied XSELECT mission database in extraction fingerprints."""
+        override = os.environ.get("XSELECT_MDB")
+        return (Path(override),) if override and stage.name in _XSELECT_STAGES else ()
+
     def stage_config_dependencies(self, stage: PipelineStage) -> Any:
         """Track consumed configuration groups; upstream hashes cover propagation.
 
@@ -1466,12 +1476,21 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             return config
         dependencies = {name: getattr(config, name) for name in groups[stage.name]}
         dependencies["instrument"] = (config.name, config.pipeline)
-        if stage.name in {
-            "provisional_events", "final_events", "lightcurves",
-            "t100_spectra", "t90_spectra", "bayesian_block_spectra",
-        }:
+        if stage.name == "fit" and config.fitting.enabled and config.fitting.method != "bxa":
+            dependencies["flux_band_keV"] = self._fit_flux_band_keV
+        if stage.name in _XSELECT_STAGES:
             dependencies["command_timeout_s"] = config.execution.command_timeout_s
         return dependencies
+
+    @property
+    def _fit_flux_band_keV(self) -> tuple[float, float]:
+        return self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV
+
+    @property
+    def _flux_curve_band_label(self) -> str:
+        # BXA has its own flux configuration and keeps its existing display label.
+        emin, emax = EP_FLUX_BAND_KEV if self.config.fitting.method == "bxa" else self._fit_flux_band_keV
+        return f"{emin:g}-{emax:g} keV"
 
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
         """声明各阶段依赖的核心源码文件，用于阶段缓存失效指纹（AUD-01）。
@@ -1484,64 +1503,68 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         ``_stage_code_fingerprint`` 显式报错。
 
         声明以各阶段实际执行路径为准（含函数内延迟导入）：
-        - duration 经 ``...core.ops.txx`` 使用 ops，而 ops 仅从 timescale
-          重导出（真实算法在 timescale.py），两者都须登记；
-        - fit 经 ``_fit_one`` 使用 fit/spectrum_prep，method 为 ``"bxa"`` 时
-          再经 bxa_fit。
+        - duration 依赖 timescale 的持续时间估计与 binning 的重叠分配；
+        - fit 经 spectrum_prep、heasoft_grouping 和 heasoft 调用 ftgrouppha，
+          再经 fit 或 bxa_fit 调用 XSPEC。
         """
-        from ...core import (
-            bxa_fit,
-            config as _config,
-            data as _data,
-            fit as _fit,
-            instruments as _instruments,
-            io as _io,
-            ops as _ops,
-            plot as _plot,
-            products as _products,
-            spectrum_prep as _spectrum_prep,
-            time as _time,
-            timescale as _timescale,
-            utils as _utils,
+        from .. import fit_kwargs
+        from jinwu.ogip import base as _base, data as _data, io as _io
+        from jinwu.spectral import bxa_fit, fit as _fit, spectrum_prep as _spectrum_prep, galactic as _galactic
+        from jinwu.instruments import config as _config
+        from jinwu.integrations import (
+            heasoft as _heasoft,
+            heasoft_grouping as _heasoft_grouping,
             xselect as _xselect,
-            galactic as _galactic,
-            pipeline as _core_pipeline,
         )
+        from jinwu.timing import binning as _binning, timescale as _timescale
+        from jinwu.plotting import plot as _plot, plotstyle as _plotstyle
+        from jinwu.workflows import products as _products, pipeline as _core_pipeline
+        from jinwu import time as _time
+        from jinwu.integrations.xspec import session as _xspec_session
 
+        from jinwu.instruments import ep_reports
+        from jinwu.utils import provenance
+
+        scan_dependencies = (module_source_path(scan), module_source_path(WXTScanner))
         core = {
+            "base.py": module_source_path(_base),
             "config.py": module_source_path(_config),
             "data.py": module_source_path(_data),
             "fit.py": module_source_path(_fit),
+            "heasoft.py": module_source_path(_heasoft),
+            "heasoft_grouping.py": module_source_path(_heasoft_grouping),
+            "xspec_session.py": module_source_path(_xspec_session),
             "galactic.py": module_source_path(_galactic),
-            "instruments.py": module_source_path(_instruments),
             "io.py": module_source_path(_io),
-            "ops.py": module_source_path(_ops),
+            "binning.py": module_source_path(_binning),
             "pipeline.py": module_source_path(_core_pipeline),
             "plot.py": module_source_path(_plot),
+            "plotstyle.py": module_source_path(_plotstyle),
             "products.py": module_source_path(_products),
             "spectrum_prep.py": module_source_path(_spectrum_prep),
             "time.py": module_source_path(_time),
             "timescale.py": module_source_path(_timescale),
-            "utils.py": module_source_path(_utils),
             "xselect.py": module_source_path(_xselect),
         }
         # bxa_fit 单独定位：模块本身可安全导入（bxa/ultranest 在函数内惰性导入）
         core["bxa_fit.py"] = module_source_path(bxa_fit)
 
         dependencies = {
-            "discover": (core["instruments.py"],),
-            "galactic_absorption": (core["galactic.py"], core["utils.py"]),
+            "discover": scan_dependencies,
+            "galactic_absorption": (core["galactic.py"],),
             "pipeline_spectrum": (),
             "regions": (core["xselect.py"],),
             "provisional_events": (core["xselect.py"],),
             "final_events": (core["xselect.py"],),
             "exposure_arm_qc": (),
             "cosmic_ray_qc": (Path(__file__).with_name("cosmic_rays.py"),),
-            "lightcurves": (core["products.py"], core["time.py"], core["xselect.py"]),
+            "lightcurves": tuple(core[name] for name in (
+                "base.py", "data.py", "plot.py", "plotstyle.py", "products.py", "time.py", "xselect.py",
+            )),
             "duration": (
                 core["products.py"],
                 core["plot.py"],
-                core["ops.py"],
+                core["binning.py"],
                 core["timescale.py"],
                 core["time.py"],
                 core["io.py"],
@@ -1549,18 +1572,23 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             ),
             "t100_spectra": (core["xselect.py"],),
             "t90_spectra": (core["xselect.py"],),
-            "ogip_finalize": (core["utils.py"], core["products.py"]),
+            "ogip_finalize": (module_source_path(li_ma_snr), core["products.py"]),
             "bayesian_block_spectra": (core["xselect.py"],),
             "fit": (
+                *scan_dependencies,
                 core["config.py"],
                 core["fit.py"],
+                core["xspec_session.py"],
                 core["spectrum_prep.py"],
+                core["heasoft_grouping.py"],
+                core["heasoft.py"],
                 core["bxa_fit.py"],
                 core["products.py"],
                 core["plot.py"],
+                module_source_path(fit_kwargs),
             ),
-            "fluxcurve": (core["products.py"],),
-            "report": (core["products.py"],),
+            "fluxcurve": (core["products.py"], core["plotstyle.py"]),
+            "report": (module_source_path(ep_reports), module_source_path(provenance)),
         }
         return dependencies.get(stage.name, ())
 
@@ -1677,8 +1705,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         if band is None:
             raise ValueError(f"Unknown extraction band: {band_name}")
         pha_range = band.pi_range if band is not None and filter_energy_band else None
-        with self.stage_environment(stage) as env:
-            env.setdefault("XSELECT_MDB", str(resource_files("jinwu.data").joinpath("xselect.mdb")))
+        with self.stage_environment(stage) as env, xselect_mdb_environment(env) as extraction_env:
             return self.extractor(
                 files.cleaned_event,
                 outdir,
@@ -1698,7 +1725,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                     self.config.extraction.image_binsize if "image" in products else None
                 ),
                 overwrite=True,
-                env=env,
+                env=extraction_env,
                 timeout=(
                     self.config.extraction.timeout_s
                     or self.config.execution.command_timeout_s
@@ -2212,7 +2239,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         return StageResult(outputs=outputs, data={"bands": bands_data})
 
     def _stage_duration(self, context) -> StageResult:
-        from ...core.ops import txx
+        from jinwu.timing.timescale import txx
 
         source = Path(context["final_events"].outputs["source_event"])
         background = Path(context["final_events"].outputs["background_event"])
@@ -2271,7 +2298,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         path = _json_dump(self.workspace / "duration" / "duration.json", duration)
         outputs = {"duration": str(path)}
         if self.config.plotting.enabled:
-            from ...core.plot import plot_event_txx
+            from jinwu.plotting.plot import plot_event_txx
 
             plot_base = self.workspace / "duration" / f"{self.input.target_id}_wxt_txx"
             t0_seconds = duration["t0"].get("mission_time_s")
@@ -2542,7 +2569,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "status": "ready" if any(s.fit_eligible for s in segments) else "insufficient_counts"})
 
     def _prepare_one(self, label: str, source: Path, background: Path, rmf: Path, arf: Path):
-        from ...core.spectrum_prep import prepare_spectra
+        from jinwu.spectral.spectrum_prep import prepare_spectra
 
         manifest = build_wxt_spectrum_manifest(
             source=source, background=background, arf=arf, rmf=rmf,
@@ -2564,6 +2591,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
         return prepared
 
+    @xspec_session()
     def _fit_one(
         self,
         label: str,
@@ -2575,7 +2603,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         galactic_nh_1e22: float,
         candidate_keys: Sequence[str] | None = None,
     ):
-        from ...core.fit import fit_xray_models
+        from jinwu.spectral.fit import fit_xray_models
         prepared = self._prepare_one(label, source, background, rmf, arf)
         fit_dir = self.workspace / "fit" / label
 
@@ -2592,7 +2620,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             # ImportError，由 _stage_fit 既有的 try/except 记为 fit_error（跳过
             # 语义，不伪造后验、不崩溃）。fit_prepared_bxa 不接受 plot_*/
             # calculate_errors/error_delta_stat/selection_metric，故不透传这些项。
-            from ...core.bxa_fit import fit_xray_models_bxa
+            from jinwu.spectral.bxa_fit import fit_xray_models_bxa
 
             bxa_cfg = self.config.bxa
             return fit_xray_models_bxa(
@@ -2625,7 +2653,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             selection_metric=self.config.fitting.selection_metric,
             galactic_nh_1e22=galactic_nh_1e22,
             redshift=self.input.redshift,
-            flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
+            flux_band_keV=self._fit_flux_band_keV,
             srcname=self.input.target_id,
             instname=f"WXT_{label}",
             **model_fit_options(self.config, plots=True),
@@ -2672,7 +2700,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
     def _fit_bins_joint(self, segments, *, galactic_nh_1e22: float):
         """Fit all eligible bins once with one extra NH and independent shapes."""
-        from ...core.fit import fit_xray_models
+        from jinwu.spectral.fit import fit_xray_models
 
         prepared = [self._prepare_one(f"bb{int(item['index']):03d}",
             Path(item["source_pha"]), Path(item["background_pha"]), Path(item["rmf"]), Path(item["arf"]))
@@ -2685,7 +2713,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             candidate_keys=self.config.fitting.candidate_keys,
             selection_metric=self.config.fitting.selection_metric,
             galactic_nh_1e22=galactic_nh_1e22, redshift=self.input.redshift,
-            flux_band_keV=self.config.flux_curve.energy_range_keV or EP_FLUX_BAND_KEV,
+            flux_band_keV=self._fit_flux_band_keV,
             shared_absorption_only=True,
             srcname=self.input.target_id, instname="WXT_bins_joint",
             **model_fit_options(self.config, plots=True))
@@ -2909,11 +2937,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             manifest = _json_dump(output_base.with_suffix(".json"), {"status": status})
             return StageResult(outputs={"manifest": str(manifest)}, data={"status": status})
 
-        energy_range = (
-            self.config.flux_curve.energy_range_keV
-            or self.config.spectrum.fit_energy_range_keV
-            or self.config.energy_range_keV
-        )
+        energy_range = self._fit_flux_band_keV
+        if self.config.fitting.method == "bxa":
+            energy_range = (
+                self.config.flux_curve.energy_range_keV
+                or self.config.spectrum.fit_energy_range_keV
+                or self.config.energy_range_keV
+            )
         segments = context["bayesian_block_spectra"].data.get("segments", [])
         duration = context["duration"].data
         fallback = None
@@ -2961,7 +2991,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             output_base,
             formats=self.config.plotting.formats if self.config.plotting.enabled else (),
             dpi=self.config.plotting.dpi,
-            title=f"{self.input.target_id} WXT unabsorbed 0.5-4 keV flux curve",
+            title=f"{self.input.target_id} WXT unabsorbed {self._flux_curve_band_label} flux curve",
         )
         if self.config.plotting.enabled and self.config.plotting.required:
             missing_formats = [
@@ -3227,7 +3257,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 )
         if "fluxcurve" in context:
             add_plot(
-                "0.5-4 keV flux curve",
+                f"{self._flux_curve_band_label} flux curve",
                 (context["fluxcurve"].outputs.get("plot_png"), context["fluxcurve"].outputs.get("plot_svg")),
             )
         report_outputs = context["report"].outputs if "report" in context else {}

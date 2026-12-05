@@ -12,11 +12,11 @@ import astropy.units as u
 from astropy.io import fits
 import numpy as np
 
-from jinwu.core.config import ExecutionConfig, FitConfig
-from jinwu.core.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, PipelineStatus, StageResult, register_pipeline
-from jinwu.core.products import write_json
-from jinwu.core.source_analysis import SourceAnalysisConfig, SourceAnalysisInput, SourceAnalysisPipeline, LightcurveProduct
-from jinwu.core.time import Time
+from jinwu.settings import ExecutionConfig, FitConfig
+from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, PipelineStatus, StageResult, register_pipeline
+from jinwu.utils.provenance import write_json
+from jinwu.workflows.source_analysis import SourceAnalysisConfig, SourceAnalysisInput, SourceAnalysisPipeline, LightcurveProduct
+from jinwu.time import Time
 
 from . import backend
 from .analysis import _met_reference, gecam_lightcurve_products, prepare_gecam_spectra

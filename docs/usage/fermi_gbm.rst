@@ -7,7 +7,7 @@ Fermi GBM continuous 流程
 :mod:`jinwu.fermi.gbm` provides a resumable, single-target pipeline for
 Fermi/GBM continuous (TTE/CSPEC) data, registered as ``"fermi.gbm"`` and
 built on `astro-gdt <https://astro-gdt.readthedocs.io/>`_ and the generic
-:mod:`jinwu.core.pipeline` machinery.
+:mod:`jinwu.workflows.pipeline` machinery.
 
 Installation
 ~~~~~~~~~~~~
@@ -71,7 +71,7 @@ Stages
 * **response** — see `Response backends`_.
 * **fit** — per detector group (nai/bgo) × photon-index grid (2.0 main
   value + 1.5/2.5 sensitivity) fixed-shape power-law profile upper limits
-  via :func:`jinwu.core.upperlimit.estimate_upper_limit`.  Source counts
+  via :func:`jinwu.spectral.upperlimit.estimate_upper_limit`.  Source counts
   stay Poisson; the BAK ``STAT_ERR`` (plus explicit covariance
   extensions) enters as a Gaussian background nuisance.  No uncalibrated
   5% systematic error is added by default.
@@ -124,8 +124,8 @@ overridden with keywords such as
 
 .. code-block:: python
 
-   from jinwu.core.config import GBMContinuous
-   from jinwu.core.pipeline import pipeline
+   from jinwu.instruments.config import GBMContinuous
+   from jinwu.workflows.pipeline import pipeline
    from jinwu.fermi.gbm import GBMPipelineInput
 
    result = pipeline(

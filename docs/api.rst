@@ -1,8 +1,7 @@
 API 参考
 ============
 
-API 按对象的定义模块生成，避免重导出造成重复。jinwu.core 是便捷导入入口；
-仪器包共享 jinwu 命名空间。签名与说明来自当前源码，文档构建不运行科学分析。
+API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入口见 :doc:`compatibility`。
 
 .. toctree::
    :maxdepth: 2
@@ -19,24 +18,28 @@ API 按对象的定义模块生成，避免重导出造成重复。jinwu.core �
    * - 对象/方法
      - 定义模块
    * - readfits、read_pha、read_lc、read_evt
-     - jinwu.core.io
+     - :mod:`jinwu.ogip.io`
    * - Time、TimeDelta
-     - jinwu.core.time
+     - :mod:`jinwu.time`
    * - LightcurveData、PhaData、EventData
-     - jinwu.core.data
+     - :mod:`jinwu.ogip.data`
    * - netdata、数据集合
-     - jinwu.core.datasets
+     - :mod:`jinwu.ogip.datasets`
    * - txx、txx_iterbkg
-     - jinwu.core.timescale
+     - :mod:`jinwu.timing.timescale`
    * - snr
-     - jinwu.core.significance
-   * - fit_spectral、LightcurveFitter
-     - jinwu.core.fit
+     - :mod:`jinwu.statistics.significance`
+   * - LightcurveFitter、fit_binned_lightcurve
+     - :mod:`jinwu.timing.fit`、:mod:`jinwu.timing.temporal_fit`
+   * - prepare_spectra、fit_spectral、fit_prepared
+     - :mod:`jinwu.spectral.spectrum_prep`、:mod:`jinwu.spectral.fit`、:mod:`jinwu.integrations.xspec.fit`
    * - BXA 先验和结果
-     - jinwu.core.bxa_fit
+     - :mod:`jinwu.spectral.bxa_fit`
    * - 仪器预设、拟合配置
-     - jinwu.core.config
-   * - 条件上限、灵敏度适配器
-     - jinwu.core.upperlimit
+     - :mod:`jinwu.instruments.config`、:mod:`jinwu.settings`
+   * - 计数与 Gaussian 净计数率上限、响应折叠上限
+     - :mod:`jinwu.statistics.upperlimit`、:mod:`jinwu.spectral.upperlimit`
+   * - 流程、绘图、产物
+     - :mod:`jinwu.workflows.pipeline`、:mod:`jinwu.plotting.plot`、:mod:`jinwu.workflows.products`
    * - absorption_budget
-     - jinwu.physics.absorption
+     - :mod:`jinwu.physics.absorption`

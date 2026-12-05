@@ -12,12 +12,47 @@ This is a lightweight, dependency-free implementation intended for use by `jinwu
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+from functools import lru_cache
+from importlib.resources import as_file, files
+from importlib.resources.abc import Traversable
+from io import BytesIO, TextIOWrapper
 import os
 import pickle
-from typing import Dict, Tuple, Optional, Any
+from typing import Dict, Tuple, Optional, Any, Iterator, Mapping
 
 # In-memory cache: path -> (mtime, parsed_tree)
 _MEM_CACHE: Dict[str, Tuple[float, Dict[Tuple[str, ...], Dict[str, str]]]] = {}
+
+
+def _bundled_mdb_resource() -> Traversable:
+    """Locate the mission database shipped with JinWu's XSELECT tools."""
+    return files(__package__).joinpath("xselect.mdb")
+
+
+def load_bundled_mdb() -> Dict[Tuple[str, ...], Dict[str, Any]]:
+    """Load the packaged mission database, reusing the parse while its bytes match."""
+    return _parse_bundled_mdb(_bundled_mdb_resource().read_bytes())
+
+
+@lru_cache(maxsize=1)
+def _parse_bundled_mdb(payload: bytes) -> Dict[Tuple[str, ...], Dict[str, Any]]:
+    with TextIOWrapper(BytesIO(payload), encoding="utf-8", errors="replace") as resource:
+        return _parse_lines(resource)
+
+
+@contextmanager
+def xselect_mdb_environment(env: Mapping[str, str]) -> Iterator[dict[str, str]]:
+    """Copy a tool environment with its MDB override or a live bundled path.
+
+    Run the external XSELECT command inside this context. A resource from a
+    compressed loader may be unpacked to a temporary file until the context ends.
+    """
+    if env.get("XSELECT_MDB"):
+        yield dict(env)
+        return
+    with as_file(_bundled_mdb_resource()) as path:
+        yield {**env, "XSELECT_MDB": str(path)}
 
 
 def default_cache_path() -> str:

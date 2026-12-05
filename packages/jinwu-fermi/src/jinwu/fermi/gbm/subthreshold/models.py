@@ -10,9 +10,9 @@ import astropy.units as u
 from astropy.coordinates import SkyCoord
 from astropy.table import QTable
 
-from jinwu.core.time import Time
-from jinwu.core.config import ExecutionConfig
-from jinwu.core.pipeline import PipelineInput
+from jinwu.time import Time
+from jinwu.settings import ExecutionConfig
+from jinwu.workflows.pipeline import PipelineInput
 
 UPSTREAM_COMMIT = "1bc1e913f97fd7195a7e297f8d6032a5c7758894"
 METHOD_VERSION = "jinwu-gts-1"

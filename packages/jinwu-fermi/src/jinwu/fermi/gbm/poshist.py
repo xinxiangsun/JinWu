@@ -27,7 +27,7 @@ import astropy.units as u
 import numpy as np
 from astropy.coordinates import CartesianRepresentation, SkyCoord
 
-from jinwu.core.time import Time
+from jinwu.time import Time
 
 from .pipeline import (
     _as_scalar_time,

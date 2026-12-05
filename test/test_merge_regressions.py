@@ -1,7 +1,11 @@
 """Regression contracts for scientific and data failures fixed before beta -> master."""
 
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import chdir
 from dataclasses import replace
 from pathlib import Path
+from shutil import which
+from threading import Event
 from types import SimpleNamespace
 
 import astropy.units as u
@@ -10,25 +14,26 @@ import pytest
 from astropy.io import fits
 from astropy.table import QTable, Table
 
-from jinwu.background.backprior import BackgroundSpectralPrior
+from jinwu.core import fit
 from jinwu.core.config import BATSurvey, GECAM, GBM, SwiftBATSurveyConfig, UpperLimitConfig, instrument
 from jinwu.core.data import EventData, LightcurveData, PhaData, RmfData
-from jinwu.core.io import read_evt, read_pha, write_evt, write_pha, write_rmf
+from jinwu.core.io import read_evt, read_pha, read_rmf, write_evt, write_pha, write_rmf
 from jinwu.core.ops import BayesianBlocksBinner, bayesian_blocks_exposure, rebin_pha, slice_pha
 from jinwu.core.products import load_net_lightcurve
 from jinwu.core.spectrum_prep import _stage_ancillary_file
 from jinwu.core.time import Time
 from jinwu.core.time import extract_time_interval
 from jinwu.core.xselect import extract_image
+from jinwu.core.xspec_session import xspec_session
 from jinwu.gw.gracedb import normalize_superevent_id
 from jinwu.gw.models import scalar_time
 from jinwu.fermi.gbm.pipeline import _as_scalar_time
-from jinwu.ftools.ftgrouppha import group_min_counts
+from jinwu.ftools.grouping_python import group_min_counts_python
 from jinwu.fermi.gbm.subthreshold import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchPipeline
 
 
 def test_fit_prepared_rejects_photon_index_max_below_initial_value(tmp_path):
-    from jinwu.core.fit import fit_prepared
+    from jinwu.integrations.xspec.fit import fit_prepared
 
     with pytest.raises(ValueError, match="photon_index_max must be finite and at least 2"):
         fit_prepared(None, outdir=tmp_path, photon_index_max=1.5)
@@ -36,7 +41,7 @@ def test_fit_prepared_rejects_photon_index_max_below_initial_value(tmp_path):
 
 @pytest.mark.parametrize("initial", [-0.1, 5.1])
 def test_prepared_parameter_rejects_either_limit_before_assignment(initial):
-    from jinwu.core.fit import _set_prepared_parameter_bounds
+    from jinwu.integrations.xspec.prepare import _set_prepared_parameter_bounds
 
     original = [2.0, 0.01, -10.0, -9.0, 9.0, 10.0]
     parameter = SimpleNamespace(name="BreakE", values=original.copy())
@@ -48,7 +53,7 @@ def test_prepared_parameter_rejects_either_limit_before_assignment(initial):
 
 
 def test_bxa_prior_rejects_limits_excluding_current_value():
-    from jinwu.core.bxa_fit import _unify_soft_bounds
+    from jinwu.spectral.bxa_fit import _unify_soft_bounds
 
     original = [2.0, 0.01, -3.0, -2.0, 9.0, 10.0]
     parameter = SimpleNamespace(name="PhoIndex", values=original.copy())
@@ -64,7 +69,7 @@ def test_bxa_prior_rejects_limits_excluding_current_value():
 @pytest.mark.parametrize("upper", [2.0, 9.0, 20.0])
 def test_prepared_photon_index_bounds_in_xspec(component_name, upper):
     xspec = pytest.importorskip("xspec")
-    from jinwu.core.fit import _configure_prepared_model
+    from jinwu.integrations.xspec.prepare import _configure_prepared_model
 
     xspec.AllModels.clear()
     try:
@@ -277,7 +282,7 @@ def _min_counts_pha() -> PhaData:
 def test_ftgrouppha_preserves_loadmin_tail_and_quality_semantics():
     pha = _min_counts_pha()
 
-    grouped = group_min_counts(pha, min_counts=5)
+    grouped = group_min_counts_python(pha, min_counts=5)
 
     np.testing.assert_array_equal(grouped.channels, [1, 3, 5, 6])
     np.testing.assert_allclose(grouped.counts, [5.0, 5.0, 1.0, 1.0])
@@ -290,7 +295,7 @@ def test_ftgrouppha_preserves_loadmin_tail_and_quality_semantics():
 def test_ftgrouppha_keeps_incomplete_tail_channels_separate():
     pha = _min_counts_pha()
 
-    grouped = group_min_counts(pha, min_counts=100)
+    grouped = group_min_counts_python(pha, min_counts=100)
 
     np.testing.assert_array_equal(grouped.channels, pha.channels)
     np.testing.assert_allclose(grouped.counts, pha.counts)
@@ -330,7 +335,7 @@ def test_rebin_pha_min_counts_matches_ftgrouppha_on_real_spectra(relative_path, 
         pytest.skip(f"real PHA fixture unavailable: {relative_path}")
     pha = read_pha(path)
 
-    expected = group_min_counts(pha, min_counts=min_counts)
+    expected = group_min_counts_python(pha, min_counts=min_counts)
     actual = rebin_pha(pha, min_counts=min_counts)
 
     np.testing.assert_array_equal(actual.channels, expected.channels)
@@ -412,22 +417,6 @@ def test_rate_only_pha_does_not_relabel_rates_as_counts(tmp_path):
         assert "EXPOSURE" not in hdus["SPECTRUM"].header
 
 
-def test_background_prior_rejects_missing_observed_channels(tmp_path):
-    prior = BackgroundSpectralPrior(a0=np.array([1., 1.]), b0=10.,
-                                    area_ratio=.2, channels=np.array([1, 2]))
-    spectrum = fits.BinTableHDU.from_columns([
-        fits.Column(name="CHANNEL", format="I", array=np.array([1])),
-        fits.Column(name="COUNTS", format="J", array=np.array([5])),
-    ], name="SPECTRUM")
-    spectrum.header["EXPOSURE"] = 10.
-    path = tmp_path / "partial.pha"
-    fits.HDUList([fits.PrimaryHDU(), spectrum]).writeto(path)
-    with pytest.raises(ValueError, match="missing prior channels"):
-        prior.update_with_off_spectrum(str(path), use_ebounds=False, verbose=False)
-    with pytest.raises(ValueError, match="missing prior channels"):
-        prior.update_with_on_bg_spectrum(str(path), use_ebounds=False, verbose=False)
-
-
 def test_rmf_first_channel_keyword_follows_actual_column(tmp_path):
     rmf = RmfData(path=Path("synthetic.rmf"), header={}, meta=None, headers_dump=None,
                   energ_lo=np.array([1.]), energ_hi=np.array([2.]),
@@ -442,6 +431,62 @@ def test_rmf_first_channel_keyword_follows_actual_column(tmp_path):
         assert mat.columns.names[2] == "F_CHAN"
         assert mat.header["TLMIN3"] == 1
         assert "TLMIN4" not in mat.header
+
+
+def test_rmf_ebounds_without_accessing_matrix_data(tmp_path, monkeypatch):
+    matrix = fits.BinTableHDU.from_columns([
+        fits.Column(name="ENERG_LO", format="E", array=[0.5]),
+        fits.Column(name="ENERG_HI", format="E", array=[1.5]),
+        fits.Column(name="MATRIX", format="2E", array=[[0.25, 0.75]]),
+    ], name="SPECRESP MATRIX")
+    ebounds = fits.BinTableHDU.from_columns([
+        fits.Column(name="CHANNEL", format="I", array=[1, 2]),
+        fits.Column(name="E_MIN", format="E", array=[0.5, 1.0]),
+        fits.Column(name="E_MAX", format="E", array=[1.0, 1.5]),
+    ], name="EBOUNDS")
+    path = tmp_path / "response.rmf"
+    fits.HDUList([fits.PrimaryHDU(), matrix, ebounds]).writeto(path)
+    full = read_rmf(path)
+    assert full.matrix_loaded
+    np.testing.assert_array_equal(full.matrix, [[0.25, 0.75]])
+
+    original_data = fits.BinTableHDU._get_tbdata
+
+    def bounds_data(hdu):
+        assert hdu.name != "SPECRESP MATRIX"
+        return original_data(hdu)
+
+    monkeypatch.setattr(fits.BinTableHDU, "_get_tbdata", bounds_data)
+    response = read_rmf(path, read_matrix=False)
+    assert not response.matrix_loaded
+    assert not response.matrix.size
+    for field in ("channel", "e_min", "e_max"):
+        np.testing.assert_array_equal(getattr(response, field), getattr(full, field))
+    with pytest.raises(ValueError, match="requires read_matrix=True"):
+        write_rmf(response, tmp_path / "incomplete.rmf")
+
+
+@pytest.mark.heasoft
+def test_fits_row_filter_preserves_other_hdus_and_checksums(tmp_path):
+    from jinwu.ftools.fits_files import copy_fits
+
+    if not all(which(tool) for tool in ("ftcopy", "ftchecksum")):
+        pytest.skip("HEASoft ftcopy and ftchecksum are required")
+    events = fits.BinTableHDU.from_columns([
+        fits.Column(name="PI", format="I", array=[10, 30]),
+    ], name="EVENTS")
+    gti = fits.BinTableHDU.from_columns([
+        fits.Column(name="START", format="D", array=[10.0]),
+        fits.Column(name="STOP", format="D", array=[20.0]),
+    ], name="GTI")
+    path = tmp_path / "original.evt"
+    fits.HDUList([fits.PrimaryHDU(), events, gti]).writeto(path, checksum=True)
+    output = copy_fits(path, tmp_path / "filtered.evt.gz", hdu="EVENTS", row_filter="PI > 20")
+    with fits.open(path) as source, fits.open(output) as filtered:
+        np.testing.assert_array_equal(source["EVENTS"].data["PI"], [10, 30])
+        np.testing.assert_array_equal(filtered["EVENTS"].data["PI"], [30])
+        np.testing.assert_array_equal(filtered["GTI"].data, source["GTI"].data)
+        assert all(hdu.verify_checksum() == hdu.verify_datasum() == 1 for hdu in filtered)
 
 
 def test_filtered_event_image_uses_selected_rows():
@@ -532,22 +577,6 @@ def test_teldef_alignment_is_invertible_for_tilted_detector():
         np.testing.assert_allclose(recovered, [ra, dec], rtol=0, atol=1e-10)
 
 
-def test_simulation_removes_input_background_before_response_scaling(tmp_path, monkeypatch):
-    from jinwu.lf import lcfake
-    npz = tmp_path / 'onoff.npz'
-    np.savez(npz, time=np.arange(4.), corrected_counts_src=np.full(4, 10.),
-             corrected_counts_back=np.full(4, 20.))
-    cfg = lcfake.XspecConfig('', '', None, 'powerlaw', (2., 1.), (.5, 4.), 1., None)
-    monkeypatch.setattr(lcfake._K_FACTORY, 'get_K', lambda **kwargs: 1.)
-    result = lcfake.build_fake_from_npz(str(npz), cfg, area_ratio=.5,
-                                       add_poisson=False, background_rate=10., output_total_rate=True)
-    np.testing.assert_array_equal(result.counts, np.full(4, 10))
-    pair = lcfake.build_fake_on_off_from_npz(str(npz), cfg, alpha=.5,
-                                           add_poisson=False, background_rate_on=10.)
-    np.testing.assert_array_equal(pair.counts_on, np.full(4, 10))
-    np.testing.assert_array_equal(pair.counts_off, np.full(4, 20))
-
-
 @pytest.mark.parametrize('index', range(12))
 def test_gbm_fits_detector_aliases_are_zero_based(index):
     from jinwu.fermi.gbm.response import _normalise_detector
@@ -558,7 +587,7 @@ def test_gbm_fits_detector_aliases_are_zero_based(index):
 
 @pytest.mark.parametrize('keyword', ['BACKFILE', 'ANCRFILE', 'RESPFILE'])
 def test_explicit_missing_spectrum_link_does_not_select_another_candidate(keyword):
-    from jinwu.core.instruments import _choose_related
+    from jinwu.instruments.ep import _choose_related
     source = SimpleNamespace(path=Path('source.pha'), header={keyword: 'missing.fits'})
     candidate = SimpleNamespace(path=Path('another.fits'))
     diagnostics = []
@@ -610,7 +639,11 @@ def test_mosaic_missing_source_never_uses_pointing_catalog(tmp_path, monkeypatch
 
 
 def test_extract_exposure_tracks_selected_time_and_empty_energy_band():
+    from jinwu.core.gti import estimate_exposure_from_eventdata as legacy_exposure
     from jinwu.ftools.fextract import extract
+    from jinwu.ogip.operations import estimate_exposure_from_eventdata
+
+    assert legacy_exposure is estimate_exposure_from_eventdata
     ev = EventData(path=Path('synthetic.evt'), time=np.array([1., 3., 6., 8.]),
                    pi=np.array([20, 30, 40, 50]), channel=None,
                    gti_start=np.array([0., 5.]), gti_stop=np.array([4., 10.]),
@@ -655,23 +688,6 @@ def test_grppha_exit_zero_fatal_and_empty_output_are_failures(tmp_path):
     assert _grppha_output_error(output, 0, 'UPDPHA: FATAL ERROR') is not None
     assert _grppha_output_error(output, 0, 'grppha: INCOMPLETE EXECUTION') is not None
     assert _grppha_output_error(output, 0, '') is not None
-
-
-def test_background_posterior_rejects_unphysical_inputs_and_samples_latent_rate():
-    from jinwu.background.backprior import BackgroundCountsPosterior
-    for args in [(-1, 1, .5), (1, 0, .5), (1, 1, 0), (np.nan, 1, .5)]:
-        with pytest.raises(ValueError):
-            BackgroundCountsPosterior(*args)
-    posterior = BackgroundCountsPosterior(20., 10., .5)
-    with pytest.raises(ValueError):
-        posterior.update_with_off_counts(-1, 1)
-    with pytest.raises(ValueError):
-        posterior.update_with_on_bg_counts(1, 0)
-    with pytest.raises(ValueError):
-        posterior.sample_off(-1)
-    draws = posterior.sample_rate_off(size=100000, rng=np.random.default_rng(741))
-    assert np.mean(draws) == pytest.approx(2., abs=.01)
-    assert np.var(draws) == pytest.approx(.2, abs=.005)
 
 
 def test_stmag_is_not_silently_treated_as_vega():
@@ -822,3 +838,200 @@ def test_ds9_sky_size_equivalent_units(tmp_path,size,monkeypatch):
     monkeypatch.setattr(td,'find_teldef_from_event',lambda ev:None)
     selected=apply_region_mask_to_events(ev,[parse_ds9_region_line(f'fk5;circle(100,20,{size})')])
     np.testing.assert_array_equal(selected.pi,[0,1])
+
+
+
+def test_file_ftgrouppha_keeps_input_metadata_and_quality(tmp_path, monkeypatch):
+    from jinwu.core import heasoft_grouping
+
+    source, output = tmp_path / "source.pha", tmp_path / "output.pha"
+    columns = [
+        fits.Column(name="CHANNEL", format="I", array=[1, 2, 3, 4]),
+        fits.Column(name="COUNTS", format="J", array=[1, 4, 3, 1]),
+        fits.Column(name="QUALITY", format="I", array=[0, 0, 0, 2]),
+    ]
+    spectrum = fits.BinTableHDU.from_columns(columns, name="SPECTRUM")
+    spectrum.header["EXPOSURE"] = 1.2345678901234567
+    spectrum.header["BACKSCAL"] = 0.01234
+    gti = fits.BinTableHDU.from_columns([
+        fits.Column(name="START", format="D", array=[0.1]),
+        fits.Column(name="STOP", format="D", array=[1.4]),
+    ], name="GTI")
+    fits.HDUList([fits.PrimaryHDU(), spectrum, gti]).writeto(source)
+    original_bytes = source.read_bytes()
+    monkeypatch.setattr(heasoft_grouping.shutil, "which", lambda name: "/hea/bin/" + name)
+
+    def run(args, **kwargs):
+        assert args[0] == "/hea/bin/ftgrouppha"
+        assert {"grouptype=min", "minchannel=2", "maxchannel=3"} <= set(args)
+        private_pfiles = Path(kwargs["env"]["PFILES"].split(";")[0])
+        assert private_pfiles.is_dir() and private_pfiles.parent.parent == tmp_path
+        raw_output = next(arg.split("=", 1)[1] for arg in args if arg.startswith("outfile="))
+        flags = fits.Column(name="GROUPING", format="I", array=[1, 1, -1, 1])
+        tool_spectrum = fits.BinTableHDU.from_columns(columns + [flags], name="SPECTRUM")
+        tool_spectrum.header["EXPOSURE"] = 1.2346
+        fits.HDUList([fits.PrimaryHDU(), tool_spectrum]).writeto(raw_output)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(heasoft_grouping.subprocess, "run", run)
+    result = heasoft_grouping.ftgrouppha(source, output, 5, channel_range=(2, 3), rmf="dir/resp.rmf")
+    assert result["success"] and result["backend"] == "ftgrouppha"
+    assert source.read_bytes() == original_bytes
+    with fits.open(source) as before, fits.open(output, checksum=True) as after:
+        assert after["SPECTRUM"].header["EXPOSURE"] == before["SPECTRUM"].header["EXPOSURE"]
+        assert after["SPECTRUM"].header["BACKSCAL"] == before["SPECTRUM"].header["BACKSCAL"]
+        assert after["SPECTRUM"].header["RESPFILE"] == "resp.rmf"
+        np.testing.assert_array_equal(after["SPECTRUM"].data["COUNTS"], [1, 4, 3, 1])
+        np.testing.assert_array_equal(after["SPECTRUM"].data["GROUPING"], [1, 1, -1, 1])
+        np.testing.assert_array_equal(after["SPECTRUM"].data["QUALITY"], [5, 0, 0, 2])
+        np.testing.assert_array_equal(after["GTI"].data["START"], before["GTI"].data["START"])
+
+    saved = output.read_bytes()
+    monkeypatch.setattr(heasoft_grouping.subprocess, "run",
+                        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="FATAL"))
+    assert not heasoft_grouping.ftgrouppha(source, output, 5)["success"]
+    assert output.read_bytes() == saved
+
+
+def test_mle_to_chain_holds_one_reentrant_session(monkeypatch, tmp_path):
+    in_fit = Event()
+    attempted = Event()
+    operations = []
+
+    def compete():
+        attempted.set()
+        with xspec_session():
+            operations.append("next fit")
+
+    def mle(*args, **kwargs):
+        with xspec_session():
+            operations.append("fit")
+        in_fit.set()
+        assert attempted.wait(timeout=2)
+        return {}
+
+    def chain(**kwargs):
+        with xspec_session():
+            operations.append("chain")
+        return 1
+
+    monkeypatch.setattr(fit, "fit_prepared", mle)
+    monkeypatch.setattr(fit, "run_xspec_chain", chain)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        result = pool.submit(fit.fit_spectral, None, method="chain", outdir=tmp_path)
+        assert in_fit.wait(timeout=2)
+        contender = pool.submit(compete)
+        assert result.result(timeout=3)["xspec_chain"] == 1
+        contender.result(timeout=3)
+    assert operations == ["fit", "chain", "next fit"]
+
+
+def test_fit_settings_override_is_restored_before_the_next_session():
+    from jinwu import settings
+    from jinwu.core import fit_settings, get_fit_settings, settings as legacy_settings
+    from jinwu.core.config import set_fit_settings
+
+    assert legacy_settings is settings
+    assert fit_settings is settings.fit_settings
+    assert get_fit_settings is settings.get_fit_settings
+    assert set_fit_settings is settings.set_fit_settings
+
+    original = get_fit_settings()
+    method = "chain" if original.method == "mle" else "mle"
+    attempted = Event()
+
+    def fit_in_other_thread():
+        attempted.set()
+        with xspec_session():
+            return settings.get_fit_settings()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError, match="stop fit"):
+            with fit_settings(method=method):
+                following_fit = pool.submit(fit_in_other_thread)
+                assert attempted.wait(timeout=2)
+                with pytest.raises(TimeoutError):
+                    following_fit.result(timeout=0.1)
+                assert get_fit_settings().method == method
+                raise RuntimeError("stop fit")
+        assert following_fit.result(timeout=3) is original
+
+
+def test_model_comparison_resolves_outputs_inside_xspec_lock(monkeypatch, tmp_path):
+    original = tmp_path / "work"
+    temporary = tmp_path / "fit_session"
+    original.mkdir()
+    temporary.mkdir()
+    monkeypatch.chdir(original)
+    started = Event()
+
+    def fail_fit(*args, **kwargs):
+        raise RuntimeError("simulated failed fit")
+
+    def compare():
+        started.set()
+        with pytest.raises(RuntimeError, match="simulated failed fit"):
+            fit.fit_xray_models(None, outdir="comparison", candidate_keys=("powerlaw_fixed_gal",),
+                                galactic_nh_1e22=0.03)
+
+    monkeypatch.setattr(fit, "fit_prepared", fail_fit)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with xspec_session(), chdir(temporary):
+            following_fit = pool.submit(compare)
+            assert started.wait(timeout=2)
+            with pytest.raises(TimeoutError):
+                following_fit.result(timeout=0.1)
+        following_fit.result(timeout=3)
+    assert (original / "comparison" / "models" / "powerlaw_fixed_gal" / "fit_failure.json").is_file()
+    assert not (temporary / "comparison").exists()
+
+
+def test_core_aliases_resolve_to_single_domain_definitions():
+    from jinwu.core import bxa_fit, fit, io, temporal_fit, timescale
+    from jinwu.core.config import WXT
+    from jinwu.core.data import PhaData
+    from jinwu.core.products import render_observation_summary
+    from jinwu.core.upperlimit import rapid_xmm_upper_limit
+    from jinwu.ep import WXT as EPWXT
+    from jinwu.ep.reporting import render_observation_summary as ep_summary
+    from jinwu import ogip, spectral, timing
+    from jinwu.statistics import rapid_xmm_upper_limit as count_limit
+    from jinwu.timing import timescale as timing_module
+
+    from jinwu.spectral import fit as spectral_module
+
+    assert "LightcurveFitter" not in spectral_module.__all__
+    assert fit.LightcurveFitter is timing.LightcurveFitter
+    assert fit.fit_prepared is spectral.fit_prepared
+    assert temporal_fit.fit_binned_lightcurve is timing.fit_binned_lightcurve
+    assert timescale is timing_module
+    assert bxa_fit.fit_prepared_bxa is spectral.fit_prepared_bxa
+    assert io.read_pha is ogip.read_pha
+    assert PhaData is ogip.PhaData
+    assert rapid_xmm_upper_limit is count_limit
+    assert render_observation_summary is ep_summary
+    assert WXT is EPWXT
+
+
+@pytest.mark.parametrize("module", ["jinwu.core.config", "jinwu.core.settings"])
+def test_old_upper_limit_config_pickle_resolves_derived_float(module):
+    import pickle
+
+    from jinwu.settings import UpperLimitConfig
+
+    # Protocol 0 GLOBAL lookups mirror the names stored by older pickles.
+    legacy_type = pickle.loads(f"c{module}\n_DerivedAliasFloat\n.".encode())
+    config = UpperLimitConfig()
+    assert pickle.loads(f"c{module}\nUpperLimitConfig\n.".encode()) is UpperLimitConfig
+    assert type(config.upper_confidence_sigma) is legacy_type
+
+
+def test_legacy_dispatch_patch_restores_canonical_operation():
+    from unittest.mock import patch
+    from jinwu.core import fit as legacy
+    from jinwu.spectral import fit as canonical
+
+    original = canonical.fit_prepared
+    with patch.object(legacy, "fit_prepared") as replacement:
+        assert canonical.fit_prepared is replacement
+    assert canonical.fit_prepared is legacy.fit_prepared is original

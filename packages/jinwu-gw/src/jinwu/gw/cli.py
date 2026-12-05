@@ -6,7 +6,7 @@ import argparse
 import os
 from pathlib import Path
 
-from jinwu.core.config import ExecutionConfig
+from jinwu.settings import ExecutionConfig
 
 from .pipeline import GWConfig, GWPipelineInput, run_gw_pipeline
 

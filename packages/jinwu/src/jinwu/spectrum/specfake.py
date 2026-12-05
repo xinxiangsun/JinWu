@@ -3,6 +3,6 @@
 New code should import from ``jinwu.lf.specfake``.
 """
 
-from __future__ import annotations
+from jinwu._lf_compat import alias_lf_module
 
-from jinwu.lf.specfake import *  # noqa: F401,F403
+alias_lf_module(__name__, "specfake")

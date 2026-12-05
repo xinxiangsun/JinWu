@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 
 from jinwu.core.galactic import load_galactic_absorption_cache
-from jinwu.ep import ta
+from jinwu.ep import ta, ta_prepared
 from jinwu.ep.fxt import FXTInput
 
 RA, DEC = 1.0, 2.0
@@ -78,7 +78,7 @@ def _rows():
 
 
 def _pipeline(tmp_path, monkeypatch):
-    monkeypatch.setattr(ta, "prepare_spectra", lambda manifest, **options:
+    monkeypatch.setattr(ta_prepared, "prepare_spectra", lambda manifest, **options:
                         SimpleNamespace(spectra=[SimpleNamespace(ready=True)]))
     return ta.TAPipeline(ta.TAInput(target_id="test", ra_deg=RA, dec_deg=DEC,
                                     output_root=tmp_path / "out",
@@ -96,7 +96,7 @@ def test_ta_shared_fit_passes_validated_cache_nh(tmp_path, monkeypatch):
                            "flux_unabs": {"erg_cm2_s": 1e-12}} for index in range(2)],
             "xspec_settings": {}})
 
-    monkeypatch.setattr(ta, "fit_xray_models", fit)
+    monkeypatch.setattr(ta_prepared, "fit_xray_models", fit)
     pipeline = _pipeline(tmp_path, monkeypatch)
     pipeline._fit_all_wxt_bins(_children(tmp_path, _cache()), _rows(),
                                tmp_path / "out", 0.)
@@ -105,7 +105,7 @@ def test_ta_shared_fit_passes_validated_cache_nh(tmp_path, monkeypatch):
 
 
 def test_ta_shared_fit_rejects_cache_for_other_coordinates(tmp_path, monkeypatch):
-    monkeypatch.setattr(ta, "fit_xray_models", lambda *args, **options:
+    monkeypatch.setattr(ta_prepared, "fit_xray_models", lambda *args, **options:
                         pytest.fail("fit must not run with an unvalidated cache"))
     pipeline = _pipeline(tmp_path, monkeypatch)
     with pytest.raises(ValueError, match="Invalid Galactic absorption cache"):

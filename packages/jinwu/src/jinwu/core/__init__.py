@@ -127,7 +127,7 @@ _TIME_EXPORTS = {
 
 _SIGNIFICANCE_EXPORTS = {'snr', 'li_ma_snr'}
 
-# Process-wide fit settings API (from .config); never imports bxa/xspec.
+# Process-wide fit settings API; never imports bxa/xspec.
 _FIT_SETTINGS_EXPORTS = {
 	'get_fit_settings', 'set_fit_settings', 'reset_fit_settings',
 	'set_fit_method', 'get_fit_method', 'fit_settings',
@@ -150,20 +150,20 @@ _BXA_EXPORTS = {
 _ATTRIBUTE_MODULES = {
 	name: module
 	for module, names in (
-		('significance', _SIGNIFICANCE_EXPORTS),
-		('ogip', _OGIP_EXPORTS),
-		('base', _BASE_EXPORTS),
-		('data', _DATA_EXPORTS),
-		('io', _IO_EXPORTS),
-		('ops', _OPS_EXPORTS),
-		('datasets', _DATASET_EXPORTS),
-		('plotpanel', _PLOTPANEL_EXPORTS),
-		('time', _TIME_EXPORTS),
-		('upperlimit', _UPPER_LIMIT_EXPORTS),
-		('config', _FIT_SETTINGS_EXPORTS),
-		('fit', _FIT_EXPORTS),
-		('bxa_fit', _BXA_EXPORTS),
-		('docker', {'DockerMount', 'DockerRunner'}),
+		('.significance', _SIGNIFICANCE_EXPORTS),
+		('.ogip', _OGIP_EXPORTS),
+		('.base', _BASE_EXPORTS),
+		('.data', _DATA_EXPORTS),
+		('.io', _IO_EXPORTS),
+		('.ops', _OPS_EXPORTS),
+		('.datasets', _DATASET_EXPORTS),
+		('.plotpanel', _PLOTPANEL_EXPORTS),
+		('.time', _TIME_EXPORTS),
+		('.upperlimit', _UPPER_LIMIT_EXPORTS),
+		('..settings', _FIT_SETTINGS_EXPORTS),
+		('.fit', _FIT_EXPORTS),
+		('.bxa_fit', _BXA_EXPORTS),
+		('.docker', {'DockerMount', 'DockerRunner'}),
 	)
 	for name in names
 }
@@ -228,7 +228,7 @@ def __getattr__(name: str):
 		module = _ATTRIBUTE_MODULES.get(name)
 		if module is None:
 			raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-		value = getattr(import_module(f'.{module}', __name__), name)
+		value = getattr(import_module(module, __name__), name)
 
 	globals()[name] = value
 	return value

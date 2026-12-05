@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import jinwu.ep.ta as ta
-from jinwu.core.plotstyle import SERIES_COLORS
+from jinwu.ep import ta_prepared
+from jinwu.plotting.plotstyle import SERIES_COLORS
 
 
 def _row(instrument):
@@ -30,7 +31,7 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
         captured["fig"] = fig
         return {fmt: str(path.with_suffix(f".{fmt}")) for fmt in formats}
 
-    monkeypatch.setattr(ta, "save_figure", save_figure)
+    monkeypatch.setattr(ta_prepared, "save_figure", save_figure)
     ta.save_ta_flux_curve(
         [_row("WXT"), _row("FXT")],
         tmp_path,

@@ -33,10 +33,10 @@ which case it freezes the model's initial column rather than estimating one.
 
 .. code-block:: python
 
-    from jinwu.core.spectrum_prep import prepare_spectra
-    from jinwu.core.fit import fit_prepared, fit_xray_models
+    from jinwu.spectral.spectrum_prep import prepare_spectra
+    from jinwu.spectral import fit_prepared, fit_xray_models
 
-    catalog = ...  # jinwu.core.instruments.Catalog built by scan() or by hand
+    catalog = ...  # jinwu.instruments.Catalog built by scan() or by hand
     prepared_catalog = prepare_spectra(catalog, outdir="fit/prepared")
     prepared = prepared_catalog.spectra[0]
 
@@ -71,7 +71,7 @@ Chain Analysis
 
 .. code-block:: python
 
-    from jinwu.core.fit import run_xspec_chain
+    from jinwu.spectral import run_xspec_chain
 
     # 在已加载光谱与模型的 XSPEC 会话上运行 MCMC 链
     # （先 xspec.AllData(...) 加载谱、xspec.Model(...) 定义模型并 fit）

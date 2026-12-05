@@ -8,10 +8,10 @@ import re
 import astropy.units as u
 import numpy as np
 
-from jinwu.core.config import ExecutionConfig
-from jinwu.core.pipeline import PipelineInput
-from jinwu.core.products import jsonable
-from jinwu.core.time import Time
+from jinwu.settings import ExecutionConfig
+from jinwu.workflows.pipeline import PipelineInput
+from jinwu.utils.provenance import jsonable
+from jinwu.time import Time
 
 UPSTREAM_COMMIT = "57e7a0fe7e5b27311acb161f622f4a68b2e0e8c7"
 METHOD_VERSION = "gbm-mvt-paper-57e7a0f-v1"

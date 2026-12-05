@@ -1,7 +1,7 @@
 """HEALPix and MOC operations for gravitational-wave localizations.
 
 Layering: local-file parsing of the pixel contract (nested UNIQ, density in
-sr^-1) lives in :mod:`jinwu.core.skymap` and is shared with instruments; this
+sr^-1) lives in :mod:`jinwu.localization.skymap` and is shared with instruments; this
 module adds the GW-specific capabilities on top — trusted-source URL fetching
 with per-redirect validation, alert/notice provenance, credible regions and
 MOC integration.  ``jinwu.gw.skymap.load_skymap`` remains the richer public
@@ -24,12 +24,12 @@ from .models import SkyMap
 def load_skymap(path: str | Path, *, normalize: bool = True) -> SkyMap:
     """Read an LVK multi-order or ordinary HEALPix FITS sky map.
 
-    File parsing is delegated to :func:`jinwu.core.skymap.load_skymap_with_table`,
+    File parsing is delegated to :func:`jinwu.localization.skymap.load_skymap_with_table`,
     which also returns the raw FITS table for provenance.  The returned density
     is always in sr^-1 and the HEALPix indices are nested UNIQ values.  A map
     with negative, non-finite, or zero probability is rejected before plotting.
     """
-    from jinwu.core.skymap import load_skymap_with_table
+    from jinwu.localization.skymap import load_skymap_with_table
 
     raw_path = str(path)
     source_name = None

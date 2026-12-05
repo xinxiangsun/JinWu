@@ -24,12 +24,18 @@ fingerprint is content-sensitive and fails loudly on missing files.
 
 from __future__ import annotations
 
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 
-from jinwu.core.config import WXT
-from jinwu.core.pipeline import InstrumentPipeline, PipelineStage, pipeline
+from jinwu.settings import ExecutionConfig
+from jinwu.instruments.config import WXT
+from jinwu.workflows.pipeline import (
+    InstrumentPipeline, PipelineInput, PipelineStage, StageResult, pipeline, register_pipeline,
+)
 from jinwu.ep.wxt.pipeline import WXTPointingInput, WXTPointingPipeline
 from jinwu.swift.bat.survey import BATSurveyPipeline
 from jinwu.swift.grb.pipeline import SwiftGRBPipeline
@@ -80,14 +86,14 @@ def test_wxt_fit_stage_declares_full_algorithm_chain():
 
 
 def test_wxt_duration_stage_declares_timescale():
-    """duration 经 ``...core.ops.txx`` 使用 timescale 的真实算法（ops 只是垫片）。"""
+    """duration 跟踪时标估计与时间分箱实现。"""
     deps = {
         stage.name: WXTPointingPipeline.stage_code_dependencies(None, stage)
         for stage in WXTPointingPipeline.stages
     }
     duration_names = {p.name for p in deps["duration"]}
     assert "timescale.py" in duration_names
-    assert "ops.py" in duration_names
+    assert "binning.py" in duration_names
 
 
 # =============================================================================
@@ -113,3 +119,167 @@ def test_stage_code_fingerprint_raises_on_missing_dependency(tmp_path):
     stage = PipelineStage("any")
     with pytest.raises(RuntimeError, match="声明的代码依赖不存在"):
         InstrumentPipeline._stage_code_fingerprint(ns, stage)
+
+
+@dataclass
+class _Config:
+    name: str = "test"
+    pipeline: str = "test"
+    execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+
+
+class _Pipeline(InstrumentPipeline):
+    stages = (PipelineStage("first"), PipelineStage("second", ("first",)))
+
+    def __init__(self, root):
+        super().__init__(PipelineInput("test", root, root / "analysis"), config=_Config())
+        self.executed = []
+
+    def validate_input(self):
+        pass
+
+    def execute_stage(self, stage, context):
+        self.executed.append(stage.name)
+        products = self.workspace / "products"
+        products.mkdir(exist_ok=True)
+        if stage.name == "first":
+            (products / "first.fits").write_text("required")
+            return StageResult(outputs={"products": str(products)})
+        summary = products / "summary.txt"
+        summary.write_text("added by the next stage")
+        return StageResult(outputs={"summary": str(summary)})
+
+    def build_result(self, context):
+        return context
+
+
+def test_directory_snapshot_detects_missing_members_and_allows_downstream_additions(tmp_path):
+    job = _Pipeline(tmp_path)
+    job.run()
+    job.executed.clear()
+    job.run(resume=True)
+    assert job.executed == []
+
+    (job.workspace / "products" / "first.fits").unlink()
+    job.run(resume=True)
+    assert job.executed[0] == "first"
+    assert (job.workspace / "products" / "first.fits").read_text() == "required"
+
+
+@pytest.mark.parametrize("payload", ["{", [], {"schema_version": 77}, {"result": {"outputs": []}}])
+def test_malformed_manifest_becomes_cache_miss(tmp_path, payload):
+    job = _Pipeline(tmp_path)
+    job.run()
+    manifest = job.workspace / ".pipeline" / "first.json"
+    if isinstance(payload, dict):
+        payload = {**json.loads(manifest.read_text()), **payload}
+    manifest.write_text(payload if isinstance(payload, str) else json.dumps(payload))
+    job.executed.clear()
+    job.run(resume=True)
+    assert job.executed[0] == "first"
+
+
+def test_legacy_file_manifest_can_be_reused(tmp_path):
+    job = _Pipeline(tmp_path)
+    job.stages = (PipelineStage("second"),)
+    job.run()
+    manifest = job.workspace / ".pipeline" / "second.json"
+    saved = json.loads(manifest.read_text())
+    saved["schema_version"] = 2
+    manifest.write_text(json.dumps(saved))
+    job.executed.clear()
+    job.run(resume=True)
+    assert job.executed == []
+
+
+@pytest.mark.parametrize("stages, until, error", [
+    ((PipelineStage("first"), PipelineStage("last", ("second",)), PipelineStage("second")), None, RuntimeError),
+    ((PipelineStage("first"), PipelineStage("first")), None, ValueError),
+    ((PipelineStage("first"),), "second", ValueError),
+])
+def test_invalid_stage_graph_fails_before_outputs(tmp_path, stages, until, error):
+    job = _Pipeline(tmp_path)
+    job.stages = stages
+    with pytest.raises(error):
+        job.run(until=until)
+    assert not job.workspace.exists()
+    assert job.executed == []
+
+
+def test_factory_registry_rejects_non_pipeline():
+    with pytest.raises(TypeError, match="class with a run method"):
+        register_pipeline("test.manifest_helper")(lambda: None)
+
+
+def test_legacy_spectral_stage_tracks_shared_xspec_implementation(tmp_path, monkeypatch):
+    from jinwu.workflows import dependencies
+
+    monkeypatch.setattr(dependencies, "_PACKAGE", tmp_path)
+    fit = tmp_path / "core" / "fit.py"
+    io = tmp_path / "core" / "io.py"
+    prepare = tmp_path / "integrations" / "xspec" / "prepare.py"
+    sources = dependencies.code_dependency_files([fit, io])
+    assert prepare in sources
+    for source in sources:
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("version = 1\n")
+
+    def fingerprint(path):
+        job = SimpleNamespace(stage_code_dependencies=lambda stage: [path])
+        return InstrumentPipeline._stage_code_fingerprint(job, PipelineStage("check"))
+
+    before_fit, before_io = fingerprint(fit), fingerprint(io)
+    prepare.write_text("version = 2\n")
+    assert fingerprint(fit) != before_fit
+    assert fingerprint(io) == before_io
+
+
+def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
+    from jinwu.workflows.dependencies import code_dependency_files
+
+    sources = {
+        stage.name: {path.parts[-2:] for path in code_dependency_files(
+            WXTPointingPipeline.stage_code_dependencies(None, stage)
+        )}
+        for stage in WXTPointingPipeline.stages
+    }
+    assert ("ogip", "bins.py") in sources["duration"]
+    assert ("xspec", "prepare.py") in sources["fit"]
+    assert ("xspec", "prepare.py") not in sources["discover"]
+
+
+def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
+    from jinwu import gti, time
+    from jinwu.ogip import operations
+    from jinwu.spectral import galactic
+    from jinwu.workflows.dependencies import code_dependency_files
+
+    sources = {
+        stage.name: set(code_dependency_files(WXTPointingPipeline.stage_code_dependencies(None, stage)))
+        for stage in WXTPointingPipeline.stages
+    }
+    assert {Path(time.__file__), Path(gti.__file__)} <= sources["duration"]
+    assert {Path(gti.__file__), Path(operations.__file__)} <= sources["t100_spectra"]
+    assert Path(galactic.__file__) in sources["galactic_absorption"]
+    assert all("lf" not in p.parts and p.name != "trigger.py" for paths in sources.values() for p in paths)
+
+
+def test_wxt_tracks_packaged_and_override_xselect_mdb(tmp_path, monkeypatch):
+    from jinwu.ftools import xselect_mdb
+    from jinwu.workflows.dependencies import code_dependency_files
+
+    bundled = Path(xselect_mdb.__file__).with_name("xselect.mdb")
+    job = object.__new__(WXTPointingPipeline)
+    extraction = PipelineStage("provisional_events")
+    discovery = PipelineStage("discover")
+    assert bundled in code_dependency_files(job.stage_code_dependencies(extraction))
+    assert bundled not in code_dependency_files(job.stage_code_dependencies(discovery))
+
+    override = tmp_path / "custom.mdb"
+    monkeypatch.setenv("XSELECT_MDB", str(override))
+    override.write_text("version one")
+    first = job._stage_input_fingerprint(extraction)
+    unrelated = job._stage_input_fingerprint(discovery)
+    override.write_text("version two")
+    assert job._stage_input_fingerprint(extraction) != first
+    assert job._stage_input_fingerprint(discovery) == unrelated

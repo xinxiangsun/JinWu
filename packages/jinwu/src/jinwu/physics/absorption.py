@@ -26,7 +26,7 @@ import astropy.units as u
 from astropy.table import QTable
 import numpy as np
 
-from jinwu.core.products import jsonable as _json_safe
+from jinwu.utils.provenance import jsonable as _json_safe
 
 __all__ = ['absorption_budget', 'AbsorptionBudget']
 ELEMENTS = ('H He Li Be B C N O F Ne Na Mg Al Si P S Cl Ar K Ca Sc Ti V Cr Mn Fe Co Ni Cu Zn').split()
@@ -109,7 +109,7 @@ class AbsorptionBudget:
         """
         import matplotlib
         import matplotlib.pyplot as plt
-        from jinwu.core.plotstyle import PALETTE, apply_style
+        from jinwu.plotting.plotstyle import PALETTE, apply_style
         if fraction_scale not in ("linear", "log"):
             raise ValueError("fraction_scale must be linear or log")
         if energy_scale not in ('linear', 'log'):
@@ -215,7 +215,7 @@ class AbsorptionBudget:
         """
         if self.figure is None:
             self.plot()
-        from jinwu.core.plotstyle import save_figure
+        from jinwu.plotting.plotstyle import save_figure
         return save_figure(self.figure, prefix, formats=('png', 'pdf'), dpi=300)
 
     def show(self):

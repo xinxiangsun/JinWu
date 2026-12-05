@@ -12,9 +12,9 @@ from typing import Optional
 
 import numpy as np
 
-from ..core.data import PhaData, EventData
-from ..core.io import read_evt
-from ..core import gti as gtimod
+from jinwu.ogip.data import PhaData, EventData
+from jinwu.ogip.io import read_evt
+from ..ogip.operations import estimate_exposure_from_eventdata
 from . import region as regionmod
 
 def extract(path_or_ev: str | Path | EventData, *, region: Optional[dict] = None,
@@ -60,7 +60,7 @@ def extract(path_or_ev: str | Path | EventData, *, region: Optional[dict] = None
         arr = arr[arr <= int(ch_max)]
 
     if arr.size == 0 and nbins is None:
-        exposure = gtimod.estimate_exposure_from_eventdata(ev, tmin=tmin, tmax=tmax)
+        exposure = estimate_exposure_from_eventdata(ev, tmin=tmin, tmax=tmax)
         # PhaData.kind 是 ClassVar，不需要在构造函数中传入
         return PhaData(path=ev.path, channels=np.array([], dtype=int), counts=np.array([], dtype=float),
                        stat_err=None, exposure=exposure, backscal=None, areascal=None,
@@ -79,7 +79,7 @@ def extract(path_or_ev: str | Path | EventData, *, region: Optional[dict] = None
         counts, _ = np.histogram(arr, bins=bins)
 
     stat_err = np.sqrt(counts.astype(float))
-    exposure = gtimod.estimate_exposure_from_eventdata(ev, tmin=tmin, tmax=tmax)
+    exposure = estimate_exposure_from_eventdata(ev, tmin=tmin, tmax=tmax)
 
     # 构造 PhaData 时同样不需要传入 kind
     pha = PhaData(path=ev.path, channels=channels, counts=counts.astype(float), stat_err=stat_err,

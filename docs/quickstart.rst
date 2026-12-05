@@ -11,8 +11,8 @@
 
    from pathlib import Path
    import numpy as np
-   from jinwu.core.data import LightcurveData
-   from jinwu.core.fit import LightcurveFitter
+   from jinwu.ogip.data import LightcurveData
+   from jinwu.timing.fit import LightcurveFitter
 
    t = np.linspace(1.0, 10.0, 30)
    lc = LightcurveData(
@@ -41,20 +41,22 @@
 .. code-block:: python
 
    import numpy as np
-   import jinwu.core as jw
+   from jinwu.ogip import io
+   from jinwu.ogip.base import EnergyBand
+   from jinwu.ogip.datasets import netdata
 
-   pha = jw.read_pha('source.pha')
-   rmf = jw.read_rmf('source.rmf')
-   arf = jw.read_arf('source.arf')
-   src = jw.read_lc('source.lc')
-   bkg = jw.read_lc('background.lc')
+   pha = io.read_pha('source.pha')
+   rmf = io.read_rmf('source.rmf')
+   arf = io.read_arf('source.arf')
+   src = io.read_lc('source.lc')
+   bkg = io.read_lc('background.lc')
    print(pha.exposure, len(pha.channels))
 
 PHA 常常没有 EBOUNDS，应从对应 RMF 读取通道能量定义：
 
 .. code-block:: python
 
-   band = jw.EnergyBand(emin=0.3, emin_unit='keV', emax=2.0, emax_unit='keV')
+   band = EnergyBand(emin=0.3, emin_unit='keV', emax=2.0, emax_unit='keV')
    ebounds = pha.ebounds
    if ebounds is None:
        if any(x is None for x in (rmf.channel, rmf.e_min, rmf.e_max)):
@@ -62,7 +64,7 @@ PHA 常常没有 EBOUNDS，应从对应 RMF 读取通道能量定义：
        ebounds = (rmf.channel, rmf.e_min, rmf.e_max)
    if not np.array_equal(ebounds[0], pha.channels):
        raise ValueError('PHA 与 EBOUNDS 通道顺序不一致，应先按编号映射')
-   mask = jw.channel_mask_from_ebounds(ebounds, band)
+   mask = io.channel_mask_from_ebounds(ebounds, band)
 
 掩膜按 EBOUNDS 通道顺序返回，应用到 PHA 前核对通道编号与长度。
 ARF 的能量网格描述有效面积，不能替代探测器通道定义。
@@ -73,9 +75,9 @@ ARF 的能量网格描述有效面积，不能替代探测器通道定义。
 .. code-block:: python
 
    # 先确认 time、bin width、GTI 与计数/计数率约定一致
-   net = jw.netdata(src, bkg)
+   net = netdata(src, bkg)
    # 有经验证的源/背景缩放时，可显式给 ratio
-   # net = jw.netdata(src, bkg, ratio=0.1)
+   # net = netdata(src, bkg, ratio=0.1)
 
 不要把负净计数裁成零。自动缩放依赖产品元数据；曝光不均匀、GTI 不一致或已扣背景的
 数据需要单独检查，具体见 :doc:`usage/ogip` 和 :doc:`usage/time_gti`。
