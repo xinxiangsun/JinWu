@@ -20,7 +20,7 @@ from astropy.wcs import WCS
 import astropy.units as u
 from ...core.config import InstrumentConfig
 from ...core.galactic import resolve_galactic_absorption
-from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, scan
+from ...core.instruments import Catalog, DataFile, Manifest, SpectrumBundle, WXTScanner, scan
 from ...core.time import mission_time_format, time_from_mission_seconds
 from ...core.xspec_session import xspec_session
 from ..constants import EP_FLUX_BAND_KEV
@@ -1511,7 +1511,6 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             fit as _fit,
             heasoft as _heasoft,
             heasoft_grouping as _heasoft_grouping,
-            instruments as _instruments,
             io as _io,
             ops as _ops,
             plot as _plot,
@@ -1527,6 +1526,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             pipeline as _core_pipeline,
         )
 
+        scan_dependencies = (module_source_path(scan), module_source_path(WXTScanner))
         core = {
             "base.py": module_source_path(_base),
             "config.py": module_source_path(_config),
@@ -1536,7 +1536,6 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "heasoft_grouping.py": module_source_path(_heasoft_grouping),
             "xspec_session.py": module_source_path(_xspec_session),
             "galactic.py": module_source_path(_galactic),
-            "instruments.py": module_source_path(_instruments),
             "io.py": module_source_path(_io),
             "ops.py": module_source_path(_ops),
             "pipeline.py": module_source_path(_core_pipeline),
@@ -1553,7 +1552,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         core["bxa_fit.py"] = module_source_path(bxa_fit)
 
         dependencies = {
-            "discover": (core["instruments.py"],),
+            "discover": scan_dependencies,
             "galactic_absorption": (core["galactic.py"], core["utils.py"]),
             "pipeline_spectrum": (),
             "regions": (core["xselect.py"],),
@@ -1578,6 +1577,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "ogip_finalize": (core["utils.py"], core["products.py"]),
             "bayesian_block_spectra": (core["xselect.py"],),
             "fit": (
+                *scan_dependencies,
                 core["config.py"],
                 core["fit.py"],
                 core["xspec_session.py"],

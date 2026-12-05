@@ -8,10 +8,9 @@ from numbers import Integral
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
-from typing import Iterable
 
 from .config import instrument
-from .instruments import Catalog, Manifest, SpectrumBundle, _FXT_PAIR_MODULES, _iter_fxt_pairs
+from .instruments import Catalog, Manifest, SpectrumBundle
 from .heasoft_grouping import ftgrouppha
 
 __all__ = [
@@ -110,15 +109,6 @@ class PreparedCatalog:
             f"PreparedCatalog(root={str(self.root)!r}, spectra={len(self.spectra)}, "
             f"joint_spectra={len(self.joint_spectra)}, status={self.status!r})"
         )
-
-
-def _manifests(data: Catalog | Manifest) -> list[Manifest]:
-    """统一扫描结果为清单列表 / Normalize scanned input to a manifest list.
-
-    Catalog 的 manifests 浅拷贝为列表；单个 Manifest 包装为一项列表。
-    Shallow-copy Catalog manifests or wrap a single Manifest in a one-item list.
-    """
-    return list(data.manifests) if isinstance(data, Catalog) else [data]
 
 
 def _scan_root(data: Catalog | Manifest) -> Path:
@@ -257,6 +247,7 @@ def _validate_grouped_header_links(grouped_pha: Path, staged_files: dict[str, Pa
 def _prepared_from_bundle(
     bundle: SpectrumBundle,
     *,
+    instrument_name: str,
     outdir: Path,
     group_min: int | None,
     group_channel_range: tuple[int, int] | None,
@@ -275,9 +266,8 @@ def _prepared_from_bundle(
     unless overwrite=True; other staging/tool exceptions may propagate.
     """
     source, background, arf, rmf = _paths(bundle)
-    instrument_name = bundle.source_pha.instrument if bundle.source_pha else (
-        "FXT" if bundle.module else "WXT"
-    )
+    if bundle.source_pha is not None:
+        instrument_name = bundle.source_pha.instrument
     if group_min is None or fit_energy_range_keV is None:
         cfg = instrument(instrument_name)
         if group_min is None:
@@ -381,25 +371,6 @@ def _prepared_from_bundle(
     )
 
 
-def _joint_spectra(prepared: Iterable[PreparedSpectrum]) -> list[PreparedJointSpectrum]:
-    """配对同观测 ready 的 FXTA/B / Pair ready FXTA/FXTB spectra per observation.
-
-    只纳入身份完整的 FXT 谱；每个 obsid/module 重复时保留最后一个。
-    返回有 A、B 两模块的联合谱列表，成员顺序固定为 FXTA、FXTB。
-    Include ready FXT spectra with obsid and known module; last duplicate wins.
-    Return complete pairs ordered FXTA then FXTB. No fitting or file validation.
-    """
-    candidates = (
-        (spectrum.obsid, spectrum.module, spectrum)
-        for spectrum in prepared
-        if spectrum.ready and spectrum.instrument.upper() == "FXT"
-    )
-    return [
-        PreparedJointSpectrum(spectra, obsid, _FXT_PAIR_MODULES)
-        for obsid, spectra in _iter_fxt_pairs(candidates)
-    ]
-
-
 def prepare_spectra(
     data: Catalog | Manifest,
     *,
@@ -446,25 +417,34 @@ def prepare_spectra(
             raise ValueError("fit_energy_range_keV must contain finite, positive, increasing limits")
         fit_energy_range_keV = limits
     target_root = Path(outdir).expanduser().resolve() if outdir is not None else _default_outdir(data)
-    manifests = _manifests(data)
+    catalog = data if isinstance(data, Catalog) else Catalog(data.root, [data])
+    joint_bundles = catalog.joint_bundles
+    by_bundle: dict[int, PreparedSpectrum] = {}
     spectra: list[PreparedSpectrum] = []
-    warnings: list[str] = list(data.warnings) if isinstance(data, Catalog) else []
+    warnings = list(catalog.warnings)
     diagnostics: list[str] = []
 
-    for manifest in manifests:
+    for manifest in catalog.manifests:
         warnings.extend(manifest.warnings)
         diagnostics.extend(manifest.diagnostics)
         for bundle in manifest.bundles:
-            spectra.append(
-                _prepared_from_bundle(
-                    bundle,
-                    outdir=target_root,
-                    group_min=group_min,
-                    group_channel_range=group_channel_range,
-                    fit_energy_range_keV=fit_energy_range_keV,
-                    overwrite=overwrite,
-                )
+            spectrum = _prepared_from_bundle(
+                bundle,
+                instrument_name=manifest.instrument,
+                outdir=target_root,
+                group_min=group_min,
+                group_channel_range=group_channel_range,
+                fit_energy_range_keV=fit_energy_range_keV,
+                overwrite=overwrite,
             )
+            spectra.append(spectrum)
+            by_bundle[id(bundle)] = spectrum
+
+    joint_spectra = []
+    for joint in joint_bundles:
+        members = tuple(by_bundle[id(bundle)] for bundle in joint.bundles)
+        if all(member.ready for member in members):
+            joint_spectra.append(PreparedJointSpectrum(members, joint.obsid, joint.modules))
 
     if not spectra:
         diagnostics.append("no spectrum bundles found in scanned data")
@@ -480,7 +460,7 @@ def prepare_spectra(
     return PreparedCatalog(
         root=target_root,
         spectra=spectra,
-        joint_spectra=_joint_spectra(spectra),
+        joint_spectra=joint_spectra,
         warnings=warnings,
         diagnostics=diagnostics,
         status=status,
