@@ -1,6 +1,6 @@
-"""Compatibility alias for :mod:`jinwu.physics.galactic`."""
+"""Compatibility alias for :mod:`jinwu.spectral.galactic`."""
 
 import sys
 from importlib import import_module
 
-sys.modules[__name__] = import_module("jinwu.physics.galactic")
+sys.modules[__name__] = import_module("jinwu.spectral.galactic")

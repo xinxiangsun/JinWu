@@ -1,4 +1,4 @@
-"""Prepare spectra and fit spectral models through lazy public entry points."""
+"""Prepare and fit spectra and resolve Galactic absorption."""
 
 from importlib import import_module
 
@@ -12,6 +12,9 @@ _EXPORTS = {
     "PreparedSpectrum": "spectrum_prep",
     "prepare_ogip_spectrum": "spectrum_prep",
     "prepare_spectra": "spectrum_prep",
+    "GalacticAbsorptionResult": "galactic",
+    "load_galactic_absorption_cache": "galactic",
+    "resolve_galactic_absorption": "galactic",
     "BXAFitResult": "bxa_fit",
     "BXAPriorSpec": "bxa_fit",
     "fit_prepared_bxa": "bxa_fit",

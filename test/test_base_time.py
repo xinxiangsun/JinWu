@@ -1,11 +1,11 @@
 """
-Tutorial-style tests for jinwu.core.base and jinwu.core.time
-============================================================
+Tutorial-style tests for jinwu.core.base and jinwu.time
+======================================================
 
 --- 中文说明 ---
 本文件包含两个部分：
   Part 1: jinwu.core.base — 数据基类 (dataclasses) 的构造与默认值测试
-  Part 2: jinwu.core.time — 天文任务时间转换与时间区间工具函数测试
+  Part 2: jinwu.time — 天文任务时间转换与时间区间工具函数测试
 
 每个测试函数包含中英双语 docstring 和行内注释，可作为 API 教程阅读。
 所有测试可直接运行：
@@ -15,7 +15,7 @@ Tutorial-style tests for jinwu.core.base and jinwu.core.time
 This file has two parts:
   Part 1: jinwu.core.base — construction and default-value tests for data
           container dataclasses
-  Part 2: jinwu.core.time — mission time conversion and interval utility tests
+  Part 2: jinwu.time — mission time conversion and interval utility tests
 
 Every test function has bilingual (Chinese+English) docstrings and inline
 comments and can be read as an API tutorial.  Run with:
@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import warnings
 from pathlib import Path
+import pickle
 from typing import Any, Dict, List
 
 import numpy as np
@@ -688,7 +689,7 @@ class TestEventDataBase:
 try:
     from astropy.time import Time
 
-    from jinwu.core.time import (
+    from jinwu.time import (
         TimeFermi,
         TimeEP,
         TimeLEIA,
@@ -714,6 +715,17 @@ try:
     _ASTROPY_AVAILABLE = True
 except ImportError:
     _ASTROPY_AVAILABLE = False
+
+
+@pytest.mark.skipif(not _ASTROPY_AVAILABLE, reason="astropy required")
+def test_legacy_time_module_and_mission_format_pickle():
+    import jinwu.core.time as legacy_time
+    import jinwu.time as current_time
+    from jinwu.core import time as exported_time
+
+    assert legacy_time is exported_time is current_time
+    assert Path(legacy_time.__file__).parent.name == "jinwu"
+    assert pickle.loads(b"cjinwu.core.time\nTimeEP\n.") is current_time.TimeEP
 
 
 # 标记：若 astropy 不可用则跳过所有时间测试
@@ -1239,12 +1251,12 @@ class TestCompareTimeIntervals:
 
 
 # =============================================================================
-# plot_time_intervals — 绘制时间段图（不保存文件）
+# plot_time_intervals — 绘制时间段图
 # =============================================================================
 
 @pytest.mark.skipif(not _ASTROPY_AVAILABLE, reason="astropy required")
 class TestPlotTimeIntervals:
-    """测试 plot_time_intervals 函数（生成图形，不保存文件）。"""
+    """测试 plot_time_intervals 函数。"""
 
     def test_plot_basic(self):
         """基本绘图：两个区间。  Basic plot with two intervals."""
@@ -1292,7 +1304,7 @@ class TestPlotTimeIntervals:
         import matplotlib.pyplot as plt
         plt.close(fig)
 
-    def test_plot_single_axis(self):
+    def test_plot_single_axis(self, tmp_path):
         """仅显示 UTC 轴。  Only UTC axis."""
         import matplotlib
         matplotlib.use("Agg")
@@ -1301,8 +1313,10 @@ class TestPlotTimeIntervals:
             {"name": "A", "start": Time(0.0, format="grid"),
              "end": Time(100.0, format="grid")},
         ]
-        fig = plot_time_intervals(intervals, show_utc=True, show_relative=False)
+        output = tmp_path / "time-intervals.png"
+        fig = plot_time_intervals(intervals, show_utc=True, show_relative=False, save_path=output)
         assert fig is not None
+        assert output.read_bytes().startswith(b"\x89PNG\r\n\x1a\n")
         import matplotlib.pyplot as plt
         plt.close(fig)
 

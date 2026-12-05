@@ -6,7 +6,7 @@ from typing import Any, ClassVar, Dict, Literal, Optional, Tuple, TYPE_CHECKING
 import numpy as np
 
 from jinwu.ogip.validation import OgipResponseBase, OgipSpectrumBase, OgipTimeSeriesBase
-from jinwu.core.time import Time
+from jinwu.time import Time
 
 if TYPE_CHECKING:
     from jinwu.integrations.xselect import XSelectSession

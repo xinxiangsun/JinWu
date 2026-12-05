@@ -9,7 +9,7 @@ from pathlib import Path
 
 import numpy as np
 
-from jinwu.core.gti import merge_gti
+from jinwu.gti import merge_gti
 
 
 LIGHTCURVE_MODELS = ("powerlaw", "broken_powerlaw", "smoothly_broken_powerlaw")

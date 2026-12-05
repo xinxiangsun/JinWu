@@ -220,7 +220,7 @@ def _mission_timezero_object(telescop: Optional[str], timezero: float, *, allow_
     A fallback interpretation does not prove the input is Unix; callers verify metadata."""
     if telescop is None:
         return None
-    from jinwu.core.time import Time, time_from_mission_seconds
+    from jinwu.time import Time, time_from_mission_seconds
 
     mission_time = time_from_mission_seconds(telescop, timezero)
     if mission_time is not None:

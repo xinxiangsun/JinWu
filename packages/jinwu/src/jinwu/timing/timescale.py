@@ -682,7 +682,7 @@ def txx(
     perc = np.unique(np.r_[requested, .5, .9])
     fractions = np.column_stack(((1-perc)/2, (1+perc)/2)).ravel()
     src, bkg, alpha = _txx54_convert_event_inputs(lc_src, background, alpha, evt_binsize=evt_binsize)
-    from jinwu.core.gti import merge_gti
+    from jinwu.gti import merge_gti
 
     def bounds(evt):
         gs, ge = np.asarray(evt['gti_start'], float), np.asarray(evt['gti_stop'], float)

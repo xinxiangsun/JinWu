@@ -1,5 +1,7 @@
 """Offline contracts for GBM subthreshold search and empirical calibration."""
 from dataclasses import replace
+from hashlib import sha256
+from inspect import getfile
 from pathlib import Path
 from types import SimpleNamespace
 import json
@@ -272,10 +274,16 @@ def test_prepared_roundtrip_and_pipeline_code_dependencies(tmp_path):
     restored = PreparedSearchData.open(path)
     assert restored.detectors == ("n0",) and np.array_equal(restored.counts, prepared.counts)
     pipe = GBMTargetedSearchPipeline(job(tmp_path))
+    from jinwu.core.time import TimeFermi
+
+    time_source = Path(getfile(TimeFermi))
     for stage in pipe.stages:
         paths = pipe.stage_code_dependencies(stage)
         assert all(p.is_file() for p in paths)
         assert any(p.name == "likelihood.py" for p in paths)
+        assert time_source in paths
+    contract = pipe._contract({"preflight": SimpleNamespace(data={"templates": {}, "versions": {}})})
+    assert contract["time_code_sha256"] == sha256(time_source.read_bytes()).hexdigest()
 
 
 def test_likelihood_matches_attributed_kernel_and_detects_injection():

@@ -21,7 +21,7 @@ from jinwu.core.config import ExecutionConfig, FitConfig
 from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline
 from jinwu.core.provenance import jsonable, write_json
 from jinwu.spectral.spectrum_prep import PreparedSpectrum
-from jinwu.core.time import Time
+from jinwu.time import Time
 
 __all__ = [
     "SpectralObservation", "LightcurveProduct", "SourceAnalysisInput",
@@ -130,13 +130,15 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
         return tuple(dict.fromkeys(paths))
 
     def stage_code_dependencies(self, stage):
-        from jinwu import core
+        from jinwu import core, time
+
+        from .pipeline import module_source_path
 
         root = Path(core.__file__).parent
         return tuple(root / name for name in (
             "source_analysis.py", "fit.py", "temporal_fit.py", "plot.py", "plotstyle.py", "plotpanel.py",
-            "spectrum_prep.py", "config.py", "products.py", "time.py", "pipeline.py", "xspec_session.py",
-        ))
+            "spectrum_prep.py", "config.py", "products.py", "pipeline.py", "xspec_session.py",
+        )) + (module_source_path(time),)
 
     @staticmethod
     def runtime_versions(spectral: bool) -> dict:

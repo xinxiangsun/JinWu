@@ -31,7 +31,8 @@ from jinwu.ogip.data import EventData, PhaData, LightcurveData
 from jinwu.ogip.io import read_evt
 from jinwu.ftools import region as regionmod
 from jinwu.ftools import ftselect as exprmod
-from jinwu.core import gti as gtimod
+from jinwu import gti as gtimod
+from jinwu.ogip.operations import estimate_exposure_from_eventdata
 from jinwu.ftools import xselect_mdb
 # ftools: local pure-Python replacements for common HEASOFT utilities
 from jinwu import ftools
@@ -1949,7 +1950,7 @@ def accumulate_spectrum_from_events(ev: EventData, *, channel_col: str = 'pi',
         # empty spectrum
         channels = np.array([], dtype=int)
         counts = np.array([], dtype=float)
-        exposure = gtimod.estimate_exposure_from_eventdata(ev)
+        exposure = estimate_exposure_from_eventdata(ev)
         return PhaData(path=ev.path, channels=channels, counts=counts,
                    stat_err=None, exposure=exposure, backscal=None, areascal=None,
                    quality=None, grouping=None, ebounds=None, header=ev.header, meta=ev.meta,
@@ -1977,7 +1978,7 @@ def accumulate_spectrum_from_events(ev: EventData, *, channel_col: str = 'pi',
 
     # poisson stat error (sqrt) as default
     stat_err = np.sqrt(counts.astype(float))
-    exposure = gtimod.estimate_exposure_from_eventdata(ev)
+    exposure = estimate_exposure_from_eventdata(ev)
 
     pha = PhaData(
         path=ev.path,

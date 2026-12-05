@@ -9,9 +9,9 @@ import warnings
 import numpy as np
 from astropy.stats import bayesian_blocks
 
-from jinwu.core import gti as gtimod
+from jinwu import gti as gtimod
 from jinwu.statistics.significance import li_ma_snr
-from jinwu.core.time import Time, TimeDelta
+from jinwu.time import Time, TimeDelta
 from jinwu.core.utils import positive_scalar_or_none as _alpha_scalar_or_none
 
 if TYPE_CHECKING:

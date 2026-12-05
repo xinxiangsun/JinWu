@@ -498,7 +498,7 @@ class LightcurveData(LightcurveDataBase):
     def get_time_object(self, index: Optional[int] = None) -> Optional[Any]:
         if self.timezero_obj is None:
             return None
-        from jinwu.core.time import TimeDelta
+        from jinwu.time import TimeDelta
 
         # timezero_obj already represents the first retained sample in UTC.
         # Adding absolute_time would apply the MET timezero a second time.
