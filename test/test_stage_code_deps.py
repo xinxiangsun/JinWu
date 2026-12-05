@@ -201,3 +201,40 @@ def test_invalid_stage_graph_fails_before_outputs(tmp_path, stages, until, error
 def test_factory_registry_rejects_non_pipeline():
     with pytest.raises(TypeError, match="class with a run method"):
         register_pipeline("test.manifest_helper")(lambda: None)
+
+
+def test_legacy_spectral_stage_tracks_shared_xspec_implementation(tmp_path, monkeypatch):
+    from jinwu.workflows import dependencies
+
+    monkeypatch.setattr(dependencies, "_PACKAGE", tmp_path)
+    fit = tmp_path / "core" / "fit.py"
+    io = tmp_path / "core" / "io.py"
+    prepare = tmp_path / "integrations" / "xspec" / "prepare.py"
+    sources = dependencies.code_dependency_files([fit, io])
+    assert prepare in sources
+    for source in sources:
+        source.parent.mkdir(parents=True, exist_ok=True)
+        source.write_text("version = 1\n")
+
+    def fingerprint(path):
+        job = SimpleNamespace(stage_code_dependencies=lambda stage: [path])
+        return InstrumentPipeline._stage_code_fingerprint(job, PipelineStage("check"))
+
+    before_fit, before_io = fingerprint(fit), fingerprint(io)
+    prepare.write_text("version = 2\n")
+    assert fingerprint(fit) != before_fit
+    assert fingerprint(io) == before_io
+
+
+def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
+    from jinwu.workflows.dependencies import code_dependency_files
+
+    sources = {
+        stage.name: {path.parts[-2:] for path in code_dependency_files(
+            WXTPointingPipeline.stage_code_dependencies(None, stage)
+        )}
+        for stage in WXTPointingPipeline.stages
+    }
+    assert ("ogip", "bins.py") in sources["duration"]
+    assert ("xspec", "prepare.py") in sources["fit"]
+    assert ("xspec", "prepare.py") not in sources["discover"]

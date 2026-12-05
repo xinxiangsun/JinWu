@@ -1026,3 +1026,52 @@ def test_fakeit_k_cannot_clear_another_xspec_session(monkeypatch):
             assert not reset.wait(timeout=0.1)
         following_fit.result(timeout=3)
     assert reset.is_set()
+
+
+def test_core_aliases_resolve_to_single_domain_definitions():
+    from jinwu.core import bxa_fit, fit, io, temporal_fit, timescale
+    from jinwu.core.config import WXT
+    from jinwu.core.data import PhaData
+    from jinwu.core.products import render_observation_summary
+    from jinwu.core.upperlimit import rapid_xmm_upper_limit
+    from jinwu.ep import WXT as EPWXT
+    from jinwu.ep.reporting import render_observation_summary as ep_summary
+    from jinwu import ogip, spectral, timing
+    from jinwu.statistics import rapid_xmm_upper_limit as count_limit
+    from jinwu.timing import timescale as timing_module
+
+    from jinwu.spectral import fit as spectral_module
+
+    assert "LightcurveFitter" not in spectral_module.__all__
+    assert fit.LightcurveFitter is timing.LightcurveFitter
+    assert fit.fit_prepared is spectral.fit_prepared
+    assert temporal_fit.fit_binned_lightcurve is timing.fit_binned_lightcurve
+    assert timescale is timing_module
+    assert bxa_fit.fit_prepared_bxa is spectral.fit_prepared_bxa
+    assert io.read_pha is ogip.read_pha
+    assert PhaData is ogip.PhaData
+    assert rapid_xmm_upper_limit is count_limit
+    assert render_observation_summary is ep_summary
+    assert WXT is EPWXT
+
+
+def test_old_upper_limit_config_pickle_resolves_derived_float():
+    import pickle
+
+    from jinwu.core.config import UpperLimitConfig
+
+    # Protocol 0 GLOBAL is the module and class name saved by the 0.3.9 pickle.
+    legacy_type = pickle.loads(b"cjinwu.core.config\n_DerivedAliasFloat\n.")
+    config = UpperLimitConfig()
+    assert type(config.upper_confidence_sigma) is legacy_type
+
+
+def test_legacy_dispatch_patch_restores_canonical_operation():
+    from unittest.mock import patch
+    from jinwu.core import fit as legacy
+    from jinwu.spectral import fit as canonical
+
+    original = canonical.fit_prepared
+    with patch.object(legacy, "fit_prepared") as replacement:
+        assert canonical.fit_prepared is replacement
+    assert canonical.fit_prepared is legacy.fit_prepared is original

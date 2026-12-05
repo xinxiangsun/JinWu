@@ -2,6 +2,7 @@
 
 from importlib import import_module
 import sys
+from types import ModuleType
 
 _SPECTRAL_FIT = import_module("jinwu.spectral.fit")
 _TIMING_PUBLIC = ["FitResult", "LightcurveFitter", "ModelRegistry"]
@@ -78,20 +79,28 @@ _LEGACY_ATTRIBUTES = {
 }
 
 
-def _legacy_attribute(name: str):
-    module = _LEGACY_ATTRIBUTES.get(name)
-    if module is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    return getattr(import_module(module), name)
+__all__ = [*_TIMING_PUBLIC, *_SPECTRAL_FIT.__all__]
+globals().update({name: getattr(_SPECTRAL_FIT, name) for name in _SPECTRAL_FIT.__all__})
 
 
-def _legacy_dir():
-    return sorted(set(vars(_SPECTRAL_FIT)) | _LEGACY_ATTRIBUTES.keys())
+def __getattr__(name: str):
+    owner = _LEGACY_ATTRIBUTES.get(name)
+    if owner is not None:
+        return getattr(import_module(owner), name)
+    return getattr(_SPECTRAL_FIT, name)
 
 
-# Use one module object for both fit paths so callers can still replace a
-# dispatch operation on the legacy module. Resolve old timing names on demand.
-_SPECTRAL_FIT.__getattr__ = _legacy_attribute
-_SPECTRAL_FIT.__dir__ = _legacy_dir
-_SPECTRAL_FIT.__all__ = [*_TIMING_PUBLIC, *_SPECTRAL_FIT.__all__]
-sys.modules[__name__] = _SPECTRAL_FIT
+def __dir__():
+    return sorted(set(globals()) | set(dir(_SPECTRAL_FIT)) | _LEGACY_ATTRIBUTES.keys())
+
+
+class _LegacyFitModule(ModuleType):
+    # Legacy callers patch these dispatch operations while exercising the
+    # public fit workflow. Both import paths must then call the replacement.
+    def __setattr__(self, name, value):
+        if name in _SPECTRAL_FIT.__all__:
+            setattr(_SPECTRAL_FIT, name, value)
+        super().__setattr__(name, value)
+
+
+sys.modules[__name__].__class__ = _LegacyFitModule

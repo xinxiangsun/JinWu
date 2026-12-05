@@ -9,6 +9,7 @@ Submodules:
 
 from __future__ import annotations
 
+from jinwu.core.config import FXT, WXT
 from jinwu.core.instruments import FXTScanner, WXTScanner
 
 from . import fxt, wxt
@@ -18,7 +19,7 @@ from .remote_config import HostProfile, RemoteConfig
 from .transient_analysis import analyze_transient
 from .ta import TAInput, TApipeline, TAPipeline, TAResult, WXTEventInput, combine_ta_flux_rows, save_ta_flux_curve
 
-__all__ = ['wxt', 'fxt', 'FXTScanner', 'WXTScanner', 'TAInput', 'TApipeline', 'TAPipeline', 'TAResult', 'WXTEventInput',
+__all__ = ['wxt', 'fxt', 'WXT', 'FXT', 'FXTScanner', 'WXTScanner', 'TAInput', 'TApipeline', 'TAPipeline', 'TAResult', 'WXTEventInput',
            'combine_ta_flux_rows', 'save_ta_flux_curve',
            'FXTDockerRunner', 'WXTDockerRunner', 'LocalDockerConfig',
            'observe', 'analyze_transient', 'RemoteConfig', 'HostProfile']

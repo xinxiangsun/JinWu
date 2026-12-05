@@ -9,9 +9,9 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
-from jinwu.core.config import instrument
-from jinwu.core.instruments import Catalog, Manifest, SpectrumBundle
-from jinwu.core.heasoft_grouping import ftgrouppha
+from jinwu.instruments.config import instrument
+from jinwu.instruments import Catalog, Manifest, SpectrumBundle
+from jinwu.integrations.heasoft_grouping import ftgrouppha
 
 __all__ = [
     "PreparedSpectrum",
@@ -330,8 +330,8 @@ def _prepared_from_bundle(
             status = "partial"
 
         try:
-            from jinwu.core.io import read_pha, read_rmf, read_arf
-            from jinwu.core.ogip import check_response_compatibility
+            from jinwu.ogip.io import read_pha, read_rmf, read_arf
+            from jinwu.ogip.validation import check_response_compatibility
 
             compatibility = check_response_compatibility(
                 read_pha(grouped_pha), read_rmf(staged_files["RESPFILE"]),
@@ -565,8 +565,8 @@ def prepare_ogip_spectrum(
     """
     import astropy.units as u
     import numpy as np
-    from jinwu.core.io import read_pha, read_rmf, read_arf
-    from jinwu.core.ogip import check_response_compatibility
+    from jinwu.ogip.io import read_pha, read_rmf, read_arf
+    from jinwu.ogip.validation import check_response_compatibility
 
     if not isinstance(energy_range, u.Quantity):
         raise TypeError("energy_range must be a Quantity")

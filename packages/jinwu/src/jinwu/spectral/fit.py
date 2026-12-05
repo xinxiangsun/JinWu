@@ -7,7 +7,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
 
-from jinwu.core.config import FitConfig, get_fit_settings
+from jinwu.core.settings import FitConfig, get_fit_settings
 from jinwu.integrations.xspec.fit import (
     XspecChainParameter,
     XspecChainResult,
@@ -32,7 +32,7 @@ from .model_comparison import (
 )
 
 if TYPE_CHECKING:
-    from jinwu.core.instruments import Catalog
+    from jinwu.instruments import Catalog
 
 __all__ = [
     "XspecChainParameter",
@@ -454,7 +454,7 @@ def fit_xray_models(
 
 
 def _validate_fit_catalogs(catalogs) -> None:
-    from jinwu.core.instruments import Catalog
+    from jinwu.instruments import Catalog
 
     if not catalogs:
         raise TypeError("fit() requires at least one Catalog")
@@ -494,7 +494,7 @@ def _fit_prepare_outdir(catalogs, prepare_outdir: str | Path | None) -> Path | N
 
 
 def _fit_catalog_input(catalogs, *, prepare_outdir: Path | None):
-    from jinwu.core.instruments import Catalog
+    from jinwu.instruments import Catalog
 
     if len(catalogs) == 1:
         return catalogs[0]

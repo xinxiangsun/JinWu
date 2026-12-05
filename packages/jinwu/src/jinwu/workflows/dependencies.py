@@ -12,16 +12,25 @@ _MOVED = {
     "core/bxa_fit.py": "spectral/bxa_fit.py",
     "core/data.py": "ogip/data.py",
     "core/datasets.py": "ogip/datasets.py",
+    "core/docker.py": "integrations/docker.py",
     "core/fit.py": "spectral/fit.py",
+    "core/galactic.py": "physics/galactic.py",
     "core/grouping.py": "ogip/grouping.py",
+    "core/heasoft.py": "integrations/heasoft.py",
+    "core/heasoft_grouping.py": "integrations/heasoft_grouping.py",
+    "core/host.py": "localization/host.py",
     "core/io.py": "ogip/io.py",
     "core/model_comparison.py": "statistics/model_comparison.py",
     "core/ogip.py": "ogip/validation.py",
+    "core/pipeline.py": "workflows/pipeline.py",
     "core/plot.py": "plotting/plot.py",
     "core/plotpanel.py": "plotting/plotpanel.py",
     "core/plotstyle.py": "plotting/plotstyle.py",
+    "core/products.py": "workflows/products.py",
     "core/rebin_rs.py": "timing/rebin_rs.py",
     "core/significance.py": "statistics/significance.py",
+    "core/skymap.py": "localization/skymap.py",
+    "core/source_analysis.py": "workflows/source_analysis.py",
     "core/spectrum_prep.py": "spectral/spectrum_prep.py",
     "core/temporal_fit.py": "timing/temporal_fit.py",
     "core/timescale.py": "timing/timescale.py",
@@ -32,21 +41,87 @@ _MOVED = {
 }
 
 _SHARED = {
-    "core/fit.py": ('timing/fit.py',),
-    "spectral/bxa_fit.py": ('integrations/xspec/prepare.py', 'integrations/xspec/results.py', 'integrations/xspec/products.py', 'integrations/xspec/session.py', 'spectral/model_comparison.py'),
-    "ogip/datasets.py": ('timing/binning.py',),
-    "spectral/fit.py": ('integrations/xspec/fit.py', 'spectral/model_comparison.py'),
-    "integrations/xspec/fit.py": ('integrations/xspec/prepare.py', 'integrations/xspec/results.py', 'integrations/xspec/products.py', 'integrations/xspec/session.py'),
-    "core/ops.py": ('timing/binning.py', 'timing/timescale.py', 'ogip/operations.py', 'integrations/commands.py'),
-    "core/products.py": ('integrations/xspec/products.py',),
-    "timing/rebin_rs.py": ('timing/binning.py',),
-    "spectral/spectrum_prep.py": ('ogip/grouping.py', 'instruments/base.py', 'instruments/ep.py'),
-    "timing/temporal_fit.py": ('timing/fit.py',),
-    "timing/timescale.py": ('timing/binning.py',),
-    "spectral/upperlimit.py": ('statistics/upperlimit.py', 'integrations/xspec/fit.py', 'integrations/xspec/session.py'),
-    "timing/binning.py": ('ogip/bins.py',),
-    "ogip/data.py": ('ogip/bins.py',),
-    "core/utils.py": ('integrations/nhtot.py', 'physics/basic.py', 'timing/trigger.py', 'statistics/significance.py'),
+    "core/fit.py": ("timing/fit.py",),
+    "spectral/bxa_fit.py": (
+        "integrations/xspec/prepare.py",
+        "integrations/xspec/results.py",
+        "integrations/xspec/products.py",
+        "integrations/xspec/session.py",
+        "spectral/model_comparison.py",
+        "core/settings.py",
+    ),
+    "core/config.py": (
+        "core/settings.py",
+        "instruments/config.py",
+    ),
+    "ogip/datasets.py": (
+        "timing/binning.py",
+    ),
+    "spectral/fit.py": (
+        "integrations/xspec/fit.py",
+        "spectral/model_comparison.py",
+        "core/settings.py",
+    ),
+    "integrations/xspec/fit.py": (
+        "integrations/xspec/prepare.py",
+        "integrations/xspec/results.py",
+        "integrations/xspec/products.py",
+        "integrations/xspec/session.py",
+    ),
+    "integrations/heasoft_grouping.py": (
+        "ogip/grouping.py",
+        "integrations/heasoft.py",
+    ),
+    "core/ops.py": (
+        "timing/binning.py",
+        "timing/timescale.py",
+        "ogip/operations.py",
+        "integrations/commands.py",
+    ),
+    "workflows/pipeline.py": (
+        "core/provenance.py",
+    ),
+    "core/products.py": (
+        "instruments/ep_reports.py",
+        "integrations/xspec/products.py",
+    ),
+    "workflows/products.py": (
+        "core/provenance.py",
+        "spectral/parameters.py",
+    ),
+    "timing/rebin_rs.py": (
+        "timing/binning.py",
+    ),
+    "workflows/source_analysis.py": (
+        "core/provenance.py",
+    ),
+    "spectral/spectrum_prep.py": (
+        "ogip/grouping.py",
+        "instruments/base.py",
+        "instruments/ep.py",
+        "integrations/heasoft_grouping.py",
+        "integrations/heasoft.py",
+    ),
+    "timing/temporal_fit.py": (
+        "timing/fit.py",
+    ),
+    "timing/timescale.py": (
+        "timing/binning.py",
+    ),
+    "spectral/upperlimit.py": (
+        "statistics/upperlimit.py",
+        "integrations/xspec/fit.py",
+        "integrations/xspec/session.py",
+    ),
+    "timing/binning.py": ("ogip/bins.py",),
+    "ogip/data.py": ("ogip/bins.py",),
+    "physics/galactic.py": ("integrations/nhtot.py",),
+    "core/utils.py": (
+        "integrations/nhtot.py",
+        "physics/basic.py",
+        "timing/trigger.py",
+        "statistics/significance.py",
+    ),
 }
 
 
