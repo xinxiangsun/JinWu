@@ -31,6 +31,12 @@ jobs:
             echo "Private research or development files are tracked; remove them from the public checkout."
             exit 1
           fi
+      # astro-gdt requires healpy 1.18.x, which builds from source on Python 3.14.
+      - name: Install native libraries for the healpy source build
+        if: matrix.python-version == '3.14'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libhealpix-cxx-dev libsharp-dev libcfitsio-dev
       - name: Install monorepo packages (editable) + pytest
         run: |
           pip install -e packages/jinwu -e packages/jinwu-ep -e packages/jinwu-swift -e packages/jinwu-fermi -e packages/jinwu-gw -e packages/jinwu-gecam -e packages/jinwu-lf pytest

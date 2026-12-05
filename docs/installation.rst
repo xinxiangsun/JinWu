@@ -8,6 +8,11 @@
 各包当前源码版本为 |release|，声明 Python ≥ 3.11，本手册的构建环境为 Python 3.12。
 HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由普通 pip 安装代替。
 
+在 Ubuntu 26.04 的 Python 3.14 环境安装 Fermi 插件时，其依赖
+``astro-gdt`` 使用需要从源码编译的 ``healpy 1.18.x``。先安装
+``libhealpix-cxx-dev``、``libsharp-dev`` 和 ``libcfitsio-dev``，
+再运行 pip。安装后可用 ``python -c "import healpy"`` 检查动态库加载。
+
 当前源码的 ``jinwu[all]`` 包含日常分析依赖。LF 模拟与 Swift 均需显式选装。
 Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift`` 时安装；
 同时需要时可指定 ``jinwu[all,swift]``。该配置将在后续发布版中生效。
