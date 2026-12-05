@@ -897,7 +897,11 @@ class InstrumentConfig:
 
 @register_instrument
 class FXT(InstrumentConfig):
-    """Einstein Probe Follow-up X-ray Telescope."""
+    """Einstein Probe Follow-up X-ray Telescope.
+
+    The nominal instrument range and the default spectral fit range are both
+    0.3–10 keV.
+    """
 
     aliases = ("EP_FXT",)
 

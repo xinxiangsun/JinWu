@@ -59,6 +59,7 @@ from jinwu.core.fit import (
     _prepared_input_dict,
     _prepared_spectrum_key,
     _require_xspec,
+    _set_prepared_parameter_bounds,
     _set_prepared_xspec_links,
     _write_prepared_report,
     _xspec_model_for_group,
@@ -115,6 +116,7 @@ class BXAPriorSpec:
     bounds; per BXA v5 the hard bounds are unified onto them so that
     ``pmin == pbottom`` and ``ptop == pmax``.  When omitted, the parameter's
     existing soft bounds are used (still unified).
+    The starting value must lie within the resulting bounds.
     """
 
     kind: Literal["uniform", "loguniform", "gaussian", "custom"] = "uniform"
@@ -153,9 +155,7 @@ def _unify_soft_bounds(parameter, low=None, high=None) -> tuple[float, float]:
             f"prior bounds for {parameter.name!r} must satisfy high > low; "
             f"got low={bottom!r}, high={top!r}"
         )
-    # value, delta, min=bottom, bottom, top, max=top  (matches fit.py's
-    # _set_prepared_parameter_bounds comma-string form).
-    parameter.values = f"{pval},,{bottom},{bottom},{top},{top}"
+    _set_prepared_parameter_bounds(parameter, pval, bottom, top)
     return bottom, top
 
 
@@ -534,16 +534,16 @@ def fit_prepared_bxa(
             _freeze_prepared_parameters(group_model, frozen_parameters)
         _link_default_prepared_model_groups(group_models)
 
-        # Maximum-likelihood warm start so nested sampling begins near the peak.
+        transformations = resolve_priors(xspec, model, group_models, prior_specs)
+        paramnames = [str(item["name"]) for item in transformations]
+
+        # Warm start within the same bounds used by nested sampling.
         perform_text = _capture_xspec_log(
             xspec,
             output / "fit_prepared_bxa.xspec_perform.tmp.log",
             xspec.Fit.perform,
             warnings_list,
         )
-
-        transformations = resolve_priors(xspec, model, group_models, prior_specs)
-        paramnames = [str(item["name"]) for item in transformations]
 
         solver = bxa.BXASolver(
             transformations, outputfiles_basename=str(chains_dir)

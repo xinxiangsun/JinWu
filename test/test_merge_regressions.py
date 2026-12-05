@@ -27,6 +27,59 @@ from jinwu.ftools.ftgrouppha import group_min_counts
 from jinwu.fermi.gbm.subthreshold import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchPipeline
 
 
+def test_fit_prepared_rejects_photon_index_max_below_initial_value(tmp_path):
+    from jinwu.core.fit import fit_prepared
+
+    with pytest.raises(ValueError, match="photon_index_max must be finite and at least 2"):
+        fit_prepared(None, outdir=tmp_path, photon_index_max=1.5)
+
+
+@pytest.mark.parametrize("initial", [-0.1, 5.1])
+def test_prepared_parameter_rejects_either_limit_before_assignment(initial):
+    from jinwu.core.fit import _set_prepared_parameter_bounds
+
+    original = [2.0, 0.01, -10.0, -9.0, 9.0, 10.0]
+    parameter = SimpleNamespace(name="BreakE", values=original.copy())
+
+    with pytest.raises(ValueError, match=r"BreakE.*\[0, 5\]"):
+        _set_prepared_parameter_bounds(parameter, initial, 0.0, 5.0)
+
+    assert parameter.values == original
+
+
+def test_bxa_prior_rejects_limits_excluding_current_value():
+    from jinwu.core.bxa_fit import _unify_soft_bounds
+
+    original = [2.0, 0.01, -3.0, -2.0, 9.0, 10.0]
+    parameter = SimpleNamespace(name="PhoIndex", values=original.copy())
+
+    with pytest.raises(ValueError, match=r"PhoIndex.*\[3, 9\]"):
+        _unify_soft_bounds(parameter, low=3.0)
+
+    assert parameter.values == original
+
+
+@pytest.mark.heasoft
+@pytest.mark.parametrize("component_name", ["powerlaw", "zpowerlw"])
+@pytest.mark.parametrize("upper", [2.0, 9.0, 20.0])
+def test_prepared_photon_index_bounds_in_xspec(component_name, upper):
+    xspec = pytest.importorskip("xspec")
+    from jinwu.core.fit import _configure_prepared_model
+
+    xspec.AllModels.clear()
+    try:
+        model = xspec.Model(component_name)
+        _configure_prepared_model(
+            model, model_name=component_name, emin=0.5, emax=10.0, redshift=0.0,
+            galactic_nh_1e22=None, freeze_galactic_nh=True, photon_index_max=upper,
+        )
+        initial, _, hard_low, soft_low, soft_high, hard_high = getattr(model, component_name).PhoIndex.values
+        assert initial == 2.0
+        assert (hard_low, soft_low, soft_high, hard_high) == pytest.approx((0.0, 0.0, upper, upper))
+    finally:
+        xspec.AllModels.clear()
+
+
 def test_prepare_spectrum_replaces_stale_ancillary_link(tmp_path):
     old_source = tmp_path / "old" / "response.rmf"
     current_source = tmp_path / "current" / "response.rmf"

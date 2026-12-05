@@ -28,8 +28,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from jinwu.core.pipeline import InstrumentPipeline, PipelineStage
-from jinwu.ep.wxt.pipeline import WXTPointingPipeline
+from jinwu.core.config import WXT
+from jinwu.core.pipeline import InstrumentPipeline, PipelineStage, pipeline
+from jinwu.ep.wxt.pipeline import WXTPointingInput, WXTPointingPipeline
 from jinwu.swift.bat.survey import BATSurveyPipeline
 from jinwu.swift.grb.pipeline import SwiftGRBPipeline
 
@@ -61,6 +62,12 @@ def test_all_declared_code_dependencies_exist(cls):
 # =============================================================================
 # Part 2 — WXT 声明完整性
 # =============================================================================
+
+def test_wxt_factory_constructs_pointing_pipeline(tmp_path):
+    inputs = WXTPointingInput(root=tmp_path, target_id="test", ra_deg=1.0, dec_deg=2.0)
+
+    assert isinstance(pipeline(WXT(), inputs), WXTPointingPipeline)
+
 
 def test_wxt_fit_stage_declares_full_algorithm_chain():
     """fit 阶段必须登记实际执行路径上的核心模块（含延迟导入）。"""

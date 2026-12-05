@@ -1349,7 +1349,6 @@ def _time_reference_provenance(
     return result
 
 
-@register_pipeline("ep.wxt.pointing")
 def build_wxt_spectrum_manifest(
     *,
     source: Path,
@@ -1380,6 +1379,7 @@ def build_wxt_spectrum_manifest(
     )
 
 
+@register_pipeline("ep.wxt.pointing")
 class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult]):
     """Normal-pointing WXT workflow with explicit region review."""
 
