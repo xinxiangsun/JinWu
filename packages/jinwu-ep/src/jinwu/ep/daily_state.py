@@ -3,6 +3,7 @@
 from contextlib import contextmanager
 import fcntl
 import json
+from jinwu.core import pipeline as pipeline_module
 from jinwu.core.products import collect_runtime_environment, jsonable, sha256_file, write_json
 
 
@@ -34,6 +35,9 @@ def run_product_stage(destination, *, inputs, code, settings, report_name, opera
     execution. Scientific review flags may accompany completed products.
     """
     manifest = destination.parent / ".observation" / f"{destination.name}-stage.json"
+    # Base releases preceding the domain split already declare the defining files.
+    if hasattr(pipeline_module, "code_dependency_files"):
+        code = pipeline_module.code_dependency_files(code)
     signature = {
         "inputs": {str(path): sha256_file(path) for path in inputs},
         "code": {str(path): sha256_file(path) for path in code},

@@ -16,6 +16,7 @@ import tempfile
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Iterator, Mapping, Protocol, TypeVar
 
 from .products import jsonable as _jsonable
+from jinwu.workflows.dependencies import code_dependency_files
 
 if TYPE_CHECKING:
     from .config import ExecutionConfig
@@ -487,7 +488,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         Require actual files or raise RuntimeError. Empty dependencies still yield a
         deterministic hash. Full bytes, including comments, determine invalidation."""
         files = []
-        for path in self.stage_code_dependencies(stage):
+        for path in code_dependency_files(self.stage_code_dependencies(stage)):
             resolved = Path(path).expanduser().resolve()
             if not resolved.is_file():
                 # 缺失时静默写 sha256=None 会让指纹退化为常量、代码改动

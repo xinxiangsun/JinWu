@@ -1,0 +1,581 @@
+"""Extract PyXspec results, parameter intervals and fit diagnostics."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any, Sequence
+
+import numpy as np
+
+from .prepare import _cflux_source_components
+from .session import _require_xspec
+
+
+def _xspec_spectrum_counts(spectra: Sequence[Any], warnings_list: list[str]) -> tuple[float | None, float | None]:
+    source_counts = 0.0
+    background_counts = 0.0
+    source_seen = False
+    background_seen = False
+
+    for spectrum in spectra:
+        try:
+            source_counts += float(np.sum(spectrum.values)) * float(spectrum.exposure)
+            source_seen = True
+        except (AttributeError, TypeError, ValueError):
+            warnings_list.append("Could not calculate source counts for one XSPEC spectrum.")
+
+        try:
+            background = spectrum.background
+        except Exception:
+            background = None
+
+        if background is None:
+            continue
+
+        try:
+            background_counts += float(np.sum(background.values)) * float(background.exposure)
+            background_seen = True
+        except (AttributeError, TypeError, ValueError):
+            warnings_list.append("Could not calculate background counts for one XSPEC spectrum.")
+
+    return (
+        source_counts if source_seen else None,
+        background_counts if background_seen else None,
+    )
+
+
+def _xspec_fit_value(value) -> float | None:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _xspec_fit_dof(value) -> int | None:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+# 方法：调用 XSPEC 内置 MCMC（chain 命令）对当前全部自由参数采样：algorithm='gw' 为 XSPEC 默认的 Goodman-Weare 仿射不变集成采样器（多游走者）、'mh' 为 Metropolis-Hastings；burn/runLength/walkers 默认值与 XSPEC 一致（walkers=10、gw）
+# 参考：Goodman & Weare 2010, Commun. Appl. Math. Comput. Sci. 5, 65（GW 集成采样）；XSPEC manual chain 命令；本地 HEASoft 6.37 源码 Xspec/src/XSUser/Handler/xsChain.cxx:41,47（默认 walkers=10、type='gw'）与 636-641（mh=Metropolis-Hastings / gw=Goodman-Weare）
+
+
+# 方法：XSPEC 误差搜索的 9 位状态串按位（bit0=1, bit1=2, ..., bit8=256）对应九种异常，'T' 置位、全 'F' 表示搜索未报异常；从未计算时初始值即 "FFFFFFFFF"
+# 参考：本地 HEASoft 6.37 源码 Xspec/src/XSFit/Fit/FitErrorCalc.h:55（ErrorCalcCodes: NEWMIN=1..TOOLARGE=256）与 FitErrorCalc.cxx errCodeToString；Fit.cxx:1264（TOOLARGE=约化卡方超上限拒绝误差计算）；ModParam.cxx:51（初始 "FFFFFFFFF"）
+#: XSPEC 九位误差状态串各位的含义（tclout error / Parameter.error[2]）。
+#: 每位 T 表示该异常发生，全 'F' 表示搜索本身未报异常。
+_XSPEC_ERROR_STATUS_FLAGS: tuple[str, ...] = (
+    "new minimum found",
+    "non-monotonicity detected",
+    "minimization may have run into problem",
+    "hit hard lower limit",
+    "hit hard upper limit",
+    "parameter was frozen",
+    "search failed in -ve direction",
+    "search failed in +ve direction",
+    "reduced chi-squared too high",
+)
+
+
+def _decode_xspec_error_status(status: str) -> list[str]:
+    """把 XSPEC 九位误差状态串解码为触发异常的原因列表。"""
+    reasons: list[str] = []
+    for index, flag in enumerate(_XSPEC_ERROR_STATUS_FLAGS):
+        if index < len(status) and status[index].upper() == "T":
+            reasons.append(flag)
+    return reasons
+
+
+# 方法：区分"轮廓误差从未计算"与"真实轮廓区间"——HEASoft 6.36+ 未运行 error 时 PyXspec Parameter.error 返回数值哨兵 (0.0, 0.0) 且状态串 'FFFFFFFFF'（ModParam 初始化 m_emn=m_epo=0），旧版哨兵为 (2v, 2v)；真实区间取 |bound-value|（非对称）
+# 参考：本地 HEASoft 6.37 源码 Xspec/src/XSModel/Parameter/ModParam.cxx:47-65（m_epo(0.)/m_emn(0.) 初始化）；Xspec/src/XSUser/Python/xspec/parameter.py:_getError（getParTuple 索引 6-8 = 下界,上界,状态串）
+def _classify_parameter_error(param, param_val: float, *, errors_computed: bool = True) -> tuple[dict[str, Any], str]:
+    """读取 PyXspec ``Parameter.error`` 三元组并按参数归类误差状态。
+
+    PyXspec 返回 ``(lower_bound, upper_bound, status_code_string)``。
+    实测（HEASOFT 6.36 / PyXspec）：误差从未计算时三元组为
+    ``(0.0, 0.0, 'FFFFFFFFF')``——状态串与成功时相同，因此必须同时
+    检查数值哨兵；旧版 PyXspec 的未计算哨兵为 ``(2v, 2v)``，同样检测。
+    ``errors_computed=False``（error 命令未执行或整体失败）时跳过读取，
+    直接标记 ``uncomputed``——命令级失败意味着任何逐参数数值都不可信。
+
+    返回 ``(写入参数字典的字段, 报告文本后缀)``。
+    """
+    if not errors_computed:
+        return {"error_status": "uncomputed"}, " (profile error not computed)"
+
+    status = ""
+    try:
+        raw = param.error
+        err_lo_raw = float(raw[0])
+        err_hi_raw = float(raw[1])
+        status = str(raw[2]) if len(raw) > 2 else ""
+    except Exception as exc:
+        return (
+            {"error_status": "unavailable", "error_reason": str(exc)},
+            " (error unavailable)",
+        )
+
+    base_fields = {"xspec_error_status": status}
+    reasons = _decode_xspec_error_status(status)
+
+    # 数值哨兵：从未跑过 error 命令时边界为 (0, 0)（新版）或 (2v, 2v)（旧版）。
+    uncomputed_sentinel = (
+        (err_lo_raw == 0.0 and err_hi_raw == 0.0)
+        or (
+            param_val != 0.0
+            and math.isclose(err_lo_raw, 2.0 * param_val, rel_tol=1e-12, abs_tol=0.0)
+            and math.isclose(err_hi_raw, 2.0 * param_val, rel_tol=1e-12, abs_tol=0.0)
+        )
+    )
+    if uncomputed_sentinel:
+        fields = dict(base_fields, error_status="uncomputed")
+        if reasons:
+            fields["error_reasons"] = reasons
+        return fields, " (profile error not computed)"
+
+    err_lo = abs(err_lo_raw - param_val)
+    err_hi = abs(err_hi_raw - param_val)
+    if not all(math.isfinite(value) and value >= 0.0 for value in (err_lo, err_hi)):
+        return (
+            dict(base_fields, error_status="failed", error_reasons=reasons or ["non-finite bounds"]),
+            " (profile error failed)",
+        )
+
+    if reasons:
+        # 触硬边界时数值仍可用（搜索停在硬限上），保留数值并标注。
+        if all(reason in ("hit hard lower limit", "hit hard upper limit", "new minimum found") for reason in reasons):
+            fields = dict(
+                base_fields,
+                error_status="boundary",
+                error_lo=err_lo,
+                error_hi=err_hi,
+                error_reasons=reasons,
+            )
+            return fields, f" (-{err_lo:.4g}, +{err_hi:.4g}) (profile interval at hard limit)"
+
+        fields = dict(base_fields, error_status="failed", error_reasons=reasons)
+        return fields, f" (profile error failed: {'; '.join(reasons)})"
+
+    return (
+        dict(base_fields, error_status="ok", error_lo=err_lo, error_hi=err_hi),
+        f" (-{err_lo:.4g}, +{err_hi:.4g}) (profile interval)",
+    )
+
+
+def _generate_xspec_result(
+    model,
+    spectrum,
+    *,
+    flux_range_keV: tuple[float, float] | None = None,
+    warnings_list: list[str] | None = None,
+    errors_computed: bool = True,
+) -> dict:
+    """
+    根据XSPEC模型和光谱自动生成结果字典
+
+    参数:
+        model: XSPEC模型对象
+        spectrum: XSPEC光谱对象
+        warnings_list: 组件级异常会追加到该列表（而非静默吞掉）
+        errors_computed: error 命令是否成功完成；False 时所有自由参数
+            标记为 ``uncomputed``，不读取任何误差数值
+
+    返回:
+        包含模型参数、flux、rate等信息的字典
+    """
+    xspec = _require_xspec()
+
+    def warn(component: str, exc: Exception) -> None:
+        message = f"XSPEC {component} unavailable: {type(exc).__name__}: {exc}"
+        if warnings_list is not None:
+            warnings_list.append(message)
+        else:
+            import warnings
+            warnings.warn(message, RuntimeWarning, stacklevel=2)
+
+    lines = []
+    result = {}
+    result['model'] = model.expression
+
+    result['parameters'] = {}
+    lines.append(f"Model: {model.expression}")
+
+    processed_params = set()
+
+    for comp_name in model.componentNames:
+        try:
+            comp = getattr(model, comp_name)
+        except Exception as exc:
+            message = f"parameter extraction failed for component {comp_name}: {exc}"
+            if warnings_list is None:
+                warnings_list = []
+            warnings_list.append(message)
+            continue
+
+        for param_name in comp.parameterNames:
+            param_key = f"{comp_name}.{param_name}"
+            if param_key in processed_params:
+                continue
+            processed_params.add(param_key)
+
+            param = getattr(comp, param_name)
+            param_val = param.values[0]
+
+            param_dict = {
+                'value': param_val,
+                'frozen': bool(param.frozen),
+                'index': _model_parameter_index(model, param),
+                'link': str(getattr(param, "link", "") or ""),
+            }
+            lower = getattr(param, "min", None)
+            upper = getattr(param, "max", None)
+            parameter_values = getattr(param, "values", ())
+            if lower is None and len(parameter_values) >= 6:
+                lower = parameter_values[2]
+            if upper is None and len(parameter_values) >= 6:
+                upper = parameter_values[5]
+            if lower is not None:
+                param_dict["min"] = float(lower)
+            if upper is not None:
+                param_dict["max"] = float(upper)
+
+            if not param.frozen:
+                error_fields, error_note = _classify_parameter_error(
+                    param, param_val, errors_computed=errors_computed
+                )
+                param_dict.update(error_fields)
+                lines.append(f"{comp_name}.{param_name}: {param_val:.4f}{error_note}")
+            else:
+                lines.append(f"{comp_name}.{param_name}: {param_val:.4f} (fixed)")
+
+            result['parameters'][param_key] = param_dict
+
+    try:
+        if hasattr(model, 'cflux'):
+            emin = model.cflux.Emin.values[0]
+            emax = model.cflux.Emax.values[0]
+        elif flux_range_keV is not None:
+            emin, emax = flux_range_keV
+        else:
+            raise ValueError("No flux energy range is defined")
+        xspec.AllModels.calcFlux(f"{emin} {emax}")
+        flux_erg = float(spectrum.flux[0])
+        flux_photons = float(spectrum.flux[3])
+    except Exception as exc:
+        warn("flux", exc)
+        flux_erg = None
+        flux_photons = None
+        emin = None
+        emax = None
+
+    result['flux_abs'] = {
+        'erg_cm2_s': flux_erg,
+        'photons_cm2_s': flux_photons,
+        'energy_range_keV': (emin, emax) if emin is not None and emax is not None else None,
+    }
+    if hasattr(model, "cflux"):
+        _cflux_source_components(model, model.expression)
+        flux_parameter = result["parameters"].get("cflux.lg10Flux", {})
+        log_flux = flux_parameter.get("value")
+        unabsorbed = 10.0 ** float(log_flux) if log_flux is not None else None
+        error_lo, error_hi = flux_parameter.get("error_lo"), flux_parameter.get("error_hi")
+        result["flux_unabs"] = {
+            "erg_cm2_s": unabsorbed,
+            "error_lo": None if error_lo is None else unabsorbed - 10.0 ** (float(log_flux) - float(error_lo)),
+            "error_hi": None if error_hi is None else 10.0 ** (float(log_flux) + float(error_hi)) - unabsorbed,
+            "energy_range_keV": (model.cflux.Emin.values[0], model.cflux.Emax.values[0]),
+            "frame": "observer",
+            "definition": "flux of the additive spectrum enclosed by cflux; absorption outside cflux removed",
+            "error_status": flux_parameter.get("error_status", "fixed" if flux_parameter.get("frozen") else "unavailable"),
+        }
+
+    if flux_erg is not None and emin is not None and emax is not None:
+        lines.append(f"Absorbed Flux ({emin:.1f}-{emax:.1f} keV): {flux_erg:.4e} erg/cm²/s")
+        lines.append(f"Absorbed Photon Flux ({emin:.1f}-{emax:.1f} keV): {flux_photons:.4e} photons/cm²/s")
+
+    try:
+        rate = float(spectrum.rate[0])
+        rate_err = float(spectrum.rate[1]) if len(spectrum.rate) > 1 else None
+    except Exception as exc:
+        warn("rate", exc)
+        rate = None
+        rate_err = None
+
+    result['rate'] = {
+        'value': rate,
+        'error': rate_err
+    }
+
+    if rate is not None:
+        if rate_err is not None:
+            lines.append(f"Rate: {rate:.4f} ± {rate_err:.4f} cts/s")
+        else:
+            lines.append(f"Rate: {rate:.4f} cts/s")
+
+    exposure = spectrum.exposure if hasattr(spectrum, 'exposure') else None
+
+    if rate is not None and rate > 0 and flux_erg is not None and flux_erg > 0:
+        try:
+            conv_factor = 10**model.cflux.lg10Flux.values[0] / rate
+        except Exception as exc:
+            warn("conversion factor", exc)
+            conv_factor = None
+    else:
+        conv_factor = None
+    photon_counts = rate * exposure if rate is not None and exposure is not None else None
+    result['conversion'] = {
+        'exposure_s': exposure,
+        'erg_per_count': conv_factor,
+        'counts': photon_counts,
+        'total_counts': photon_counts,
+    }
+
+    if exposure is not None:
+        lines.append(f"Exposure: {exposure:.1f} s")
+
+    if conv_factor is not None:
+        lines.append(f"Conversion factor: {conv_factor:.4e} erg/cm²/s per cts/s")
+    if photon_counts is not None:
+        lines.append(f"Total counts: {photon_counts:.2f} counts")
+
+    try:
+        statistic = xspec.Fit.statistic
+        dof = xspec.Fit.dof
+        stat_method = xspec.Fit.statMethod
+    except Exception as exc:
+        warn("fit statistics", exc)
+        result['statistics'] = {}
+    else:
+        statdof = statistic / dof if dof > 0 else None
+        stat_text = f"Stat/dof: {stat_method}={statistic:.2f}/{dof}"
+        lines.append(f"{stat_text}={statdof:.2f}" if statdof is not None else stat_text)
+
+        null_prob = None
+        if dof > 0:
+            try:
+                probability = float(xspec.Fit.nullhyp)
+                if not 0 <= probability <= 1:
+                    raise ValueError(f"invalid probability {probability}")
+            except Exception as exc:
+                warn("null hypothesis probability", exc)
+            else:
+                null_prob = probability
+                lines.append(f"Null hypothesis probability: {null_prob:.4f}")
+
+        result['statistics'] = {
+            'method': stat_method,
+            'value': statistic,
+            'dof': dof,
+            'reduced': statdof,
+            'null_hypothesis_probability': null_prob,
+        }
+
+    result['text'] = "\n".join(lines)
+
+    return result
+
+
+def _count_free_xspec_parameters(models: Sequence[Any]) -> int:
+    """Count thawed, unlinked XSPEC parameters across data groups."""
+    count = 0
+    for model in models:
+        for component_name in getattr(model, "componentNames", ()):
+            component = getattr(model, component_name, None)
+            if component is None:
+                continue
+            for parameter_name in getattr(component, "parameterNames", ()):
+                parameter = getattr(component, parameter_name, None)
+                if parameter is None or bool(getattr(parameter, "frozen", False)):
+                    continue
+                if str(getattr(parameter, "link", "") or "").strip():
+                    continue
+                count += 1
+    return count
+
+
+def _model_parameter_index(model, parameter) -> int:
+    start = getattr(model, "startParIndex", None)
+    index = int(parameter.index)
+    if start in (None, 1):
+        return index
+    return int(start) + index - 1
+
+
+def _prepared_error_parameters(
+    model,
+    models=None,
+    *,
+    delta_stat: float = 1.0,
+) -> str:
+    # Cover every independently fitted parameter, including repeated components
+    # and the separate shapes of time bins. Linked parameters are not new DOFs.
+    parameter_indices = []
+    for group_model in models or [model]:
+        for component_name in group_model.componentNames:
+            component = getattr(group_model, component_name, None)
+            if component is None:
+                continue
+            for name in component.parameterNames:
+                parameter = getattr(component, name)
+                if not parameter.frozen and not str(parameter.link or "").strip():
+                    parameter_indices.append(str(_model_parameter_index(group_model, parameter)))
+    prefix = repr(float(delta_stat))
+    return " ".join((prefix, *parameter_indices)) if parameter_indices else ""
+
+
+# 方法：XSPEC error 命令的单参数轮廓（profile）置信区间：Δstat=stat(θ)-stat_min 达到阈值处即区间端点；关键式：Δ=1.0 对应单参数 1σ/68.3%（置信度 0.682689492137=erf(1/√2)），Δ=2.706 对应 90%（χ²1 分布上分位数），3σ 对应 Δ=9.0
+# 参考：Cash 1979, ApJ 228, 939；Baker & Cousins 1984, Nucl. Instrum. Methods Phys. Res. A 221, 437（2ΔlnL↔χ² 等价）；XSPEC manual "Fits and Confidence Intervals"/error 命令（2.706→单参数 90%）
+def _profile_error_metadata(delta_stat: float) -> dict[str, Any]:
+    """Describe the one-parameter XSPEC profile interval for ``delta_stat``."""
+
+    try:
+        value = float(delta_stat)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("error_delta_stat must be finite and positive") from exc
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError("error_delta_stat must be finite and positive")
+    metadata: dict[str, Any] = {
+        "error_delta_stat": value,
+        "profile_error_kind": "single_parameter_profile",
+        "profile_confidence": None,
+        "profile_sigma": None,
+        "profile_error_label": f"single-parameter profile (delta statistic={value:g})",
+    }
+    if math.isclose(value, 1.0, rel_tol=0.0, abs_tol=1e-9):
+        metadata.update(
+            {
+                "profile_confidence": 0.682689492137,
+                "profile_sigma": 1.0,
+                "profile_error_label": "single-parameter profile 1 sigma (68.3%)",
+            }
+        )
+    elif math.isclose(value, 2.706, rel_tol=0.0, abs_tol=1e-6):
+        metadata.update(
+            {
+                "profile_confidence": 0.90,
+                "profile_error_label": "single-parameter profile 90%",
+            }
+        )
+    return metadata
+
+
+def _capture_xspec_log(xspec, path: Path, action, warnings_list: list[str]) -> str:
+    """执行 XSPEC 动作并捕获其日志文本。
+
+    成功路径：读完日志后删除临时文件。
+    失败路径：保留临时文件（供 ``_write_xray_failure_log`` 收集转录），
+    由调用方决定如何消费后清理。
+    """
+    opener = getattr(getattr(xspec, "Xset", None), "openLog", None)
+    closer = getattr(getattr(xspec, "Xset", None), "closeLog", None)
+    if not callable(opener) or not callable(closer):
+        action()
+        return ""
+
+    try:
+        opener(str(path))
+        action()
+    finally:
+        try:
+            closer()
+        except Exception as exc:
+            warnings_list.append(f"Could not close XSPEC log {path.name}: {exc}")
+
+    try:
+        text = path.read_text(encoding="utf-8", errors="ignore")
+    except OSError as exc:
+        warnings_list.append(f"Could not read XSPEC log {path.name}: {exc}")
+        return ""
+    try:
+        path.unlink()
+    except OSError:
+        pass
+    return text
+
+
+def _xspec_show_text(xspec, outdir: Path, label: str, warnings_list: list[str]) -> str:
+    def show() -> None:
+        xspec.AllModels.show()
+        xspec.Fit.show()
+
+    try:
+        return _capture_xspec_log(xspec, outdir / f"{label}.xspec_show.tmp.log", show, warnings_list)
+    except Exception as exc:
+        warnings_list.append(f"Could not capture XSPEC show output: {exc}")
+        return ""
+
+
+def _prepared_poisson_flags(spectrum) -> dict[str, bool | None]:
+    try:
+        background = spectrum.background
+    except Exception:  # PyXspec raises when there is no associated background.
+        background = None
+    return {
+        "source_is_poisson": getattr(spectrum, "isPoisson", None),
+        "background_is_poisson": getattr(background, "isPoisson", None),
+        "has_background": background is not None,
+    }
+
+
+def _write_prepared_report(
+    *,
+    path: Path,
+    prepared_inputs: list[dict[str, str | int | None]],
+    results: dict,
+    show_text: str,
+    error_command: str | None,
+    error_text: str,
+    warnings_list: list[str],
+    data_groups=None,
+    per_group=None,
+) -> Path:
+    lines = ["[prepared_inputs]"]
+    for index, item in enumerate(prepared_inputs, start=1):
+        lines.append(f"Spectrum {index}")
+        lines.extend(f"{key}: {value}" for key, value in item.items())
+    if data_groups:
+        lines.extend(["", "[data_groups]"])
+        for group in data_groups:
+            lines.extend(
+                [
+                    f"Group {group['group_index']}",
+                    f"instrument: {group['instrument']}",
+                    f"energy_range: {group['energy_range']}",
+                    f"spectrum_indices: {group['spectrum_indices']}",
+                    f"spectrum_keys: {group['spectrum_keys']}",
+                ]
+            )
+    if per_group:
+        lines.extend(["", "[per_group]"])
+        for group in per_group:
+            lines.extend(
+                [
+                    f"Group {group['group_index']}",
+                    f"instrument: {group['instrument']}",
+                    f"energy_range: {group['energy_range']}",
+                    f"flux_abs: {group.get('flux_abs')}",
+                    f"cflux: {group.get('cflux')}",
+                    f"member_spectra: {group['member_spectra']}",
+                ]
+            )
+    lines.extend(["", "[fit_summary]", str(results.get("text", ""))])
+    if results.get("cflux_extrapolated_spectra"):
+        lines.append(f"cflux extrapolated beyond noticed band: {results['cflux_extrapolated_spectra']}")
+    if "requested_statistics_per_spectrum" in results:
+        lines.extend(["", "[statistics_per_spectrum]"])
+        for key, row in results["statistics"]["per_spectrum"].items():
+            lines.append(f"{key} {row}")
+    if results.get("model_energy_grid") is not None:
+        lines.extend(["", "[model_energy_grid]", str(results["model_energy_grid"])])
+    if error_command:
+        lines.extend(["", "[xspec.Fit.error]", f"command: {error_command}", error_text])
+    if show_text:
+        lines.extend(["", "[xspec.AllModels.show / xspec.Fit.show]", show_text])
+    if warnings_list:
+        lines.extend(["", "[warnings]"])
+        lines.extend(warnings_list)
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return path
