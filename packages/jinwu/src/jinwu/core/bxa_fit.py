@@ -1,21 +1,8 @@
 """Bayesian X-ray spectral fitting via BXA (Bayesian X-ray Analysis).
 
-This module wraps BXA / UltraNest nested sampling on top of the *existing*
-XSPEC session-building helpers in :mod:`jinwu.core.fit`.  It deliberately does
-NOT re-implement spectrum loading, model configuration, group linking, or
-result generation; those are reused verbatim so the maximum-likelihood (MLE)
-and Bayesian (BXA) paths stay in lockstep.
-
-Reused private helpers from ``jinwu.core.fit`` (keep this list in sync if
-``fit.py`` changes):
-
-    _require_xspec, _prepared_energy_ranges, _prepared_spectrum_key,
-    _prepared_data_groups, _load_prepared_xspec_spectrum,
-    _set_prepared_xspec_links, _xspec_model_for_group,
-    _configure_prepared_model, _freeze_prepared_parameters,
-    _link_default_prepared_model_groups, _count_free_xspec_parameters,
-    _generate_xspec_result, _prepared_input_dict, _capture_xspec_log,
-    _xspec_show_text, _write_prepared_report, _xspec_spectrum_counts
+Both backends assemble the live spectra and linked XSPEC models through
+the same preparation entry point. BXA owns its statistic, warm start, prior
+transformations, nested sampling and session cleanup.
 
 Key technical constraints honoured here (see the approved plan):
 
@@ -48,21 +35,16 @@ from jinwu.core.fit import (
     ModelFitMetrics,
     XRayModelComparisonResult,
     _capture_xspec_log,
-    _configure_prepared_model,
     _count_free_xspec_parameters,
-    _freeze_prepared_parameters,
     _generate_xspec_result,
-    _link_default_prepared_model_groups,
-    _load_prepared_xspec_spectrum,
-    _prepared_data_groups,
+    _prepare_xspec_fit,
     _prepared_energy_ranges,
     _prepared_input_dict,
     _prepared_spectrum_key,
     _require_xspec,
+    _resolve_prepared_spectra,
     _set_prepared_parameter_bounds,
-    _set_prepared_xspec_links,
     _write_prepared_report,
-    _xspec_model_for_group,
     _xspec_show_text,
     _xspec_spectrum_counts,
     calculate_bayesian_model_metrics,
@@ -348,34 +330,6 @@ class BXAFitResult:
         }
 
 
-def _resolve_prepared_spectra(prepared) -> list[Any]:
-    """Normalize ``prepared`` into a list of ready ``PreparedSpectrum``."""
-    from jinwu.core.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum
-
-    if isinstance(prepared, PreparedSpectrum):
-        prepared_spectra = [prepared]
-    elif isinstance(prepared, PreparedJointSpectrum):
-        prepared_spectra = list(prepared.spectra)
-    elif isinstance(prepared, Sequence) and not isinstance(prepared, (str, bytes)):
-        prepared_spectra = list(prepared)
-        if not all(
-            isinstance(spectrum, PreparedSpectrum) for spectrum in prepared_spectra
-        ):
-            raise TypeError("prepared sequences must contain PreparedSpectrum items")
-    else:
-        raise TypeError(
-            "prepared must be PreparedSpectrum, PreparedJointSpectrum, "
-            "or a sequence of PreparedSpectrum items"
-        )
-    if not prepared_spectra or any(
-        not spectrum.ready for spectrum in prepared_spectra
-    ):
-        raise RuntimeError("fit_prepared_bxa requires ready prepared spectra")
-    if any(spectrum.grouped_pha is None for spectrum in prepared_spectra):
-        raise RuntimeError("fit_prepared_bxa requires grouped PHA paths")
-    return prepared_spectra
-
-
 def _resolve_stat_method(stat_method: str | None) -> str:
     """Resolve the None sentinel and enforce BXA's allowed statistics."""
     resolved = (
@@ -443,18 +397,16 @@ def fit_prepared_bxa(
 ) -> BXAFitResult:
     """Run a BXA / UltraNest nested-sampling fit on prepared spectrum/spectra.
 
-    The XSPEC session is assembled by reusing ``jinwu.core.fit`` private
-    helpers (see module docstring), so the model, absorption handling, group
-    linking and best-fit reporting are identical to :func:`fit_prepared`.  On
-    top of that session BXA builds prior transformations for the thawed,
-    unlinked parameters and samples the posterior with ``vectorized=False``.
+    After shared XSPEC preparation, fit a maximum-likelihood starting point,
+    build prior transformations for the thawed, unlinked parameters, and sample
+    the posterior with ``vectorized=False``.
 
     ``stat_method`` must be a Poisson statistic (``cstat``/``cash``/``pstat``).
     The output directory and its ``chains`` sub-directory are created up front
     (BXA's ``outputfiles_basename`` must already exist).  The XSPEC global
     session is cleared on entry *and* exit.
     """
-    prepared_spectra = _resolve_prepared_spectra(prepared)
+    prepared_spectra = _resolve_prepared_spectra(prepared, caller="fit_prepared_bxa")
     if "apec" in model_name.lower():
         redshift = 0.0
         if redshift_absorbers is not None:
@@ -490,51 +442,14 @@ def fit_prepared_bxa(
         xspec.Fit.query = "yes"
         xspec.Fit.statMethod = resolved_stat
 
-        data_groups = _prepared_data_groups(prepared_spectra, fit_ranges)
-        group_for_index = {
-            spectrum_index: group
-            for group in data_groups
-            for spectrum_index in group["spectrum_indices"]
-        }
-        xspec_spectra = []
-        if len(prepared_spectra) == 1:
-            xspec_spectrum = _load_prepared_xspec_spectrum(xspec, prepared_spectra[0])
-            _set_prepared_xspec_links(xspec_spectrum, prepared_spectra[0])
-            xspec_spectra.append(xspec_spectrum)
-        else:
-            for index, spectrum in enumerate(prepared_spectra, start=1):
-                xspec_spectrum = _load_prepared_xspec_spectrum(
-                    xspec,
-                    spectrum,
-                    index=index,
-                    data_group=group_for_index[index]["group_index"],
-                )
-                _set_prepared_xspec_links(xspec_spectrum, spectrum)
-                xspec_spectra.append(xspec_spectrum)
-
-        xspec.AllData.ignore("bad")
-        for xspec_spectrum, spectrum in zip(xspec_spectra, prepared_spectra):
-            spectrum_emin, spectrum_emax = fit_ranges[_prepared_spectrum_key(spectrum)]
-            xspec_spectrum.ignore(f"**-{spectrum_emin} {spectrum_emax}-**")
-
-        model = xspec.Model(model_name)
-        group_models = []
-        for group in data_groups:
-            group_model = _xspec_model_for_group(xspec, model, group["group_index"])
-            group_models.append(group_model)
-            _configure_prepared_model(
-                group_model,
-                model_name=model_name,
-                emin=group["energy_range"]["emin"],
-                emax=group["energy_range"]["emax"],
-                redshift=redshift,
-                redshift_absorbers=redshift_absorbers,
-                galactic_nh_1e22=galactic_nh_1e22,
-                freeze_galactic_nh=freeze_galactic_nh,
-                intrinsic_nh_mode=intrinsic_nh_mode,
-            )
-            _freeze_prepared_parameters(group_model, frozen_parameters)
-        _link_default_prepared_model_groups(group_models)
+        data_groups, xspec_spectra, model, group_models = _prepare_xspec_fit(
+            xspec, prepared_spectra, fit_ranges,
+            model_name=model_name, redshift=redshift, redshift_absorbers=redshift_absorbers,
+            galactic_nh_1e22=galactic_nh_1e22, freeze_galactic_nh=freeze_galactic_nh,
+            intrinsic_nh_mode=intrinsic_nh_mode, frozen_parameters=frozen_parameters,
+            # BXA historically starts from XSPEC's implicit links in later groups.
+            clear_implicit_links=False, require_noticed=False,
+        )
 
         # Maximum-likelihood warm start so nested sampling begins near the peak.
         perform_text = _capture_xspec_log(
