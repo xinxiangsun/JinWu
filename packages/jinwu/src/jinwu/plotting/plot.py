@@ -16,7 +16,11 @@ jinwu.plotting.plot
 from __future__ import annotations
 from PIL import Image
 from typing import Optional, Union, List, Tuple, Any, Sequence, cast, Literal
+from math import ceil
 from pathlib import Path
+from shutil import copyfile
+from subprocess import CalledProcessError
+from tempfile import TemporaryDirectory, gettempdir
 import re
 import warnings
 
@@ -1733,13 +1737,13 @@ def plot_event_txx(
         return fig, (ax_mid, ax_blocks)
     return fig, (ax_top, ax_mid)
 
-def _safe_xspec_plot_command(xspec_module, command: str) -> None:
+def _safe_xspec_plot_command(plot, *panels: str) -> None:
     try:
-        xspec_module.Plot(command)
+        plot(*panels)
     except Exception:
-        if command != "eeufspec":
+        if "eeufspec" not in panels:
             raise
-        xspec_module.Plot("eeuf")
+        plot(*("eeuf" if panel == "eeufspec" else panel for panel in panels))
 
 
 def _xspec_plot_groups(xspec_module) -> int:
@@ -1750,7 +1754,7 @@ def _xspec_plot_groups(xspec_module) -> int:
 
 
 def _xspec_plot_arrays(xspec_module, command: str, *, model: bool) -> list[dict[str, np.ndarray]]:
-    _safe_xspec_plot_command(xspec_module, command)
+    _safe_xspec_plot_command(xspec_module.Plot, command)
     arrays = []
     for group in range(1, _xspec_plot_groups(xspec_module) + 1):
         item = {
@@ -1835,6 +1839,74 @@ def _parse_plot_panels(plottype: str) -> list[str]:
     return panels or ["ldata", "eeufspec", "delchi"]
 
 
+def _save_native_xspec_plot(plot, panels: list[str], commands: tuple[str, ...], output: Path, dpi: int) -> None:
+    """Close the PGPLOT file device before publishing PS or rasterizing it."""
+    format_name = output.suffix[1:].lower()
+    if format_name != "ps" and dpi <= 0:
+        raise ValueError("XSPEC raster output requires a positive dpi")
+
+    device = plot.device
+    device_type = device.lower().rsplit("/", 1)[-1]
+    display_devices = {
+        "", "none", "null", "xw", "xs", "xwindow", "xserve", "xt", "xterm", "tk",
+        "xd", "xdisp", "tek4010", "gf", "retro", "tk4100", "vt125",
+    }
+    if device_type not in display_devices:
+        # Reopening a file device through Plot.device can truncate its existing output.
+        raise RuntimeError("Close the active XSPEC plot device with Plot.device = '/null' before exporting")
+
+    # PyXspec splits the file device string on whitespace, even for quoted paths.
+    temp_root = gettempdir()
+    if any(character.isspace() for character in temp_root):
+        temp_root = "/tmp"
+    with TemporaryDirectory(prefix="jinwu-xspec-", dir=temp_root) as temporary:
+        ps_file = Path(temporary) / "plot.ps"
+        axis, x_log, y_log = plot.xAxis, plot.xLog, plot.yLog
+        previous_commands = plot.commands
+        try:
+            plot.device = f"{ps_file}/cps"
+            plot.xAxis = "keV"
+            plot.xLog = True
+            plot.yLog = True
+            if commands:
+                plot.commands = commands
+            _safe_xspec_plot_command(plot, *panels)
+        finally:
+            # The numeric BoundingBox and EOF are emitted only when PGPLOT closes /cps.
+            plot.device = "/null"
+            plot.xAxis, plot.xLog, plot.yLog = axis, x_log, y_log
+            if commands:
+                plot.commands = previous_commands
+            if device != "/null":
+                plot.device = device or "none"
+
+        if not ps_file.is_file():
+            raise RuntimeError("XSPEC 未生成 PostScript 文件")
+
+        with TemporaryDirectory(prefix=".jinwu-plot-", dir=output.parent) as staging:
+            staged = Path(staging) / output.name
+            if format_name == "ps":
+                copyfile(ps_file, staged)
+            else:
+                try:
+                    with Image.open(ps_file) as image:
+                        # EPS dimensions are in points. Render at or above the target dpi.
+                        size = tuple(max(1, round(points * dpi / 72)) for points in image.size)
+                        image.load(scale=ceil(dpi / 72))
+                        raster = image.convert("RGB")
+                    if raster.size != size:
+                        raster = raster.resize(size, Image.LANCZOS)
+                    # /cps rotates the drawing on the PS page. Use an upright raster.
+                    raster = raster.transpose(Image.ROTATE_270)
+                    if format_name in ("jpg", "jpeg"):
+                        raster.save(staged, "JPEG", quality=95, dpi=(dpi, dpi))
+                    else:
+                        raster.save(staged, format_name.upper(), dpi=(dpi, dpi))
+                except (OSError, ValueError, KeyError, CalledProcessError) as exc:
+                    raise RuntimeError(f"XSPEC绘图转换失败: {exc}") from exc
+            staged.replace(output)
+
+
 @xspec_session()
 def plotfit(
     srcname: str,
@@ -1867,8 +1939,9 @@ def plotfit(
             ldata / eeufspec(或 eeuf) / delchi / ratio。
             默认 ``ldata_eeufspec_delchi`` 三面板。
         outputdir: 输出目录（默认当前目录）
-        backend: 绘图后端，'matplotlib'或'xspec'
-        output_format: 输出格式，'png'、'jpg'等
+        backend: 绘图后端，'matplotlib'或'xspec'。使用 'xspec' 导出前需关闭已打开的文件设备。
+        output_format: 输出格式，'png'、'jpg'等。xspec 后端直接导出 'ps'，
+            转换位图需安装 Ghostscript。
         dpi: 输出分辨率（默认300）
         density: dpi 的旧别名，仅为兼容保留；与 dpi 同给时以 dpi 为准。
         figsize: 新图尺寸；缺省采用 paper_style 画布，否则按面板数自动计算。
@@ -1910,14 +1983,7 @@ def plotfit(
         f"{plot_tag}_{_safe_filename_token(modelname)}_"
         f"redshift{redshiftstr}_groupmin{group_min}"
     )
-    ps_file = outputdir / f"{filename_stem}.ps"
-
     if backend == "xspec":
-        xspec.Plot.device = f"{ps_file}/cps"
-        xspec.Plot.xAxis = "keV"
-        xspec.Plot.xLog = True
-        xspec.Plot.yLog = True
-
         commands = []
         if kwargs.get("title"):
             commands.append(f'title "{kwargs["title"]}"')
@@ -1928,27 +1994,11 @@ def plotfit(
         if kwargs.get("label"):
             commands.append(kwargs["label"])
 
-        if commands:
-            xspec.Plot.commands = tuple(commands)
-
-        try:
-            xspec.Plot(*[_PLOT_PANELS[token][0] for token in panels])
-        except Exception:
-            xspec.Plot("ldata", "eeuf", "delchi")
-
-        if output_format != "ps":
-            try:
-                img = Image.open(str(ps_file))
-                output_file = ps_file.with_suffix(f".{output_format}")
-                if output_format.lower() in ["jpg", "jpeg"]:
-                    img.save(output_file, "JPEG", quality=95)
-                else:
-                    img.save(output_file, output_format.upper())
-                return output_file, None
-            except Exception as e:
-                raise RuntimeError(f"XSPEC绘图转换失败: {e}")
-
-        return ps_file, None
+        output_file = (outputdir / f"{filename_stem}.ps").with_suffix(f".{output_format}")
+        _save_native_xspec_plot(
+            xspec.Plot, [_PLOT_PANELS[token][0] for token in panels], tuple(commands), output_file, dpi,
+        )
+        return output_file, None
 
     if spectrum_labels is not None:
         if len(spectrum_labels) != _xspec_plot_groups(xspec):
