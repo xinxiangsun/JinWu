@@ -158,7 +158,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `_draw_plot_errorbar` | `packages/jinwu/src/jinwu/plotting/plot.py` | 统一 plotfit 数据/残差面板误差棒绘制与样式回退 | 是 |
 | `_lc_to_counts` | `packages/jinwu/src/jinwu/ogip/bins.py` | 统一光变 rate→counts、有效曝光和零/NaN 曝光回退策略，供拟合、自动分箱和数据集复用 | 是 |
 | `_project_by_overlap` | `packages/jinwu/src/jinwu/timing/binning.py` | 向量化重叠投影，供源/背景拟合与自动分箱按目标箱汇总源箱计数 | 是 |
-| `_masked_event_columns` | `packages/jinwu/src/jinwu/integrations/xselect.py` | 从掩膜提取 EventData 列并保留 PI/channel 整数语义，供筛选、GTI 裁剪和区域过滤复用 | 是 |
+| `_masked_event_columns` / `_new_event_like` / `_read_column_from_evt` | `packages/jinwu/src/jinwu/ogip/operations.py` | 掩膜提取事件列、保留元数据和对象类型、按需读取 FITS 事件列，供 XSELECT、表达式筛选和区域过滤复用 | 是 |
 | `HostGalaxyFinder._save_plotly` | `packages/jinwu/src/jinwu/localization/host.py` | 统一 Plotly HTML/PNG 保存的空图守卫、默认文件名、输出目录和失败提示 | 是 |
 | `_load_min_groups` / `_sum_group_columns` / `_group_flags_to_ids` | `packages/jinwu/src/jinwu/ogip/grouping.py` | 统一 loadMin 贪心分组、物理合并首通道/计数求和以及 OGIP/旧组号转换；误差、EBOUNDS 与尾 QUALITY 策略由调用方保留 | 是 |
 | `model_fit_options` | `packages/jinwu-ep/src/jinwu/ep/fit_kwargs.py` | 从 EP FitConfig/PlotConfig 生成共享 `fit_xray_models` 关键字，保留 TA 非致命绘图与 FXT 用户覆盖语义 | 是 |

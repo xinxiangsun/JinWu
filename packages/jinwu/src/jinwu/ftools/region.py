@@ -455,8 +455,7 @@ def apply_region_mask_to_events(ev, shapes: List[Dict[str, Any]], invert: bool =
         xs = np.asarray(getattr(ev, 'x'), dtype=float)
         ys = np.asarray(getattr(ev, 'y'), dtype=float)
     else:
-        # lazy import to avoid circular imports
-        from jinwu.integrations.xselect import _read_column_from_evt
+        from jinwu.ogip.operations import _read_column_from_evt
         # Allow shapes to suggest preferred column names via 'xcol'/'ycol'
         preferred_x = []
         preferred_y = []
@@ -704,7 +703,7 @@ def apply_region_mask_to_events(ev, shapes: List[Dict[str, Any]], invert: bool =
         mask = ~mask
 
     # build new EventData
-    from jinwu.integrations.xselect import _masked_event_columns, _new_event_like
+    from jinwu.ogip.operations import _masked_event_columns, _new_event_like
 
     payload = _masked_event_columns(ev, mask)
     payload["x"] = xs[mask]

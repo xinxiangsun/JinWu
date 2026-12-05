@@ -50,6 +50,19 @@ def test_legacy_options_are_not_in_signature():
     assert not set(LEGACY_DEFAULTS) & set(inspect.signature(txx).parameters)
 
 
+def test_project_background_counts_onto_source_grid():
+    from jinwu.timing.timescale import _txx54_project_counts_to_src_grid
+
+    projected = _txx54_project_counts_to_src_grid(
+        src_left=np.array([0., 1., 2., 3.]),
+        src_right=np.array([1., 2., 3., 4.]),
+        bkg_left=np.array([-1., 1.]),
+        bkg_right=np.array([1., 3.]),
+        bkg_counts=np.array([4., 8.]),
+    )
+    np.testing.assert_array_equal(projected, [2., 4., 4., 0.])
+
+
 def test_legacy_options_at_defaults_are_accepted(events):
     src, bkg = events
     result = txx(src, background=bkg, nmc=0, **LEGACY_DEFAULTS)

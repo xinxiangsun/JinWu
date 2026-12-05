@@ -115,7 +115,7 @@ def _txx54_project_counts_to_src_grid(
     bkg_right: np.ndarray,
     bkg_counts: np.ndarray,
 ) -> np.ndarray:
-    from .ops import _project_by_overlap
+    from .binning import _project_by_overlap
 
     return _project_by_overlap(
         bkg_left, bkg_right, bkg_counts, src_left, src_right,
@@ -1420,8 +1420,6 @@ def txx_iterbkg(
 
     # ---- 输入归一：统一到分箱光变的 (left, right, counts, exposure) ----
     def _to_binned(obj):
-        from jinwu.ogip.data import EventDataBase, LightcurveDataBase
-
         if isinstance(obj, (str,)) or hasattr(obj, '__fspath__'):
             # 按内容判型分发（guess_ogip_kind 区分事件/光变），
             # 与对象输入汇合到同一处理路径（AUD-02）

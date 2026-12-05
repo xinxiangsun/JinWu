@@ -32,7 +32,12 @@ from jinwu.ogip.io import read_evt
 from jinwu.ftools import region as regionmod
 from jinwu.ftools import ftselect as exprmod
 from jinwu import gti as gtimod
-from jinwu.ogip.operations import estimate_exposure_from_eventdata
+from jinwu.ogip.operations import (
+    _masked_event_columns,
+    _new_event_like,
+    _read_column_from_evt,
+    estimate_exposure_from_eventdata,
+)
 from jinwu.ftools import xselect_mdb
 # ftools: local pure-Python replacements for common HEASOFT utilities
 from jinwu import ftools
@@ -812,52 +817,6 @@ def extract_spectrum_with_xselect(
     return result.spectrum
 
 
-def _masked_event_columns(ev: EventData, mask: np.ndarray, *, integer_pi: bool = False) -> dict[str, Any]:
-    """Return the masked column payload shared by EventData filters."""
-    def column(name: str, dtype: Any = None):
-        values = getattr(ev, name, None)
-        return None if values is None else np.asarray(values, dtype=dtype)[mask]
-
-    return {
-        "time": np.asarray(ev.time, dtype=float)[mask],
-        "pi": column("pi", int if integer_pi else None),
-        "channel": column("channel", int if integer_pi else None),
-        "x": column("x"),
-        "y": column("y"),
-        "energy": column("energy"),
-    }
-
-
-def _new_event_like(ev: EventData, **updates: Any) -> EventData:
-    payload: dict[str, Any] = {
-        'path': ev.path,
-        'time': ev.time,
-        'timezero': ev.timezero,
-        'timezero_obj': ev.timezero_obj,
-        'telescop': ev.telescop,
-        'pi': ev.pi,
-        'channel': ev.channel,
-        'x': ev.x,
-        'y': ev.y,
-        'gti_start': ev.gti_start,
-        'gti_stop': ev.gti_stop,
-        'gti_start_obj': ev.gti_start_obj,
-        'gti_stop_obj': ev.gti_stop_obj,
-        'gti': ev.gti,
-        'raw_columns': ev.raw_columns,
-        'colmap': ev.colmap,
-        'energy': ev.energy,
-        'ebounds': ev.ebounds,
-        'header': ev.header,
-        'meta': ev.meta,
-        'columns': ev.columns,
-        'headers_dump': ev.headers_dump,
-    }
-    payload.update(updates)
-    ev_cls = type(ev)
-    return ev_cls(**payload)
-
-
 class XSelectSession:
     """Interactive-style session holding original events and current filters.
 
@@ -1401,29 +1360,6 @@ def trim_events_to_gti(ev: EventData, *, tol: float = 1e-9) -> EventData:
         raw_columns=None,
     )
 
-
-def _read_column_from_evt(path: str | Path, colname: str):
-    """从事件 FITS 文件中读取指定列，若不存在返回 None。"""
-    p = Path(path)
-    try:
-        with fits.open(p) as h:
-            hevt = None
-            for ext in h:
-                d = getattr(ext, 'data', None)
-                if d is None:
-                    continue
-                cols = getattr(d, 'columns', None)
-                if cols is not None and 'TIME' in cols.names:
-                    hevt = ext
-                    break
-            if hevt is None:
-                return None
-            d = cast(Any, hevt).data
-            if colname in d.columns.names:
-                return np.asarray(d[colname])
-    except Exception:
-        return None
-    return None
 
 def _clear_source(ev_or_path: EventData | str | Path, operation: str) -> tuple[EventData | None, Path]:
     """Resolve the original event path for a ``clear_*`` operation."""

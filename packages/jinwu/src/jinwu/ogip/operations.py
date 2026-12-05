@@ -1,7 +1,8 @@
 """Slice native events and operate on OGIP channel grids."""
 from __future__ import annotations
 
-from typing import Optional, TYPE_CHECKING
+from pathlib import Path
+from typing import Any, Optional, TYPE_CHECKING, cast
 
 import numpy as np
 
@@ -9,6 +10,79 @@ from jinwu.gti import merge_gti
 
 if TYPE_CHECKING:
     from .data import EventData, PhaData
+
+
+def _masked_event_columns(ev: EventData, mask: np.ndarray, *, integer_pi: bool = False) -> dict[str, Any]:
+    """Return the masked column payload shared by EventData filters."""
+    def column(name: str, dtype: Any = None):
+        values = getattr(ev, name, None)
+        return None if values is None else np.asarray(values, dtype=dtype)[mask]
+
+    return {
+        "time": np.asarray(ev.time, dtype=float)[mask],
+        "pi": column("pi", int if integer_pi else None),
+        "channel": column("channel", int if integer_pi else None),
+        "x": column("x"),
+        "y": column("y"),
+        "energy": column("energy"),
+    }
+
+
+def _new_event_like(ev: EventData, **updates: Any) -> EventData:
+    """Build a filtered event object with the original type and metadata."""
+    payload: dict[str, Any] = {
+        'path': ev.path,
+        'time': ev.time,
+        'timezero': ev.timezero,
+        'timezero_obj': ev.timezero_obj,
+        'telescop': ev.telescop,
+        'pi': ev.pi,
+        'channel': ev.channel,
+        'x': ev.x,
+        'y': ev.y,
+        'gti_start': ev.gti_start,
+        'gti_stop': ev.gti_stop,
+        'gti_start_obj': ev.gti_start_obj,
+        'gti_stop_obj': ev.gti_stop_obj,
+        'gti': ev.gti,
+        'raw_columns': ev.raw_columns,
+        'colmap': ev.colmap,
+        'energy': ev.energy,
+        'ebounds': ev.ebounds,
+        'header': ev.header,
+        'meta': ev.meta,
+        'columns': ev.columns,
+        'headers_dump': ev.headers_dump,
+    }
+    payload.update(updates)
+    ev_cls = type(ev)
+    return ev_cls(**payload)
+
+
+def _read_column_from_evt(path: str | Path, colname: str):
+    """从事件 FITS 文件中读取指定列，若不存在返回 None。"""
+    from astropy.io import fits
+
+    p = Path(path)
+    try:
+        with fits.open(p) as h:
+            hevt = None
+            for ext in h:
+                d = getattr(ext, 'data', None)
+                if d is None:
+                    continue
+                cols = getattr(d, 'columns', None)
+                if cols is not None and 'TIME' in cols.names:
+                    hevt = ext
+                    break
+            if hevt is None:
+                return None
+            d = cast(Any, hevt).data
+            if colname in d.columns.names:
+                return np.asarray(d[colname])
+    except Exception:
+        return None
+    return None
 
 
 def estimate_exposure_from_eventdata(
