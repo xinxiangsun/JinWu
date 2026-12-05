@@ -1,12 +1,14 @@
 """Compatibility wrapper for SNR and lightcurve evaluation utilities.
 
-New code should import from ``jinwu.core.utils``:
+Import the evaluator and significance function from their owning modules:
 
-    >>> from jinwu.core.utils import li_ma_snr, LightcurveSNREvaluator
+    >>> from jinwu.core.significance import li_ma_snr
+    >>> from jinwu.timing.trigger import LightcurveSNREvaluator
 """
 
 from __future__ import annotations
 
-from jinwu.core.utils import li_ma_snr, LightcurveSNREvaluator  # noqa: F401
+from jinwu.core.significance import li_ma_snr
+from jinwu.timing.trigger import LightcurveSNREvaluator  # noqa: F401
 
 __all__ = ["li_ma_snr", "LightcurveSNREvaluator"]

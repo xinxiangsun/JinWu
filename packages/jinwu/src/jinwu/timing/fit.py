@@ -24,11 +24,11 @@ import numpy as np
 from astropy.modeling import Fittable1DModel, Parameter
 from astropy.modeling.fitting import LMLSQFitter, TRFLSQFitter
 
-from jinwu.core.data import LightcurveData
+from jinwu.ogip.data import LightcurveData
 from jinwu.core.utils import format_math_label
 
 if TYPE_CHECKING:
-    from jinwu.core.datasets import LightcurveDataset
+    from jinwu.ogip.datasets import LightcurveDataset
 
 __all__ = [
     "FitResult",
@@ -421,7 +421,7 @@ class LightcurveFitter:
             模型注册表（默认使用全局注册表）
         """
         self.registry = registry or _default_registry
-        from jinwu.core.datasets import LightcurveDataset
+        from jinwu.ogip.datasets import LightcurveDataset
 
         # 统一提取时间、值、误差
         if isinstance(data, LightcurveDataset):
@@ -948,7 +948,7 @@ class LightcurveFitter:
             raise ImportError(
                 "matplotlib is required for plotting; install it with `pip install matplotlib`"
             ) from exc
-        from jinwu.core.plotstyle import PALETTE, apply_style, paper_figsize
+        from jinwu.plotting.plotstyle import PALETTE, apply_style, paper_figsize
 
         apply_style()
         if model_func is None:
@@ -1080,7 +1080,7 @@ class LightcurveFitter:
 
         # 段内斜率和折断标签的排版集中在绘图模块。
         if smart_labels and result.params is not None and result.param_names is not None:
-            from jinwu.core.plot import _place_lightcurve_fit_labels
+            from jinwu.plotting.plot import _place_lightcurve_fit_labels
 
             _place_lightcurve_fit_labels(
                 ax1, result, t_plot, y_plot, yerr_plot, t_arr,

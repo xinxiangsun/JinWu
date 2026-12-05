@@ -285,7 +285,7 @@ def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_ax
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    from jinwu.core.plotstyle import PALETTE, apply_style, save_figure, set_log_axis
+    from jinwu.plotting.plotstyle import PALETTE, apply_style, save_figure, set_log_axis
 
     if fit.predictions is None or fit.evaluate is None:
         raise ValueError("A converged fit is required to write predictions")

@@ -33,11 +33,8 @@ import numpy as np
 import re
 from pathlib import Path
 from typing import Tuple, List, Dict, Optional, Union, cast
-import matplotlib.pyplot as plt
-from matplotlib.dates import AutoDateLocator, DateFormatter
 import astropy.units as u
 
-from .plotstyle import PALETTE, SERIES_COLORS, apply_style, paper_figsize
 
 
 __all__ = [
@@ -1171,6 +1168,10 @@ def plot_time_intervals(
     ... ]
     >>> fig = plot_time_intervals(intervals, save_path='time_comparison.png')
     """
+    import matplotlib.pyplot as plt
+    from matplotlib.dates import AutoDateLocator, DateFormatter
+    from jinwu.plotting.plotstyle import PALETTE, SERIES_COLORS, apply_style, paper_figsize
+
     apply_style()
     # 创建图形
     n_axes = int(show_utc) + int(show_relative)

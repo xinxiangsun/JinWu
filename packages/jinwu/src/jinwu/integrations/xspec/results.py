@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 import math
 from pathlib import Path
 from typing import Any, Sequence
@@ -10,6 +12,63 @@ import numpy as np
 
 from .prepare import _cflux_source_components
 from .session import _require_xspec
+
+
+@dataclass(slots=True)
+class XspecChainParameter:
+    """Metadata for a parameter sampled by an XSPEC chain session."""
+
+    index: int
+    component: str | None
+    name: str
+    value: float | None
+    frozen: bool
+    unit: str | None
+
+
+@dataclass(slots=True)
+class XspecChainResult:
+    """Result payload for an XSPEC MCMC chain run."""
+
+    chain_path: str
+    fit_statistic: float | None
+    fit_dof: int | None
+    stat_method: str | None
+    free_parameters: list[XspecChainParameter]
+    all_parameters: list[XspecChainParameter]
+    source_counts: float | None
+    background_counts: float | None
+    chain_settings: dict
+    parallel_settings: dict
+    warnings: list[str]
+    status: str
+
+    def to_dict(self) -> dict:
+        """JSON 安全的字典形式，用于结果落盘或结构化上报。"""
+        def _parameter(parameter: XspecChainParameter) -> dict:
+            return {
+                "index": parameter.index,
+                "component": parameter.component,
+                "name": parameter.name,
+                "value": parameter.value,
+                "frozen": parameter.frozen,
+                "unit": parameter.unit,
+            }
+
+        return {
+            "chain_path": self.chain_path,
+            "status": self.status,
+            "stat_method": self.stat_method,
+            "fit_statistic": self.fit_statistic,
+            "fit_dof": self.fit_dof,
+            "source_counts": self.source_counts,
+            "background_counts": self.background_counts,
+            "free_parameters": [_parameter(item) for item in self.free_parameters],
+            "all_parameters": [_parameter(item) for item in self.all_parameters],
+            "chain_settings": dict(self.chain_settings),
+            "parallel_settings": dict(self.parallel_settings),
+            "warnings": list(self.warnings),
+        }
 
 
 def _xspec_spectrum_counts(spectra: Sequence[Any], warnings_list: list[str]) -> tuple[float | None, float | None]:

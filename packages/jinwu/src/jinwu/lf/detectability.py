@@ -22,7 +22,7 @@ from typing import Callable, Optional, Tuple, Sequence
 import numpy as np
 
 from jinwu.lf.lcfake import XspecConfig, build_fake_from_npz
-from jinwu.core.utils import TriggerDecider, BackgroundSimple
+from jinwu.timing.trigger import BackgroundSimple, TriggerDecider
 
 
 ConfigBuilder = Callable[[float], XspecConfig]

@@ -1,12 +1,12 @@
 """Compatibility wrapper for trigger decision utilities.
 
-New code should import from ``jinwu.core.utils``:
+Import trigger tools from ``jinwu.timing.trigger``:
 
-    >>> from jinwu.core.utils import BackgroundSimple, TriggerDecider
+    >>> from jinwu.timing.trigger import BackgroundSimple, TriggerDecider
 """
 
 from __future__ import annotations
 
-from jinwu.core.utils import BackgroundSimple, TriggerDecider  # noqa: F401
+from jinwu.timing.trigger import BackgroundSimple, TriggerDecider  # noqa: F401
 
 __all__ = ["BackgroundSimple", "TriggerDecider"]

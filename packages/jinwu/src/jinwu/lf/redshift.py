@@ -39,7 +39,7 @@ from pathlib import Path
 from jinwu.lf.specfake import XspecKFactory
 from jinwu.core.config import XSPEC_COSMO_PLANCK18
 from jinwu.core.xspec_session import xspec_session
-from jinwu.core.utils import TriggerDecider, BackgroundSimple
+from jinwu.timing.trigger import BackgroundSimple, TriggerDecider
 from jinwu.background.backprior import BackgroundPrior, BackgroundCountsPosterior
 from astropy.cosmology import Planck18 as cosmo
 

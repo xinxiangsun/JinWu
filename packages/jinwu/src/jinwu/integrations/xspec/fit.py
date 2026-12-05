@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import math
 import os
 from pathlib import Path
@@ -20,6 +19,8 @@ from .prepare import (
     _xspec_model_for_group,
 )
 from .results import (
+    XspecChainParameter,
+    XspecChainResult,
     _capture_xspec_log,
     _count_free_xspec_parameters,
     _generate_xspec_result,
@@ -35,63 +36,6 @@ from .results import (
 from .session import _require_xspec, xspec_session
 
 __all__ = ["XspecChainParameter", "XspecChainResult", "fit_prepared", "run_xspec_chain"]
-
-
-@dataclass(slots=True)
-class XspecChainParameter:
-    """Metadata for a parameter sampled by an XSPEC chain session."""
-
-    index: int
-    component: str | None
-    name: str
-    value: float | None
-    frozen: bool
-    unit: str | None
-
-
-@dataclass(slots=True)
-class XspecChainResult:
-    """Result payload for an XSPEC MCMC chain run."""
-
-    chain_path: str
-    fit_statistic: float | None
-    fit_dof: int | None
-    stat_method: str | None
-    free_parameters: list[XspecChainParameter]
-    all_parameters: list[XspecChainParameter]
-    source_counts: float | None
-    background_counts: float | None
-    chain_settings: dict
-    parallel_settings: dict
-    warnings: list[str]
-    status: str
-
-    def to_dict(self) -> dict:
-        """JSON 安全的字典形式，用于结果落盘或结构化上报。"""
-        def _parameter(parameter: XspecChainParameter) -> dict:
-            return {
-                "index": parameter.index,
-                "component": parameter.component,
-                "name": parameter.name,
-                "value": parameter.value,
-                "frozen": parameter.frozen,
-                "unit": parameter.unit,
-            }
-
-        return {
-            "chain_path": self.chain_path,
-            "status": self.status,
-            "stat_method": self.stat_method,
-            "fit_statistic": self.fit_statistic,
-            "fit_dof": self.fit_dof,
-            "source_counts": self.source_counts,
-            "background_counts": self.background_counts,
-            "free_parameters": [_parameter(item) for item in self.free_parameters],
-            "all_parameters": [_parameter(item) for item in self.all_parameters],
-            "chain_settings": dict(self.chain_settings),
-            "parallel_settings": dict(self.parallel_settings),
-            "warnings": list(self.warnings),
-        }
 
 
 def _default_xspec_parallel_processes(fraction: float = 0.75) -> int:
@@ -354,7 +298,7 @@ def fit_prepared(
     ``_line.fits``/``_coco.fits`` dataset. The original APECROOT setting is restored
     after saving the fit; the explicit override is currently supported for MLE.
     """
-    from jinwu.core.plot import plotfit
+    from jinwu.plotting.plot import plotfit
 
     if joint_normalization not in {"independent", "tied", "cross_calibration"}:
         raise ValueError("Unknown joint_normalization")
@@ -795,7 +739,7 @@ def fit_prepared(
             per_group=per_group,
         )
         results["report_txt"] = str(report)
-        from jinwu.core.products import save_xspec_session
+        from jinwu.integrations.xspec.products import save_xspec_session
 
         products = save_xspec_session(
             xspec,
