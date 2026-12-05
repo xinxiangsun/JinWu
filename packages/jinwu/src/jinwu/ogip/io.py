@@ -77,7 +77,7 @@ def _combine_mjdref(header: Dict[str, Any]) -> Optional[float]:
     return None
 
 
-def _first_non_empty(keys: list[str], *headers: Dict[str, Any]) -> Optional[Any]:
+def _first_non_empty(keys: tuple[str, ...], headers: list[Dict[str, Any]]) -> Optional[Any]:
     """按键优先级读取首个非空值 / Find the first nonempty value by key priority.
 
     先遍历 keys，再按 headers 顺序；排除 None、空串和单个空格。
@@ -86,10 +86,9 @@ def _first_non_empty(keys: list[str], *headers: Dict[str, Any]) -> Optional[Any]
     keep zero. Lookup is case-sensitive, with None if absent and no value validation."""
     for key in keys:
         for hdr in headers:
-            if hdr is None:
-                continue
-            if key in hdr and hdr[key] not in (None, "", " "):
-                return hdr[key]
+            value = hdr.get(key)
+            if value not in (None, "", " "):
+                return value
     return None
 
 
@@ -116,7 +115,7 @@ def _collect_headers_dump(hdul: fits.HDUList) -> FitsHeaderDump:
     return FitsHeaderDump(primary=primary, extensions=exts)
 
 
-def _build_meta(hdul: fits.HDUList, prefer_header: Optional[Dict[str, Any]]) -> OgipMeta:
+def _build_meta(dump: FitsHeaderDump, prefer_header: Optional[Dict[str, Any]]) -> OgipMeta:
     """按优先头提取 OGIP 元数据 / Build OGIP metadata from prioritized headers.
 
     prefer_header 优先于 primary 和其他扩展；具体别名由键优先级决定。
@@ -126,86 +125,53 @@ def _build_meta(hdul: fits.HDUList, prefer_header: Optional[Dict[str, Any]]) -> 
     aliases ordered by priority. Return OgipMeta with parsed identity/time fields
     or None. No unified time conversion or cross-header consistency validation;
     some malformed split-reference conversions can still raise."""
-    dump = _collect_headers_dump(hdul)
-    primary = dump.primary
-    other_ext_headers = [x.header for x in dump.extensions]
-    telescop = _first_non_empty(["TELESCOP"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    instrume = _first_non_empty(["INSTRUME"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    detnam = _first_non_empty(["DETNAM", "DETNAME"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    timesys = _first_non_empty(["TIMESYS"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    timeunit = _first_non_empty(["TIMEUNIT"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
+    headers = [prefer_header, dump.primary, *(ext.header for ext in dump.extensions)]
+    headers = [hdr for hdr in headers if hdr]
+
+    def header_text(*keys: str) -> Optional[str]:
+        value = _first_non_empty(keys, headers)
+        return str(value) if value is not None else None
+
+    def optional_float(value: Any) -> Optional[float]:
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError, OverflowError):
+            return None
 
     mjdref = None
-    for hdr in [prefer_header, primary] + other_ext_headers:
-        if hdr is None:
-            continue
+    for hdr in headers:
         mjdref = _combine_mjdref(hdr)
         if mjdref is not None:
             break
 
     tstart = None
     tstop = None
-    for hdr in [prefer_header, primary] + other_ext_headers:
-        if hdr is None:
-            continue
-        if (tstart is None) and ("TSTART" in hdr):
-            try:
-                tstart = float(hdr["TSTART"])
-            except Exception:
-                pass
-        if (tstop is None) and ("TSTOP" in hdr):
-            try:
-                tstop = float(hdr["TSTOP"])
-            except Exception:
-                pass
-        if (tstart is not None) and (tstop is not None):
+    # Time bounds fall through invalid values; BIN_SIZE and TIMEZERO do not.
+    for hdr in headers:
+        if tstart is None:
+            tstart = optional_float(hdr.get("TSTART"))
+        if tstop is None:
+            tstop = optional_float(hdr.get("TSTOP"))
+        if tstart is not None and tstop is not None:
             break
 
-    obj = _first_non_empty(["OBJECT"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    obs_id = _first_non_empty(["OBS_ID", "OBS_ID"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-
-    binsize_val = _first_non_empty(
-        ["BIN_SIZE", "BINSIZE", "TIMEDEL", "DELTAT", "TBIN", "TIMEBIN"],
-        *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr),
-    )
-    try:
-        binsize = float(binsize_val) if binsize_val is not None else None
-    except Exception:
-        binsize = None
-
-    timezero_val = _first_non_empty(["TIMEZERO"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    try:
-        timezero = float(timezero_val) if timezero_val is not None else None
-    except Exception:
-        timezero = None
-
-    trefpos_val = _first_non_empty(["TREFPOS", "TREFDIR"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    try:
-        trefpos = str(trefpos_val) if trefpos_val is not None else None
-    except Exception:
-        trefpos = None
-
-    dateobs_val = _first_non_empty(["DATE-OBS", "DATE_OBS"], *(hdr for hdr in [prefer_header, primary] + other_ext_headers if hdr))
-    try:
-        dateobs = str(dateobs_val) if dateobs_val is not None else None
-    except Exception:
-        dateobs = None
-
     return OgipMeta(
-        telescop=str(telescop) if telescop is not None else None,
-        instrume=str(instrume) if instrume is not None else None,
-        detnam=str(detnam) if detnam is not None else None,
-        timesys=str(timesys) if timesys is not None else None,
-        timeunit=str(timeunit) if timeunit is not None else None,
-        mjdref=float(mjdref) if mjdref is not None else None,
-        tstart=float(tstart) if tstart is not None else None,
-        tstop=float(tstop) if tstop is not None else None,
-        object=str(obj) if obj is not None else None,
-        obs_id=str(obs_id) if obs_id is not None else None,
-        binsize=binsize,
-        timezero=timezero,
-        trefpos=trefpos,
-        dateobs=dateobs,
+        telescop=header_text("TELESCOP"),
+        instrume=header_text("INSTRUME"),
+        detnam=header_text("DETNAM", "DETNAME"),
+        timesys=header_text("TIMESYS"),
+        timeunit=header_text("TIMEUNIT"),
+        mjdref=mjdref,
+        tstart=tstart,
+        tstop=tstop,
+        object=header_text("OBJECT"),
+        obs_id=header_text("OBS_ID"),
+        binsize=optional_float(_first_non_empty(
+            ("BIN_SIZE", "BINSIZE", "TIMEDEL", "DELTAT", "TBIN", "TIMEBIN"), headers
+        )),
+        timezero=optional_float(_first_non_empty(("TIMEZERO",), headers)),
+        trefpos=header_text("TREFPOS", "TREFDIR"),
+        dateobs=header_text("DATE-OBS", "DATE_OBS"),
     )
 
 
@@ -488,7 +454,7 @@ class OgipArfReader(_OgipReader):
             specresp = np.asarray(d["SPECRESP"], float)
             header = dict(cast(Any, hd.header))
             headers_dump = _collect_headers_dump(h)
-            meta = _build_meta(h, header)
+            meta = _build_meta(headers_dump, header)
 
         self._data = ArfData(
             path=self.path,
@@ -546,12 +512,13 @@ class OgipRmfReader(_OgipReader):
             hm = cast(Any, h[matrix_name])
             matrix_columns = tuple(hm.columns.names or ())
             header = dict(cast(Any, hm.header))
+            headers_dump = _collect_headers_dump(h)
             response = RmfData(
                 path=self.path,
                 matrix_loaded=read_matrix,
                 header=header,
-                headers_dump=_collect_headers_dump(h),
-                meta=_build_meta(h, header),
+                headers_dump=headers_dump,
+                meta=_build_meta(headers_dump, header),
                 hduvers=(str(header.get("HDUVERS")).strip() or None) if header.get("HDUVERS") is not None else None,
             )
 
@@ -653,7 +620,7 @@ class OgipPhaReader(_OgipReader):
 
             header = dict(header_map)
             headers_dump = _collect_headers_dump(h)
-            meta = _build_meta(h, header)
+            meta = _build_meta(headers_dump, header)
 
         respfile = None
         ancrfile = None
@@ -848,7 +815,7 @@ class OgipLightcurveReader(_OgipReader):
             else:
                 tseg = None
             headers_dump = _collect_headers_dump(h)
-            meta = _build_meta(h, header)
+            meta = _build_meta(headers_dump, header)
             # Relative light curves remain useful without mission time metadata.
             # Their absolute-time object is intentionally unavailable.
             exposure = None
@@ -998,7 +965,7 @@ class OgipEventReader(_OgipReader):
             pi = np.asarray(raw_columns['PI'], int) if 'PI' in raw_columns else None
             channel = np.asarray(raw_columns['CHANNEL'], int) if 'CHANNEL' in raw_columns else None
             headers_dump = _collect_headers_dump(h)
-            meta = _build_meta(h, header)
+            meta = _build_meta(headers_dump, header)
             ebounds = None
             try:
                 if 'EBOUNDS' in h:

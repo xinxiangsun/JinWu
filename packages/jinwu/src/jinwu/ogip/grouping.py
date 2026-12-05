@@ -36,6 +36,27 @@ def _load_min_groups(counts: np.ndarray, min_counts: float) -> tuple[list[list[i
     return groups, tail_start
 
 
+def _min_counts_grouping(counts: np.ndarray, min_counts: float) -> tuple[np.ndarray, int]:
+    """Return OGIP GROUPING flags and the incomplete tail's first channel index."""
+    counts = np.asarray(counts, dtype=float)
+    groups, tail_start = _load_min_groups(counts, min_counts)
+    grouping = np.zeros(counts.size, dtype=int)
+    for members in groups:
+        grouping[members[0]] = 1
+        for index in members[1:]:
+            grouping[index] = -1
+    return grouping, tail_start
+
+
+def _min_counts_quality(size: int, tail_start: int, quality: np.ndarray | None = None) -> np.ndarray:
+    """Apply the loadMin tail flag, preserving higher input QUALITY values."""
+    tail_quality = np.zeros(size, dtype=int)
+    tail_quality[tail_start:] = 2
+    if quality is None:
+        return tail_quality
+    return np.maximum(np.asarray(quality, dtype=int).ravel(), tail_quality)
+
+
 def compute_grouping_by_min_counts(counts: np.ndarray, min_counts: float) -> np.ndarray:
     """Compute grouping array given per-channel `counts` and `min_counts`.
 
@@ -49,13 +70,7 @@ def compute_grouping_by_min_counts(counts: np.ndarray, min_counts: float) -> np.
     QUALITY=2 via :func:`min_counts_group_quality`; use that companion to fold
     the tail flag into a QUALITY column.
     """
-    counts = np.asarray(counts, dtype=float)
-    grouping = np.zeros(counts.size, dtype=int)
-    groups, _tail_start = _load_min_groups(counts, min_counts)
-    for members in groups:
-        grouping[members[0]] = 1
-        for index in members[1:]:
-            grouping[index] = -1
+    grouping, _ = _min_counts_grouping(counts, min_counts)
     return grouping
 
 
@@ -67,10 +82,8 @@ def min_counts_group_quality(counts: np.ndarray, min_counts: float) -> np.ndarra
     per-channel quality via element-wise max before folding into output bins.
     """
     counts = np.asarray(counts, dtype=float)
-    quality = np.zeros(counts.size, dtype=int)
     _groups, tail_start = _load_min_groups(counts, min_counts)
-    quality[tail_start:] = 2
-    return quality
+    return _min_counts_quality(counts.size, tail_start)
 
 
 def fold_group_quality(per_channel_quality: np.ndarray | None, gid_arr: np.ndarray,
@@ -218,25 +231,21 @@ def group_pha_python(
     """Set OGIP flags or physically merge an in-memory PHA using Python."""
     ch = np.asarray(pha.channels, dtype=int)
     cnt = np.asarray(pha.counts, dtype=float)
+    tail_start = None
 
     if groupfile is not None:
         ranges = read_groupfile(groupfile)
         grouping = _grouping_from_ranges(ch, ranges)
     elif min_counts is not None:
-        grouping = compute_grouping_by_min_counts(cnt, min_counts)
+        grouping, tail_start = _min_counts_grouping(cnt, min_counts)
     else:
         raise ValueError('Either min_counts or groupfile must be provided')
 
     # attach grouping into result
     if not rebin:
-        # 尾组通道标 QUALITY=2（HEASoft setGrouping：质量非零通道自成组、标记为坏）
         out_quality = pha.quality
-        if min_counts is not None and groupfile is None:
-            tail_q = min_counts_group_quality(cnt, min_counts)
-            if pha.quality is None:
-                out_quality = tail_q
-            else:
-                out_quality = np.maximum(np.asarray(pha.quality, dtype=int).ravel(), tail_q)
+        if tail_start is not None:
+            out_quality = _min_counts_quality(grouping.size, tail_start, out_quality)
         # produce PhaData with same channels but grouping array filled
         newpha = type(pha)(path=pha.path, channels=pha.channels, counts=pha.counts,
                          stat_err=pha.stat_err, exposure=pha.exposure, backscal=pha.backscal,
@@ -250,14 +259,10 @@ def group_pha_python(
     new_channels, new_counts = _sum_group_columns(ch, cnt, gid_arr, gids)
     new_stat = np.sqrt(new_counts)
 
-    # 组质量折叠（rebinChannels 规则）；min_counts 路径先叠加尾组 QUALITY=2
-    per_ch_quality = None
-    if pha.quality is not None:
-        per_ch_quality = np.asarray(pha.quality, dtype=int).ravel()
-    if min_counts is not None and groupfile is None:
-        tail_q = min_counts_group_quality(cnt, min_counts)
-        per_ch_quality = (tail_q if per_ch_quality is None
-                          else np.maximum(per_ch_quality, tail_q))
+    # 组质量折叠（rebinChannels 规则）
+    per_ch_quality = pha.quality
+    if tail_start is not None:
+        per_ch_quality = _min_counts_quality(grouping.size, tail_start, per_ch_quality)
     new_quality = fold_group_quality(per_ch_quality, gid_arr, gids)
 
     newpha = _derived_pha(pha, channels=np.asarray(new_channels, dtype=int),

@@ -331,9 +331,10 @@ class FXTPipeline:
                         for key in keys:
                             clock.pop(key, None)
                 clock.update(gti.header)
-                if abs(_time_offset(clock) - _time_offset(header)) > 1e-7:
+                gti_offset = _time_offset(clock)
+                if abs(gti_offset - _time_offset(header)) > 1e-7:
                     raise ValueError(f"FXT event and GTI TIMEZERO differ: {path}")
-                offset = _time_offset(clock) - t0
+                offset = gti_offset - t0
                 starts = np.asarray(gti.data["START"], dtype=float) + offset
                 stops = np.asarray(gti.data["STOP"], dtype=float) + offset
             if not starts.size or not np.isfinite([starts, stops]).all() or np.any(stops <= starts):
@@ -500,7 +501,11 @@ class FXTPipeline:
                     if any(not spectrum.ready for spectrum in selected):
                         raise ValueError("Incomplete/failed prepared FXT spectrum: " + "; ".join(message for spectrum in selected for message in spectrum.diagnostics))
                     headers = [_header(spectrum.source_pha or spectrum.grouped_pha) for spectrum in selected]
-                    bounds = [(float(h["TSTART"]) + _time_offset(h), float(h["TSTOP"]) + _time_offset(h)) for h in headers]
+                    bounds = []
+                    for header in headers:
+                        tstart = float(header["TSTART"])
+                        offset = _time_offset(header)
+                        bounds.append((tstart + offset, float(header["TSTOP"]) + offset))
                     # Both modules must cover the same epoch, not just contain
                     # the shorter interval somewhere inside the longer one.
                     overlap = min(b for a, b in bounds) - max(a for a, b in bounds)
