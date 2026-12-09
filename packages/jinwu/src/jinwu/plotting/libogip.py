@@ -9,10 +9,13 @@ import warnings
 from astropy.io import fits
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 
-from jinwu.plotting.plotstyle import PALETTE, _dedup_legend, apply_style, paper_figsize, save_figure
+from jinwu.plotting.plotstyle import (
+    _dedup_legend, apply_style, get_style, resolve_layout, save_figure, series_style,
+)
 from jinwu.time import Time as AstroTime, TimeDelta as AstroTimeDelta
 
 PathLike = Union[str, Path]
@@ -21,9 +24,8 @@ PathLike = Union[str, Path]
 def _ensure_axes(ax: Optional[Axes], figsize=None) -> Axes:
     if ax is not None:
         return ax
-    if figsize is None:
-        figsize = (7.5, 4.5)
-    fig, ax = plt.subplots(figsize=paper_figsize(figsize))
+    layout = resolve_layout(figsize=figsize, fallback=(7.5, 4.5))
+    fig, ax = plt.subplots(**layout["figure_kwargs"])
     return ax
 
 
@@ -41,7 +43,7 @@ def _render_spectrum(
 ) -> Axes:
     """Render a PHA object or an already open HDUList."""
     apply_style()
-    color = color or PALETTE["data"]
+    color = color if color is not None else get_style()["palette"]["data"]
     # 将输入统一为 PhaData
     pha: Optional[Any] = None
     hdul: Optional[fits.HDUList] = None
@@ -55,6 +57,7 @@ def _render_spectrum(
     else:
         raise TypeError("plot_spectrum 需要 PhaData、路径或 HDUList 作为输入")
 
+    save_options = resolve_layout()["savefig_kwargs"] if ax is None else {}
     ax = _ensure_axes(ax)
 
     # 情况 A：我们已有 PhaData
@@ -92,12 +95,12 @@ def _render_spectrum(
             yerr = np.asarray(pha.stat_err, float) if pha.stat_err is not None else None
 
         if show_errorbar and yerr is not None:
-            ax.errorbar(x, y, yerr=yerr, xerr=xerr, fmt="o", ms=3.5, lw=1, color=color, label=label)
+            ax.errorbar(x, y, yerr=yerr, xerr=xerr, fmt="o", color=color, label=label)
         else:
             if xerr is not None:
-                ax.errorbar(x, y, xerr=xerr, fmt="o", ms=3.5, lw=1, color=color, label=label)
+                ax.errorbar(x, y, xerr=xerr, fmt="o", color=color, label=label)
             else:
-                ax.plot(x, y, "o-", ms=3.5, lw=1, color=color, label=label)
+                ax.plot(x, y, "o-", color=color, label=label)
 
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylab)
@@ -161,12 +164,12 @@ def _render_spectrum(
             ylab = "Counts"
 
         if show_errorbar and yerr is not None:
-            ax.errorbar(x, y, yerr=yerr, xerr=xerr, fmt="o", ms=3.5, lw=1, color=color, label=label)
+            ax.errorbar(x, y, yerr=yerr, xerr=xerr, fmt="o", color=color, label=label)
         else:
             if xerr is not None:
-                ax.errorbar(x, y, xerr=xerr, fmt="o", ms=3.5, lw=1, color=color, label=label)
+                ax.errorbar(x, y, xerr=xerr, fmt="o", color=color, label=label)
             else:
-                ax.plot(x, y, "o-", ms=3.5, lw=1, color=color, label=label)
+                ax.plot(x, y, "o-", color=color, label=label)
 
         ax.set_xlabel(xlabel)
         ax.set_ylabel(ylab)
@@ -181,7 +184,7 @@ def _render_spectrum(
     if out is not None:
         fig = cast(Figure, ax.get_figure() if hasattr(ax, "get_figure") else plt.gcf())
         suffix = Path(str(out)).suffix.lstrip(".") or "png"
-        save_figure(fig, Path(str(out)).with_suffix(""), formats=(suffix,))
+        save_figure(fig, Path(str(out)).with_suffix(""), formats=(suffix,), **save_options)
     return ax
 
 
@@ -199,14 +202,24 @@ def _render_lightcurve(
     grid: bool = True,
     out: Optional[PathLike] = None,
     flux_array: Optional[np.ndarray] = None,
-    fmt: str = "-",
+    fmt: Optional[str] = None,
     show_bin_width: bool = False,
     stairs: bool = False,
+    figsize: Optional[Tuple[float, float]] = None,
     **artist_kwargs: Any,
 ) -> Union[Axes, List[Axes]]:
     """Render a light curve object or an already open HDUList."""
     apply_style()
-    color = color or PALETTE["data"]
+    from matplotlib.cbook import normalize_kwargs
+    from matplotlib.lines import Line2D
+
+    artist_kwargs = normalize_kwargs(artist_kwargs, Line2D)
+    if color is not None:
+        artist_kwargs["color"] = color
+    elif fmt is None:
+        artist_kwargs.setdefault("color", get_style()["palette"]["data"])
+    if fmt is None:
+        artist_kwargs.setdefault("linestyle", "-")
     lc: Optional[Any] = None
     hdul: Optional[fits.HDUList] = None
 
@@ -246,14 +259,12 @@ def _render_lightcurve(
         - lc_kind: 光变曲线类型（'src'/'bkg'/'net'），用于标注
         """
         kwargs = dict(artist_kwargs)
-        if not {"lw", "linewidth"} & kwargs.keys():
-            kwargs["lw"] = 1.0
         if stairs and bin_edges is not None:
             lo, hi = bin_edges
             for indices in np.split(np.arange(t.size), np.flatnonzero(lo[1:] != hi[:-1]) + 1):
                 if indices.size:
                     ax_.stairs(y[indices], np.r_[lo[indices], hi[indices[-1]]],
-                               baseline=None, color=color, label=lab, **kwargs)
+                               baseline=None, label=lab, **kwargs)
                     lab = None
         else:
             xerr = None
@@ -261,9 +272,9 @@ def _render_lightcurve(
                 lo, hi = bin_edges
                 xerr = (t - lo, hi - t)
             if yerr is not None or xerr is not None:
-                ax_.errorbar(t, y, yerr=yerr, xerr=xerr, fmt=fmt, color=color, label=lab, **kwargs)
+                ax_.errorbar(t, y, yerr=yerr, xerr=xerr, fmt=fmt if fmt is not None else "", label=lab, **kwargs)
             else:
-                ax_.plot(t, y, fmt, color=color, label=lab, **kwargs)
+                ax_.plot(t, y, *([fmt] if fmt is not None else []), label=lab, **kwargs)
 
         # 构造 X 轴标签：包含 TIMEZERO 对应的 UTC 信息
         xlabel_parts = ["Time since"]
@@ -517,13 +528,17 @@ def _render_lightcurve(
     # 同一条绘图路径处理单能段/多能段，保留两种输入各自的标题/图例惯例。
     split_bands = (val_arr.ndim == 2 and val_arr.shape[1] > 1
                    and (multiband is True or multiband == "auto"))
+    save_options = {}
     if split_bands:
         nb = val_arr.shape[1]
-        figsize = paper_figsize((8.0, 1.9 * nb))
-        fig, axes = plt.subplots(nb, 1, sharex=True, figsize=figsize, constrained_layout=True)
+        layout = resolve_layout("stack", nrows=nb, figsize=figsize, fallback=(8.0, 1.9 * nb))
+        fig, axes = plt.subplots(nb, 1, sharex=True, **layout["figure_kwargs"])
+        save_options = layout["savefig_kwargs"]
         axes_to_return: Union[List[Axes], Axes] = list(axes)
     else:
-        axes_to_return = _ensure_axes(ax)
+        if ax is None:
+            save_options = resolve_layout(figsize=figsize)["savefig_kwargs"]
+        axes_to_return = _ensure_axes(ax, figsize=figsize)
     axes_list = axes_to_return if isinstance(axes_to_return, list) else [axes_to_return]
     for i, axis in enumerate(axes_list):
         yi = y[:, i] if split_bands else y.reshape(-1)
@@ -534,9 +549,11 @@ def _render_lightcurve(
         _draw(axis, t, yi, yerri, (label_eff or f"Band {i+1}") if split_bands else label_eff,
               tz, ylab, timezero_obj=timezero_obj_lc, instrume=instrume,
               binsize=binsize_val, lc_kind=lc_kind, bin_edges=bin_edges)
+        if split_bands and i < nb - 1:
+            axis.set_xlabel("")
         if lc is not None:
             if split_bands:
-                axis.legend(loc="upper right", fontsize=9)
+                axis.legend(loc="upper right")
             elif label_eff:
                 axis.legend(loc="best")
     if title is None:
@@ -555,7 +572,7 @@ def _render_lightcurve(
     if out is not None:
         fig = cast(Figure, axes_list[0].get_figure())
         suffix = Path(str(out)).suffix.lstrip(".") or "png"
-        save_figure(fig, Path(str(out)).with_suffix(""), formats=(suffix,))
+        save_figure(fig, Path(str(out)).with_suffix(""), formats=(suffix,), **save_options)
     return axes_to_return
 
 
@@ -576,7 +593,7 @@ def _render_event_txx(
     alpha: Optional[float] = None,
     srcname: Optional[str] = None,
     title: Optional[str] = None,
-    figsize: Tuple[float, float] = (10.5, 8.2),
+    figsize: Optional[Tuple[float, float]] = None,
     out: Optional[PathLike] = None,
     timezero: Optional[Any] = None,
     min_t100_bins: int | None = None,
@@ -585,6 +602,10 @@ def _render_event_txx(
     forpaper: bool = False,
 ) -> tuple[Figure, tuple[Axes, Axes]]:
     """Render Txx from already loaded source and background events."""
+
+    apply_style()
+    palette = get_style()["palette"]
+
     bb_edges = np.asarray(txx_result.get("bb_edges_time", np.asarray([], dtype=float)), dtype=float).reshape(-1)
     if bb_edges.size < 2:
         raise ValueError("txx_result 缺少有效 bb_edges_time，无法绘图")
@@ -948,57 +969,53 @@ def _render_event_txx(
     x_t90_start = _safe_float_any(t90_start - tz_plot_abs)
     x_t90_stop = _safe_float_any(t90_stop - tz_plot_abs)
 
+    layout = resolve_layout("txx", nrows=2 if forpaper else 3, figsize=figsize,
+                            height_ratios=[3.0, 0.9] if forpaper else [2.25, 2.1, 0.72],
+                            fallback=(11.0, 7.0) if forpaper else (10.5, 8.2))
     if forpaper:
-        # Keep the default physical plotting range and products unchanged; this
-        # is only a publication-oriented layout of the same diagnostic data.
-        plot_figsize = (11.0, 7.0) if figsize == (10.5, 8.2) else figsize
+        # Only the panel layout differs; typography follows the current style.
         fig, (ax_mid, ax_blocks) = plt.subplots(
             2,
             1,
-            figsize=plot_figsize,
             sharex=True,
-            constrained_layout=True,
-            gridspec_kw={"height_ratios": [3.0, 0.9]},
+            **layout["figure_kwargs"],
+            gridspec_kw=layout["gridspec_kw"],
         )
         ax_top: Optional[Axes] = None
-        title_fontsize = 24
-        label_fontsize = 24
-        tick_fontsize = 18
-        rate_legend_fontsize = 18
-        block_legend_fontsize = 21
-        block_text_fontsize = 18
     else:
         fig, (ax_top, ax_mid, ax_blocks) = plt.subplots(
             3,
             1,
-            figsize=figsize,
             sharex=True,
-            constrained_layout=True,
-            gridspec_kw={"height_ratios": [2.25, 2.1, 0.72]},
+            **layout["figure_kwargs"],
+            gridspec_kw=layout["gridspec_kw"],
         )
-        title_fontsize = None
-        label_fontsize = None
-        tick_fontsize = None
-        rate_legend_fontsize = 9
-        block_legend_fontsize = 8
-        block_text_fontsize = 7
+    title_fontsize = mpl.rcParams["axes.titlesize"]
+    label_fontsize = mpl.rcParams["axes.labelsize"]
+    tick_fontsize = None  # Axes already inherit separate x/y tick defaults.
+    rate_legend_fontsize = block_legend_fontsize = mpl.rcParams["legend.fontsize"]
+    block_text_fontsize = mpl.rcParams["font.size"]
 
-    err_src_color = PALETTE["data"]
-    err_bkg_color = PALETTE["background"]
-    err_net_color = PALETTE["model"]
+    err_src_color = palette["data"]
+    err_bkg_color = palette["background"]
+    err_net_color = palette["model"]
 
     # 上面板：原始 Source vs Background（柱状 + 误差）。论文版式有意移除。
     if ax_top is not None:
-        ax_top.bar(x_lc_center, src_hist_lc.astype(float), width=lc_width * 0.82, alpha=0.72, label="Source counts (real events)", color=PALETTE["data"])
-        ax_top.bar(x_lc_center, bkg_counts_lc, width=lc_width * 0.82, alpha=0.50, label=bkg_label_top, color=PALETTE["background"])
+        ax_top.bar(x_lc_center, src_hist_lc.astype(float), width=lc_width * 0.82,
+                   alpha=0.72, label="Source counts (real events)", color=palette["data"],
+                   edgecolor=palette["data"], hatch=series_style(0)["hatch"])
+        ax_top.bar(x_lc_center, bkg_counts_lc, width=lc_width * 0.82,
+                   alpha=0.50, label=bkg_label_top, color=palette["background"],
+                   edgecolor=palette["background"], hatch=series_style(1)["hatch"])
         ax_top.errorbar(
             x_lc_center,
             src_hist_lc.astype(float),
             yerr=src_err_counts_lc,
             fmt="none",
             ecolor=err_src_color,
-            elinewidth=1.0,
-            capsize=1.5,
+            elinewidth=mpl.rcParams["lines.linewidth"],
+            capsize=mpl.rcParams["errorbar.capsize"],
             alpha=0.75,
         )
         ax_top.errorbar(
@@ -1007,8 +1024,8 @@ def _render_event_txx(
             yerr=bkg_err_counts_lc,
             fmt="none",
             ecolor=err_bkg_color,
-            elinewidth=1.0,
-            capsize=1.5,
+            elinewidth=mpl.rcParams["lines.linewidth"],
+            capsize=mpl.rcParams["errorbar.capsize"],
             alpha=0.72,
         )
         ax_top.set_ylabel("Counts")
@@ -1017,7 +1034,6 @@ def _render_event_txx(
         else:
             top_title = f"{srcname} Duration Diagnostic" if srcname is not None else "Duration Diagnostic"
         ax_top.set_title(top_title)
-        ax_top.legend(loc="upper right")
 
         if np.isfinite(bs_lc) and bs_lc > 0.0:
             binsize_text = f"Bin size: {bs_lc:.3f} s"
@@ -1038,24 +1054,25 @@ def _render_event_txx(
             transform=ax_top.transAxes,
             va="top",
             ha="left",
-            fontsize=9,
-            bbox=dict(boxstyle="round", fc="white", ec="0.7", alpha=0.9),
+            bbox=dict(boxstyle="round", fc=mpl.rcParams["axes.facecolor"],
+                      ec=mpl.rcParams["axes.edgecolor"], alpha=0.9),
         )
 
     # 中间面板：原始 step 光变 + 误差 + 分块/SNR + T0/T100/T90
     if src_rate_lc.size > 0:
-        rate_linewidth = 1.6 if forpaper else 1.1
-        ax_mid.step(x_lc_edges[:-1], src_rate_lc, where="post", color=PALETTE["data"], linewidth=rate_linewidth, label="Source rate")
-        ax_mid.hlines(src_rate_lc[-1], x_lc_edges[-2], x_lc_edges[-1], colors=PALETTE["data"], linewidth=rate_linewidth)
-        ax_mid.fill_between(x_lc_edges[:-1], 0.0, src_rate_lc, step="post", alpha=0.28, color=PALETTE["data"])
+        rate_linewidth = mpl.rcParams["lines.linewidth"]
+        ax_mid.step(x_lc_edges[:-1], src_rate_lc, where="post", color=palette["data"], linewidth=rate_linewidth, label="Source rate")
+        ax_mid.hlines(src_rate_lc[-1], x_lc_edges[-2], x_lc_edges[-1], colors=palette["data"], linewidth=rate_linewidth)
+        ax_mid.fill_between(x_lc_edges[:-1], 0.0, src_rate_lc, step="post", alpha=0.28,
+                            color=palette["data"], edgecolor=palette["data"], linewidth=rate_linewidth)
     ax_mid.errorbar(
         x_lc_center,
         src_rate_lc,
         yerr=src_err_rate_lc,
         fmt="none",
         ecolor=err_src_color,
-        elinewidth=1.2 if forpaper else 0.95,
-        capsize=2.5 if forpaper else 1.5,
+        elinewidth=mpl.rcParams["lines.linewidth"],
+        capsize=mpl.rcParams["errorbar.capsize"],
         alpha=0.76,
     )
     ax_mid.errorbar(
@@ -1064,26 +1081,28 @@ def _render_event_txx(
         yerr=net_err_rate_lc,
         fmt="none",
         ecolor=err_net_color,
-        elinewidth=1.2 if forpaper else 0.95,
-        capsize=2.5 if forpaper else 1.5,
+        elinewidth=mpl.rcParams["lines.linewidth"],
+        capsize=mpl.rcParams["errorbar.capsize"],
         alpha=0.74,
     )
 
     for e in x_bb_edges:
-        ax_mid.axvline(float(e), color=PALETTE["net"], linestyle="-", linewidth=1.0, alpha=0.45, label="_nolegend_")
+        ax_mid.axvline(float(e), color=palette["net"], linestyle="-", alpha=0.45, label="_nolegend_")
 
     sig_mask = np.isfinite(snr_arr) & np.isfinite(snr_thr) & (snr_arr > snr_thr)
     for i in range(n_bb):
         if sig_mask[i]:
-            ax_mid.axvspan(float(x_bb_edges[i]), float(x_bb_edges[i + 1]), alpha=0.25, color=PALETTE["band"], label="_nolegend_")
+            ax_mid.axvspan(float(x_bb_edges[i]), float(x_bb_edges[i + 1]), alpha=0.25,
+                           facecolor=palette["band"], edgecolor=palette["block_sig_edge"],
+                           linewidth=mpl.rcParams["patch.linewidth"], hatch="///", label="_nolegend_")
 
     window_label = "T100"
     if np.isfinite(x_t100_start):
         t100_start_label = f"{window_label} start" if forpaper else f"{window_label} start: {x_t100_start:.1f}s"
-        ax_mid.axvline(x_t100_start, color=PALETTE["secondary"], linestyle="--", linewidth=2.0, label=t100_start_label)
+        ax_mid.axvline(x_t100_start, color=palette["secondary"], linestyle="--", label=t100_start_label)
     if np.isfinite(x_t100_stop):
         t100_stop_label = f"{window_label} end" if forpaper else f"{window_label} end: {x_t100_stop:.1f}s"
-        ax_mid.axvline(x_t100_stop, color=PALETTE["secondary"], linestyle="--", linewidth=2.0, label=t100_stop_label)
+        ax_mid.axvline(x_t100_stop, color=palette["secondary"], linestyle="--", label=t100_stop_label)
     if np.isfinite(x_t90_start) and np.isfinite(x_t90_stop) and (x_t90_stop > x_t90_start):
         if forpaper:
             lab_t90 = "T90 interval"
@@ -1091,7 +1110,9 @@ def _render_event_txx(
             lab_t90 = f"T90 interval: {t90_text}"
         else:
             lab_t90 = "T90 interval"
-        ax_mid.axvspan(x_t90_start, x_t90_stop, alpha=0.20, color=PALETTE["band"], label=lab_t90)
+        ax_mid.axvspan(x_t90_start, x_t90_stop, alpha=0.20, facecolor=palette["band"],
+                       edgecolor=palette["reference"], linewidth=mpl.rcParams["patch.linewidth"],
+                       linestyle="--", label=lab_t90)
 
     title_bottom = "" if forpaper else "Light Curve with Bayesian Blocks and Duration"
     ax_mid.set_ylabel("Rate (counts/s)", fontsize=label_fontsize)
@@ -1114,16 +1135,17 @@ def _render_event_txx(
     for i in range(n_bb):
         is_sig = bool(sig_mask[i]) if i < sig_mask.size else False
         if is_sig:
-            block_color = PALETTE["block_sig"]
-            label = f"Significant blocks (Li-Ma > {snr_thr:.1f}σ)" if (np.isfinite(snr_thr) and not sig_label_added) else "_nolegend_"
+            block_color = palette["block_sig"]
+            label = (rf"Significant blocks (Li-Ma $> {snr_thr:.1f}\sigma$)"
+                     if np.isfinite(snr_thr) and not sig_label_added else "_nolegend_")
             sig_label_added = sig_label_added or np.isfinite(snr_thr)
-            edge_col = PALETTE["block_sig_edge"]
+            edge_col = palette["block_sig_edge"]
             hatch_pat = "///"
         else:
-            block_color = PALETTE["block_alt_a"] if (i % 2 == 0) else PALETTE["block_alt_b"]
+            block_color = palette["block_alt_a"] if (i % 2 == 0) else palette["block_alt_b"]
             label = "Non-significant Bayesian blocks" if not other_label_added else "_nolegend_"
             other_label_added = True
-            edge_col = PALETTE["block_alt_edge"]
+            edge_col = palette["block_alt_edge"]
             hatch_pat = None
         ax_blocks.axvspan(
             float(x_bb_edges[i]),
@@ -1133,7 +1155,7 @@ def _render_event_txx(
             facecolor=block_color,
             alpha=0.94,
             edgecolor=edge_col,
-            linewidth=1.2,
+            linewidth=mpl.rcParams["patch.linewidth"],
             hatch=hatch_pat,
             label=label,
         )
@@ -1152,7 +1174,7 @@ def _render_event_txx(
             ha="center",
             va="center",
             fontsize=block_text_fontsize,
-            color=(PALETTE["block_sig_text"] if is_sig else PALETTE["block_alt_text"]),
+            color=(palette["block_sig_text"] if is_sig else palette["block_alt_text"]),
             rotation=rotate_txt,
             alpha=0.95,
             fontweight=("bold" if is_sig else "normal"),
@@ -1161,14 +1183,17 @@ def _render_event_txx(
         )
 
     for e in x_bb_edges:
-        ax_blocks.axvline(float(e), color=PALETTE["block_edge"], linewidth=1.0, alpha=0.68, label="_nolegend_")
+        ax_blocks.axvline(float(e), color=palette["block_edge"], alpha=0.68, label="_nolegend_")
 
     if np.isfinite(x_t100_start):
-        ax_blocks.axvline(x_t100_start, color=PALETTE["secondary"], linestyle="--", linewidth=1.6, alpha=0.9, label="_nolegend_")
+        ax_blocks.axvline(x_t100_start, color=palette["secondary"], linestyle="--", alpha=0.9, label="_nolegend_")
     if np.isfinite(x_t100_stop):
-        ax_blocks.axvline(x_t100_stop, color=PALETTE["secondary"], linestyle="--", linewidth=1.6, alpha=0.9, label="_nolegend_")
+        ax_blocks.axvline(x_t100_stop, color=palette["secondary"], linestyle="--", alpha=0.9, label="_nolegend_")
     if np.isfinite(x_t90_start) and np.isfinite(x_t90_stop) and (x_t90_stop > x_t90_start):
-        ax_blocks.axvspan(x_t90_start, x_t90_stop, ymin=0.0, ymax=1.0, color=PALETTE["band"], alpha=0.16, label="_nolegend_")
+        ax_blocks.axvspan(x_t90_start, x_t90_stop, ymin=0.0, ymax=1.0,
+                          facecolor=palette["band"], edgecolor=palette["reference"],
+                          linewidth=mpl.rcParams["patch.linewidth"], linestyle="--",
+                          alpha=0.16, label="_nolegend_")
 
     ax_blocks.set_ylim(0.0, 1.0)
     ax_blocks.set_yticks([])
@@ -1180,7 +1205,13 @@ def _render_event_txx(
         ax_blocks.tick_params(axis="x", labelsize=tick_fontsize)
 
     if not forpaper:
-        _dedup_legend(ax_blocks, loc="upper right", fontsize=block_legend_fontsize)
+        handles, labels = ax_top.get_legend_handles_labels()
+        block_handles, block_labels = ax_blocks.get_legend_handles_labels()
+        handles.extend(block_handles)
+        labels.extend(block_labels)
+        narrow = fig.get_figwidth() * 72 / mpl.rcParams["font.size"] < 35
+        fig.legend(handles, labels, loc="outside lower center", ncols=1 if narrow else 2,
+                   fontsize=block_legend_fontsize)
 
     if focus_t100 and x_lc_edges.size >= 2:
         x_lo = float(x_lc_edges[0])
@@ -1190,7 +1221,7 @@ def _render_event_txx(
 
     if out is not None:
         suffix = Path(str(out)).suffix.lstrip(".") or "png"
-        save_figure(fig, Path(str(out)).with_suffix(""), formats=(suffix,))
+        save_figure(fig, Path(str(out)).with_suffix(""), formats=(suffix,), **layout["savefig_kwargs"])
 
     if ax_top is None:
         return fig, (ax_mid, ax_blocks)

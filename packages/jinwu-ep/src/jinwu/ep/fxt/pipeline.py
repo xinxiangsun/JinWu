@@ -814,7 +814,7 @@ class FXTPipeline:
         output = result.workspace
         products = save_flux_curve(
             FluxCurveResult(tuple(flux_points)), output / "flux_curve",
-            formats=self.curve_plot_formats, dpi=200, figsize=(7, 4.5),
+            formats=self.curve_plot_formats,
             title=f"{self.input.target_name} — FXT",
             xlabel="Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]",
             ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"

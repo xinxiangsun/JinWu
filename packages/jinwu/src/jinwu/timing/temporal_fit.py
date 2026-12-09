@@ -275,20 +275,22 @@ def fit_binned_lightcurve(
     return BinnedLightcurveFit(result, data, prediction, evaluate)
 
 
-def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_axes=True):
+def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_axes=True, figsize=None):
     """Write predictions.csv and fit.png for a converged fit.
 
     Axis labels are supplied by the caller. Optional limits are rows of
     start and stop seconds and an upper limit in the observable unit.
-    Set log_axes=False for a count-rate diagnostic.
+    Set log_axes=False for a count-rate diagnostic. ``figsize`` overrides
+    the standard single-panel canvas in export inches.
     """
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    from jinwu.plotting.plotstyle import PALETTE, apply_style, save_figure, set_log_axis
+    from jinwu.plotting.plotstyle import get_style, style_context, resolve_layout, save_figure, set_log_axis
 
     if fit.predictions is None or fit.evaluate is None:
         raise ValueError("A converged fit is required to write predictions")
+    layout = resolve_layout("single", figsize=figsize)
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     prediction = fit.predictions
@@ -299,25 +301,26 @@ def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_ax
                              prediction, value - prediction, (value - prediction) / sigma))
     np.savetxt(output / "predictions.csv", table, delimiter=",", comments="", fmt="%.12g",
                header="start_s,stop_s,time_s,exposure_s,value,error_minus,error_plus,sigma,model_bin_mean,residual,pull")
-    apply_style()
-    figure = Figure(figsize=(8., 4.5), layout="constrained")
-    FigureCanvasAgg(figure)
-    ax = figure.subplots()
-    ax.errorbar(center, value, xerr=(stop - start) / 2, yerr=(err_lo, err_hi), fmt=".",
-                color=PALETTE["data"], alpha=0.75, label="Fitted measurements")
-    ax.scatter(center, prediction, marker="_", color=PALETTE["model"], label="Model bin means")
-    bounds = np.geomspace(max(center.min() / 4, start.min()), stop.max(), 300)
-    ax.plot(bounds, fit.evaluate(bounds), lw=1.25, color=PALETTE["model"], label="Temporal model")
-    if len(limits):
-        left, right, upper = np.asarray(limits, dtype=float).T
-        center_limits = (left + right) / 2
-        valid = np.isfinite(center_limits) & (center_limits > 0) & np.isfinite(upper) & (upper > 0)
-        if np.any(valid):
-            ax.errorbar(center_limits[valid], upper[valid], yerr=0.22 * upper[valid],
-                        uplims=True, fmt="none", color=PALETTE["muted"], label="Upper limits excluded from fit")
-    if log_axes:
-        set_log_axis(ax, "x", fit.bins[:, :2], linthresh=float(np.min(stop - start) / 2))
-        set_log_axis(ax, "y", value - err_lo, linthresh=float(np.median(sigma)))
-    ax.set(xlabel=xlabel, ylabel=ylabel)
-    ax.legend(frameon=False)
-    save_figure(figure, output / "fit.png", formats="png", dpi=180, bbox_inches=None)
+    with style_context():
+        palette = get_style()["palette"]
+        figure = Figure(**layout["figure_kwargs"])
+        FigureCanvasAgg(figure)
+        ax = figure.subplots()
+        ax.errorbar(center, value, xerr=(stop - start) / 2, yerr=(err_lo, err_hi), fmt=".",
+                    color=palette["data"], alpha=0.75, label="Fitted measurements")
+        ax.scatter(center, prediction, marker="_", color=palette["model"], label="Model bin means")
+        bounds = np.geomspace(max(center.min() / 4, start.min()), stop.max(), 300)
+        ax.plot(bounds, fit.evaluate(bounds), color=palette["model"], label="Temporal model")
+        if len(limits):
+            left, right, upper = np.asarray(limits, dtype=float).T
+            center_limits = (left + right) / 2
+            valid = np.isfinite(center_limits) & (center_limits > 0) & np.isfinite(upper) & (upper > 0)
+            if np.any(valid):
+                ax.errorbar(center_limits[valid], upper[valid], yerr=0.22 * upper[valid],
+                            uplims=True, fmt="none", color=palette["muted"], label="Upper limits excluded from fit")
+        if log_axes:
+            set_log_axis(ax, "x", fit.bins[:, :2], linthresh=float(np.min(stop - start) / 2))
+            set_log_axis(ax, "y", value - err_lo, linthresh=float(np.median(sigma)))
+        ax.set(xlabel=xlabel, ylabel=ylabel)
+        ax.legend(frameon=False)
+        save_figure(figure, output / "fit.png", formats="png", bbox_inches=None)

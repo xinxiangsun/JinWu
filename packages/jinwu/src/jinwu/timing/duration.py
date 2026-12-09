@@ -315,7 +315,7 @@ class DurationAnalyzer:
         *,
         srcname: Optional[str] = None,
         title: Optional[str] = None,
-        figsize: Tuple[float, float] = (10.5, 8.2),
+        figsize: Optional[Tuple[float, float]] = None,
         out: Optional[Union[str, Path]] = None,
         binsize: Optional[float] = None,
         background: Optional[EventLike] = None,
@@ -329,8 +329,8 @@ class DurationAnalyzer:
         参数
         - binsize: 直方图分箱宽度（秒）。等价于传入 `evt_binsize` 给 `compute/ops.txx`。
           这样可以在不显式调用 `compute` 的情况下直接 `plot(..., binsize=...)`。
-        - forpaper / for_paper: 使用去除 counts 面板、放大字体和图例的双面板
-          论文版式。``for_paper`` 是兼容别名。
+        - forpaper / for_paper: 去除 counts 面板，保留当前主题的字号和图例。
+          ``for_paper`` 是兼容别名；默认画布遵循 paper_style，显式 figsize 优先。
         """
         from jinwu.plotting.libogip import _render_event_txx, _require_event
         from jinwu.plotting.plotstyle import apply_style

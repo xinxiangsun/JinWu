@@ -907,7 +907,7 @@ class LightcurveFitter:
         label_num_candidates: int = 80,
         label_padding_px: int = 3,
         label_min_gap_px: int = 2,
-        label_fontsize: int = 10,
+        label_fontsize: Optional[int] = None,
         **plot_kwargs,
     ):
         """绘制拟合结果（需要 matplotlib）
@@ -923,8 +923,8 @@ class LightcurveFitter:
         ax : matplotlib axes, optional
             绘图轴（若为 None 则创建新图）
         figsize : tuple, optional
-            新图尺寸；缺省采用 paper_style 画布，否则有残差为 (10, 8)、
-            无残差为 (10, 6)。显式 ax 时忽略。
+            新图尺寸；缺省采用主图＋残差或单图的标准布局。
+            显式 ax 时忽略。
         show_residuals : bool
             是否在下方子图显示残差
         source_name : str, optional
@@ -948,21 +948,28 @@ class LightcurveFitter:
             raise ImportError(
                 "matplotlib is required for plotting; install it with `pip install matplotlib`"
             ) from exc
-        from jinwu.plotting.plotstyle import PALETTE, apply_style, paper_figsize
+        from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout
 
         apply_style()
+        palette = get_style()["palette"]
         if model_func is None:
             # 使用结果内的评估器（astropy 统一）
             model_func = result.model
 
         if ax is None:
-            default_size = (10, 8) if show_residuals else (10, 6)
-            size = paper_figsize(default_size, figsize)
+            layout = resolve_layout(
+                "residual" if show_residuals else "single",
+                nrows=2 if show_residuals else 1, figsize=figsize,
+                height_ratios=[3, 1] if show_residuals else None,
+                fallback=(10, 8) if show_residuals else (10, 6),
+            )
             if show_residuals:
-                fig, (ax1, ax2) = plt.subplots(2, 1, figsize=size, sharex=True,
-                                               gridspec_kw={'height_ratios': [3, 1]})
+                fig, (ax1, ax2) = plt.subplots(
+                    2, 1, sharex=True, **layout["figure_kwargs"],
+                    gridspec_kw=layout["gridspec_kw"],
+                )
             else:
-                fig, ax1 = plt.subplots(figsize=size)
+                fig, ax1 = plt.subplots(**layout["figure_kwargs"])
                 ax2 = None
         else:
             ax1 = ax
@@ -982,16 +989,13 @@ class LightcurveFitter:
         y_plot = y_arr[mask_pos] if np.any(mask_pos) else y_arr
         yerr_plot = (yerr_arr[mask_pos] if (yerr_arr is not None and np.any(mask_pos)) else yerr_arr)
 
-        ax1.errorbar(
-            t_plot,
-            y_plot,
-            yerr=yerr_plot,
-            fmt='o',
-            color=PALETTE["data"],
-            label='Data',
-            alpha=0.7,
-            **plot_kwargs,
-        )
+        if "fmt" not in plot_kwargs:
+            plot_kwargs["fmt"] = "o"
+            if "color" not in plot_kwargs and "c" not in plot_kwargs:
+                plot_kwargs["color"] = palette["data"]
+        plot_kwargs.setdefault("label", "Data")
+        plot_kwargs.setdefault("alpha", 0.7)
+        ax1.errorbar(t_plot, y_plot, yerr=yerr_plot, **plot_kwargs)
 
         # 拟合曲线（对数均匀采样以匹配对数坐标）
         # 仅在 t>0 的范围内取样
@@ -1004,7 +1008,7 @@ class LightcurveFitter:
         else:
             t_fine = np.linspace(np.maximum(1e-12, t_arr.min()), t_arr.max(), n_samples)
         y_fine = result.evaluate(t_fine, model_func)
-        ax1.plot(t_fine, y_fine, '-', color=PALETTE["model"], label=f'Fit: {result.model_name}', linewidth=2)
+        ax1.plot(t_fine, y_fine, '-', color=palette["model"], label=f'Fit: {result.model_name}')
 
         # 坐标轴改为对数
         ax1.set_xscale('log')
@@ -1073,8 +1077,7 @@ class LightcurveFitter:
                 x, y, panel_text,
                 transform=ax1.transAxes,
                 ha=ha, va=va,
-                fontsize=9,
-                bbox=dict(boxstyle='round,pad=0.4', facecolor='white', alpha=annotation_alpha),
+                bbox=dict(boxstyle='round,pad=0.4', facecolor=plt.rcParams['axes.facecolor'], alpha=annotation_alpha),
                 clip_on=False,
             )
 
@@ -1098,10 +1101,10 @@ class LightcurveFitter:
                 result.residuals,
                 yerr=result.data_err,
                 fmt='o',
-                color=PALETTE["residual"],
+                color=palette["residual"],
                 alpha=0.6,
             )
-            ax2.axhline(0, color=PALETTE["reference"], linestyle='--', alpha=0.6)
+            ax2.axhline(0, color=palette["reference"], linestyle='--', alpha=0.6)
             # 残差图：横轴用对数，纵轴保留线性以显示正负
             ax2.set_xscale('log')
             ax2.set_xlabel(xlabel)
@@ -1109,12 +1112,5 @@ class LightcurveFitter:
         elif not show_residuals:
             ax1.set_xlabel(xlabel)
 
-        try:
-            if not plt.rcParams["figure.constrained_layout.use"]:
-                plt.tight_layout()
-        except (ValueError, RuntimeError) as e:
-            # tight_layout 可能在某些情况下失败（特别是智能标签放置后）
-            # 静默忽略，布局可能略有偏差但不影响使用
-            pass
         # 返回结构与 master 一致：(ax1, ax2)；figure 用 ax1.figure 获取。
         return ax1, ax2

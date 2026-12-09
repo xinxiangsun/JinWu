@@ -24,6 +24,7 @@ from tempfile import TemporaryDirectory, gettempdir
 import re
 
 import numpy as np
+import matplotlib as mpl
 import matplotlib.pyplot as plt
 from astropy.io import fits
 from matplotlib.axes import Axes
@@ -35,8 +36,7 @@ from jinwu.plotting.libogip import (
     _render_event_txx, _render_lightcurve, _render_spectrum, _require_event,
 )
 from jinwu.plotting.plotstyle import (
-    _dedup_legend,
-    PALETTE, SERIES_COLORS, apply_style, format_log_axis, format_math_label, paper_figsize, save_figure,
+    _dedup_legend, apply_style, format_math_label, get_style, resolve_layout, save_figure, series_style,
 )
 
 PathLike = Union[str, Path]
@@ -63,7 +63,7 @@ def _safe_filename_token(value: Any) -> str:
 def _place_lightcurve_fit_labels(
     ax1, result, t_plot, y_plot, yerr_plot, t_arr, *,
     show_norm_in_labels=False, label_num_candidates=80,
-    label_padding_px=3, label_min_gap_px=2, label_fontsize=10,
+    label_padding_px=3, label_min_gap_px=2, label_fontsize=None,
 ) -> None:
     """Place slope and break labels on an already plotted lightcurve fit.
 
@@ -350,7 +350,7 @@ def _place_lightcurve_fit_labels(
             transform=ax1.transData,
             fontsize=label_fontsize,
             ha='center', va='center',
-            bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.75),
+            bbox=dict(boxstyle='round,pad=0.3', facecolor=mpl.rcParams['axes.facecolor'], alpha=0.75),
             clip_on=True,
         )
         occupied_bboxes.append(bbox_best)
@@ -363,7 +363,7 @@ def _place_lightcurve_fit_labels(
 
     for s, x_fixed in tbreak_labels:
         # 绘制竖直虚线
-        ax1.axvline(x_fixed, color='gray', linestyle='--', linewidth=1.5, alpha=0.6)
+        ax1.axvline(x_fixed, color=get_style()['palette']['reference'], linestyle='--', alpha=0.6)
         # 标签放在固定 y 位置
         bbox_best = _text_bbox(ax1, s, x_fixed, y_tbreak)
         txt = ax1.text(
@@ -371,7 +371,7 @@ def _place_lightcurve_fit_labels(
             transform=ax1.transData,
             fontsize=label_fontsize,
             ha='center', va='center',
-            bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.75),
+            bbox=dict(boxstyle='round,pad=0.3', facecolor=mpl.rcParams['axes.facecolor'], alpha=0.75),
             clip_on=True,
         )
         occupied_bboxes.append(bbox_best)
@@ -424,7 +424,7 @@ def _place_lightcurve_fit_labels(
             transform=ax1.transData,
             fontsize=label_fontsize,
             ha='center', va='center',
-            bbox=dict(boxstyle='round,pad=0.3', facecolor='white', alpha=0.75),
+            bbox=dict(boxstyle='round,pad=0.3', facecolor=mpl.rcParams['axes.facecolor'], alpha=0.75),
             clip_on=True,
         )
         occupied_bboxes.append(bbox_best)
@@ -491,9 +491,10 @@ def plot_lightcurve(
     grid: bool = True,
     out: Optional[PathLike] = None,
     flux_array: Optional[np.ndarray] = None,
-    fmt: str = "-",
+    fmt: Optional[str] = None,
     show_bin_width: bool = False,
     stairs: bool = False,
+    figsize: Optional[Tuple[float, float]] = None,
     **artist_kwargs: Any,
 ) -> Union[Axes, List[Axes]]:
     """绘制光变曲线（单能段或多能段）。
@@ -528,7 +529,7 @@ def plot_lightcurve(
         _load_plot_file(src, "lc"), ax=ax, srcname=srcname, T0=T0, ykind=ykind,
         multiband=multiband, color=color, label=label, title=title, grid=grid,
         out=out, flux_array=flux_array, fmt=fmt, show_bin_width=show_bin_width,
-        stairs=stairs, **artist_kwargs,
+        stairs=stairs, figsize=figsize, **artist_kwargs,
     )
 
 
@@ -540,7 +541,7 @@ def plot_event_txx(
     alpha: Optional[float] = None,
     srcname: Optional[str] = None,
     title: Optional[str] = None,
-    figsize: Tuple[float, float] = (10.5, 8.2),
+    figsize: Optional[Tuple[float, float]] = None,
     out: Optional[PathLike] = None,
     timezero: Optional[Any] = None,
     min_t100_bins: int | None = None,
@@ -564,7 +565,7 @@ def plot_event_txx(
       全部分析时段。
     - t100_context_fraction: T100 两侧显示的上下文比例。
     - forpaper: 使用双面板论文版式。移除原始 counts 面板，保留净计数率和
-      Bayesian-block 面板，并放大标题、坐标轴和图例字体。默认 ``False``
+      Bayesian-block 面板，字号与图例跟随当前样式。默认 ``False``
       保持三面板诊断图和既有返回顺序 ``(counts_axis, rate_axis)``；论文
       版返回 ``(rate_axis, block_axis)``。
     - for_paper: ``forpaper`` 的兼容别名；两者指定为冲突值时抛出错误。
@@ -587,6 +588,7 @@ def plot_event_txx(
         figsize=figsize, out=out, timezero=timezero, min_t100_bins=min_t100_bins,
         focus_t100=focus_t100, t100_context_fraction=t100_context_fraction, forpaper=forpaper,
     )
+
 
 def _safe_xspec_plot_command(plot, *panels: str) -> None:
     try:
@@ -656,20 +658,24 @@ def _finite_xy_mask(item: dict[str, np.ndarray], *, include_model: bool = False,
     return mask, size
 
 
-def _draw_plot_errorbar(ax, item: dict[str, np.ndarray], mask: np.ndarray, *, color: str, label: str | None) -> None:
-    """Draw one XSPEC data point series with the shared error-bar style."""
+def _draw_plot_errorbar(ax, item: dict[str, np.ndarray], mask: np.ndarray, *,
+                       color: str, label: str | None, marker: str = "o", plot_kwargs=None):
+    """Draw one XSPEC series, preserving explicit artist options over defaults."""
+    options = dict(plot_kwargs or {})
+    fmt = options.pop("fmt", None)
+    if fmt is None:
+        options.setdefault("color", color)
+        options.setdefault("marker", marker)
+        options.setdefault("linestyle", "none")
     size = mask.size
-    ax.errorbar(
+    return ax.errorbar(
         item["x"][:size][mask],
         item["y"][:size][mask],
         xerr=item["xerr"][:size][mask],
         yerr=item["yerr"][:size][mask],
-        fmt="o",
-        markersize=3.5,
-        capsize=2,
-        elinewidth=0.9,
-        color=color,
+        fmt=fmt if fmt is not None else "",
         label=label,
+        **options,
     )
 
 
@@ -856,17 +862,24 @@ def plotfit(
         if len(spectrum_labels) != _xspec_plot_groups(xspec):
             raise ValueError("spectrum_labels must contain one label per XSPEC spectrum")
         xspec.Plot.setGroup(None)
-    colors = [
-        SERIES_COLORS[i % len(SERIES_COLORS)] for i in range(len(spectrum_labels))
-    ] if spectrum_labels is not None else None
+    from matplotlib.cbook import normalize_kwargs
+    from matplotlib.lines import Line2D
+
+    palette = get_style()["palette"]
+    grouped = spectrum_labels is not None or _xspec_plot_groups(xspec) > 1
+    visual_keys = {"color", "c", "fmt", "marker", "linestyle", "ls", "linewidth", "lw",
+                   "markersize", "ms", "markeredgewidth", "mew", "capsize", "capthick",
+                   "elinewidth", "ecolor", "alpha"}
+    artist_options = normalize_kwargs({key: value for key, value in kwargs.items()
+                                       if key in visual_keys}, Line2D)
 
     n_panels = len(panels)
     height_ratios = {1: (3,), 2: (3, 2), 3: (3, 3, 2)}
     ratios = height_ratios.get(n_panels, tuple([3] * (n_panels - 1) + [2]))
-    if figsize is None:
-        figsize = paper_figsize((11, 2.9 * n_panels + 0.9))
-    fig = plt.figure(figsize=figsize)
-    grid = fig.add_gridspec(n_panels, 1, height_ratios=ratios, hspace=0.1)
+    layout = resolve_layout("single" if n_panels == 1 else "spectrum", nrows=n_panels, figsize=figsize,
+                            height_ratios=ratios, fallback=(11, 2.9 * n_panels + 0.9))
+    fig = plt.figure(**layout["figure_kwargs"])
+    grid = fig.add_gridspec(n_panels, 1, **layout["gridspec_kw"], hspace=0.1)
     axes = []
     for index in range(n_panels):
         share_with = axes[0] if axes else None
@@ -886,12 +899,16 @@ def plotfit(
             x_vals = item["x"]
             model_y = item.get("model", np.asarray([], dtype=float))
             mask, _ = _finite_xy_mask(item, include_model=True, positive_y=positive_y)
+            style = series_style(i)
+            data_artist = None
             if np.any(mask):
-                _draw_plot_errorbar(
+                data_artist = _draw_plot_errorbar(
                     ax,
                     item,
                     mask,
-                    color=colors[i] if colors is not None else PALETTE["data"],
+                    plot_kwargs=artist_options,
+                    color=style["color"] if grouped else palette["data"],
+                    marker=style["marker"],
                     label=(spectrum_labels[i] if spectrum_labels is not None else "Data") if with_legend else None,
                 )
             # Nonpositive net measurements cannot appear on a log axis. Their
@@ -903,12 +920,18 @@ def plotfit(
                 model_mask &= model_y > 0
             if not np.any(model_mask):
                 continue
+            model_options = {key: value for key, value in artist_options.items()
+                             if key in {"color", "linestyle", "linewidth", "alpha"}}
+            model_options.setdefault("linestyle", style["linestyle"])
+            model_color = style["color"] if grouped else palette["model"]
+            if artist_options.get("fmt") is not None and data_artist is not None and data_artist.lines[0] is not None:
+                model_color = data_artist.lines[0].get_color()
+            model_options.setdefault("color", model_color)
             ax.plot(
                 model_x[model_mask],
                 model_y[model_mask],
-                linewidth=1.8,
-                color=colors[i] if colors is not None else PALETTE["model"],
                 label="Model" if with_legend and spectrum_labels is None else None,
+                **model_options,
             )
 
     def plot_residual(ax, items: list[dict[str, np.ndarray]], *, with_legend: bool) -> None:
@@ -920,13 +943,18 @@ def plotfit(
                 ax,
                 item,
                 mask,
-                color=colors[i] if colors is not None else PALETTE["residual"],
+                plot_kwargs=artist_options,
+                color=series_style(i)["color"] if grouped else palette["residual"],
+                marker=series_style(i)["marker"],
                 label=spectrum_labels[i] if spectrum_labels is not None and with_legend else None,
             )
 
     title = kwargs.get("title")
     if title is None:
-        title = f"{srcname} {instname}: {modelname}"
+        narrow = fig.get_figwidth() * 72 / mpl.rcParams["font.size"] < 35
+        model_separator = ":\n" if narrow else ": "
+        statistic_separator = "\n" if narrow else "   "
+        title = f"{srcname} {instname}{model_separator}{modelname}"
         if redshift:
             title += f" (z={redshift})"
         try:
@@ -940,9 +968,9 @@ def plotfit(
                         backgrounds.append(False)
                 if any(backgrounds):
                     fit_statistic_label = "W-stat" if all(backgrounds) else "C/W-stat"
-            title += f"   {fit_statistic_label}={xspec.Fit.statistic:.2f}/{xspec.Fit.dof:g}"
+            title += f"{statistic_separator}{fit_statistic_label}={xspec.Fit.statistic:.2f}/{xspec.Fit.dof:g}"
         except Exception:
-            title += f"   group min {group_min}"
+            title += f"{statistic_separator}group min {group_min}"
 
     for index, (token, ax) in enumerate(zip(panels, axes)):
         _, ylab, has_model = _PLOT_PANELS[token]
@@ -955,23 +983,24 @@ def plotfit(
         if index == 0:
             ax.set_title(title)
         if token == "delchi":
-            ax.axhline(0, color=PALETTE["reference"], linestyle="--", linewidth=1.2)
-            ax.axhspan(-3, 3, color="0.5", alpha=0.12, linewidth=0)
+            ax.axhline(0, color=palette["reference"], linestyle="--")
+            ax.axhspan(-3, 3, facecolor=palette["band"], edgecolor=palette["reference"],
+                       alpha=0.12, linewidth=mpl.rcParams["patch.linewidth"])
             ax.set_ylim(-5.5, 5.5)
         if index < n_panels - 1:
             ax.tick_params(labelbottom=False)
         else:
             ax.set_xlabel("Energy (keV)")
         ax.set_ylabel(ylab)
-        format_log_axis(ax, axis="x")
         if has_model and not positive_y:  # ratio 面板
-            ax.axhline(1, color=PALETTE["reference"], linestyle="--", linewidth=1.2)
+            ax.axhline(1, color=palette["reference"], linestyle="--")
 
     # 图例只放首个面板。
     _dedup_legend(axes[0], loc="best")
 
     output_file = None
     if output_format:
-        outputs = save_figure(fig, outputdir / filename_stem, formats=(output_format,), dpi=dpi)
+        outputs = save_figure(fig, outputdir / filename_stem, formats=(output_format,), dpi=dpi,
+                              **layout["savefig_kwargs"])
         output_file = outputs.get(output_format.lower())
     return output_file, fig

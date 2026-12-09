@@ -17,6 +17,7 @@ from __future__ import annotations
 import warnings
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from numbers import Integral
 from typing import Literal, Protocol, runtime_checkable
 
 import numpy as np
@@ -342,18 +343,35 @@ def _resolve_time_offset(series: SeriesData, xmode: str, reference_tz: float) ->
 # 绘制单条序列
 # --------------------------------------------------------------------------- #
 def _draw_series(ax, series: SeriesData, offset: float, color: str | None,
-                 label: str | None, plot_kwargs: dict | None) -> None:
+                 label: str | None, plot_kwargs: dict | None, index: int = 0) -> None:
     x = np.asarray(series.x, dtype=float) - offset
     y = np.asarray(series.y, dtype=float)
     yerr = series.yerr
-    kw = dict(plot_kwargs) if plot_kwargs else {}
+    from matplotlib.cbook import normalize_kwargs
+    from matplotlib.lines import Line2D
+    from matplotlib import rcParams
+    from jinwu.plotting.plotstyle import series_style
+
+    style = series_style(index)
+    kw = normalize_kwargs(dict(plot_kwargs or {}), Line2D)
+    fmt = kw.pop("fmt", None)
+    if fmt is None:
+        kw.setdefault("marker", "None" if x.size > 5000 else style["marker"])
+        kw.setdefault("linestyle", style["linestyle"])
+        if color is None:
+            kw.setdefault("color", style["color"])
+    if color is not None:
+        kw.setdefault("color", color)
+    kw.setdefault("label", label)
     if x.size > 5000:
         # 大数据量：折线 + 半透明误差带，避免 errorbar 逐点绘制卡顿
-        ax.plot(x, y, color=color, label=label, **kw)
+        line, = ax.plot(x, y, *([fmt] if fmt is not None else []), **kw)
         if yerr is not None:
-            ax.fill_between(x, y - yerr, y + yerr, color=color, alpha=0.3, linewidth=0)
+            ax.fill_between(x, y - yerr, y + yerr, color=line.get_color(), alpha=0.3,
+                            edgecolor=line.get_color(), linewidth=rcParams["lines.linewidth"],
+                            linestyle=kw.get("linestyle", style["linestyle"]))
     else:
-        ax.errorbar(x, y, yerr=yerr, fmt="o-", color=color, markersize=2, label=label, **kw)
+        ax.errorbar(x, y, yerr=yerr, fmt=fmt if fmt is not None else "", **kw)
 
 
 # --------------------------------------------------------------------------- #
@@ -364,11 +382,10 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
             figsize=None, **plot_kwargs):
     """把多个数据对象叠加绘制到同一个 axes。
 
-    返回 ``(fig, ax)``。ax 为 None 时新建 figure；此时 figsize 缺省采用
-    paper_style 的画布尺寸，否则为 (10, 4)。显式 ax/figsize 优先。
+    返回 ``(fig, ax)``；新图采用单面板标准尺寸，显式 ax/figsize 优先。
     """
     import matplotlib.pyplot as plt
-    from jinwu.plotting.plotstyle import apply_style, paper_figsize, SERIES_COLORS
+    from jinwu.plotting.plotstyle import apply_style, resolve_layout
 
     apply_style()
 
@@ -377,9 +394,8 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
         raise ValueError("overlay: items 为空")
 
     if ax is None:
-        if figsize is None:
-            figsize = paper_figsize((10, 4))
-        fig, ax = plt.subplots(figsize=figsize)
+        layout = resolve_layout(figsize=figsize, fallback=(10, 4))
+        fig, ax = plt.subplots(**layout["figure_kwargs"])
     else:
         fig = ax.figure
 
@@ -389,9 +405,8 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
     for i, series in enumerate(series_list):
         offset = _resolve_time_offset(series, xmode, reference_tz)
         color = colors[i] if (colors is not None and i < len(colors)) else None
-        color = color or SERIES_COLORS[i % len(SERIES_COLORS)]
         label = labels[i] if (labels is not None and i < len(labels)) else None
-        _draw_series(ax, series, offset, color, label, plot_kwargs)
+        _draw_series(ax, series, offset, color, label, plot_kwargs, i)
 
     ax.set_xlabel(xlabel or series_list[0].xlabel)
     ax.set_ylabel(ylabel or series_list[0].ylabel)
@@ -400,7 +415,7 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
     if yscale:
         ax.set_yscale(yscale)
     if show_legend and labels is not None and any(labels):
-        ax.legend(loc="best", fontsize=9)
+        ax.legend(loc="best")
     return fig, ax
 
 
@@ -409,15 +424,11 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
 # --------------------------------------------------------------------------- #
 def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
                 figsize=None, height_ratios=None, xlabel=None, title=None,
-                xscale=None, out=None, formats=("png",), show_legend=True):
-    """每个数据对象独占一个面板，纵向排列并共享 x 轴。
-
-    返回 ``(fig, list[Axes])``。不调用 plt.show()；``out`` 非空时保存图片。
-    figsize 缺省采用 paper_style 的画布尺寸，否则为 (10, 3*n)；显式值优先。
-    """
+                xscale=None, out=None, formats=("png",), show_legend=True, grid=None):
+    """按输入顺序返回 ``(fig, list[Axes])``；grid=(行,列) 可显式选择网格。"""
     import matplotlib.pyplot as plt
     from jinwu.plotting.plotstyle import (
-        apply_style, format_log_axis, paper_figsize, save_figure, SERIES_COLORS,
+        apply_style, format_log_axis, resolve_layout, save_figure,
     )
 
     apply_style()
@@ -439,22 +450,35 @@ def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
     else:
         panels = [PanelSpec() for _ in range(n)]
 
+    if grid is None:
+        nrows, ncols = n, 1
+    else:
+        if (not isinstance(grid, (tuple, list)) or len(grid) != 2
+                or any(isinstance(v, bool) or not isinstance(v, Integral) or v < 1 for v in grid)
+                or grid[0] * grid[1] < n):
+            raise ValueError("grid must contain two positive integers with capacity for all items")
+        nrows, ncols = grid
     if height_ratios is None:
-        height_ratios = [p.height_ratio for p in panels]
-    if figsize is None:
-        figsize = paper_figsize((10, 3 * n))
-
-    fig = plt.figure(figsize=figsize, constrained_layout=True)
-    grid = fig.add_gridspec(n, 1, height_ratios=height_ratios, hspace=0.08)
+        height_ratios = []
+        for row in range(nrows):
+            ratios = [p.height_ratio for p in panels[row * ncols:(row + 1) * ncols]]
+            if ratios and any(r != ratios[0] for r in ratios):
+                raise ValueError("Conflicting PanelSpec.height_ratio in a grid row; pass height_ratios")
+            height_ratios.append(ratios[0] if ratios else 1.)
+    layout = resolve_layout("stack" if ncols == 1 else "grid", nrows=nrows, ncols=ncols,
+                            figsize=figsize, height_ratios=height_ratios,
+                            fallback=(10, 3 * nrows))
+    fig = plt.figure(**layout["figure_kwargs"])
+    subplot_grid = fig.add_gridspec(nrows, ncols, **layout["gridspec_kw"], hspace=0.08)
 
     axes = []
     xlabels: list[str] = []
     for i, item in enumerate(items):
-        ax = fig.add_subplot(grid[i], sharex=axes[0] if (sharex and i > 0) else None)
+        ax = fig.add_subplot(subplot_grid[i], sharex=axes[0] if (sharex and i > 0) else None)
         axes.append(ax)
         spec = panels[i]
         label = labels[i] if (labels is not None and i < len(labels)) else spec.label
-        color = spec.color or SERIES_COLORS[i % len(SERIES_COLORS)]
+        color = spec.color
 
         is_overlay_panel = (
             isinstance(item, (list, tuple)) and not _is_raw_array_tuple(item) and len(item) > 0
@@ -469,7 +493,7 @@ def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
             series = _extract_series(item, ykind=spec.ykind)
             reference_tz = series.timezero
             offset = _resolve_time_offset(series, xmode, reference_tz)
-            _draw_series(ax, series, offset, color, label, spec.plot_kwargs)
+            _draw_series(ax, series, offset, color, label, spec.plot_kwargs, i)
             ax.set_ylabel(series.ylabel)
             xlabels.append(series.xlabel)
 
@@ -480,11 +504,10 @@ def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
         if spec.ylim is not None:
             ax.set_ylim(*spec.ylim)
 
-    # 共享 x 轴清理：非末面板隐藏 x 刻度标签，仅末面板显示 x 轴标签
-    for ax in axes[:-1]:
-        ax.tick_params(labelbottom=False)
-        ax.set_xlabel("")
-    axes[-1].set_xlabel(xlabel or xlabels[-1])
+    for i, ax in enumerate(axes):
+        show_label = not sharex or i + ncols >= n
+        ax.tick_params(labelbottom=show_label)
+        ax.set_xlabel((xlabel or xlabels[i]) if show_label else "")
 
     if xscale:
         for ax in axes:
@@ -512,5 +535,5 @@ def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
     if title:
         fig.suptitle(title)
     if out:
-        save_figure(fig, out, formats=formats)
+        save_figure(fig, out, formats=formats, **layout["savefig_kwargs"])
     return fig, list(axes)

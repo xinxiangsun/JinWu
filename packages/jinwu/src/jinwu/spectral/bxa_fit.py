@@ -684,6 +684,7 @@ def _generate_bxa_diagnostics(
     paramnames: Sequence[str],
     plot_fit: bool,
     plot_posterior: bool,
+    figsize=None,
 ) -> tuple[list[str], list[str]]:
     """Best-effort diagnostic figures for a BXA fit.
 
@@ -691,6 +692,7 @@ def _generate_bxa_diagnostics(
     dependency, an empty posterior, a backend error -- degrades to a warning so
     that requesting a diagnostic plot can never crash an otherwise successful
     nested-sampling run.  When both switches are off this is a cheap no-op.
+    ``figsize`` overrides the posterior-trace canvas in export inches.
     """
     plot_paths: list[str] = []
     warnings_out: list[str] = []
@@ -725,7 +727,9 @@ def _generate_bxa_diagnostics(
 
             matplotlib.use("Agg")
             import matplotlib.pyplot as plt
+            from jinwu.plotting.plotstyle import apply_style, series_style, resolve_layout, save_figure
 
+            apply_style()
             samples = (
                 None if posterior is None else np.asarray(posterior, dtype=float)
             )
@@ -733,12 +737,15 @@ def _generate_bxa_diagnostics(
                 raise ValueError("no posterior samples available to plot")
             samples = np.atleast_2d(samples)
             n_params = int(samples.shape[1])
+            layout = resolve_layout("stack", nrows=n_params, figsize=figsize,
+                                    fallback=(6.0, 2.0 * n_params))
             fig, axes = plt.subplots(
-                n_params, 1, figsize=(6.0, 2.0 * n_params), squeeze=False
+                n_params, 1, squeeze=False, **layout["figure_kwargs"]
             )
             for index in range(n_params):
                 axis = axes[index][0]
-                axis.plot(samples[:, index], lw=0.8)
+                style = series_style(index)
+                axis.plot(samples[:, index], color=style["color"], linestyle=style["linestyle"])
                 name = (
                     paramnames[index]
                     if index < len(paramnames)
@@ -746,9 +753,8 @@ def _generate_bxa_diagnostics(
                 )
                 axis.set_ylabel(str(name))
             axes[-1][0].set_xlabel("posterior sample")
-            fig.tight_layout()
             posterior_path = output / f"{label}_bxa_posterior.png"
-            fig.savefig(posterior_path, dpi=150)
+            save_figure(fig, posterior_path, **layout["savefig_kwargs"])
             plt.close(fig)
             plot_paths.append(str(posterior_path))
         except Exception as exc:  # pragma: no cover - depends on env/data

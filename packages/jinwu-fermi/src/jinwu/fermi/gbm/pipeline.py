@@ -3690,7 +3690,7 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
             )
         return StageResult(outputs={"windows": str(out)}, data=payload)
 
-    def _stage_lightcurve(self, context: Mapping[str, StageResult]) -> StageResult:
+    def _stage_lightcurve(self, context: Mapping[str, StageResult], *, figsize=None) -> StageResult:
         analysis = self._analysis
         seg = tuple(context["windows"].data["segment_met"])
         selection = context["detectors"].data
@@ -3707,12 +3707,13 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                 outputs={"lightcurve_dir": str(out_dir)},
                 data={"warnings": tuple(warnings_list)},
             )
-        import matplotlib
+        import matplotlib as mpl
+        from matplotlib.backends.backend_agg import FigureCanvasAgg
+        from matplotlib.colors import to_rgba
+        from matplotlib.figure import Figure
+        from jinwu.plotting.plotstyle import get_style, resolve_layout, save_figure, series_style, style_context
 
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-
-        for det in tuple(selection["all_detectors"]):
+        for index, det in enumerate(tuple(selection["all_detectors"])):
             band = analysis.nai_band_keV if det in selection["nai"] else analysis.bgo_band_keV
             npz_path = out_dir / f"gbm_{det}_lightcurve.npz"
             png_path = out_dir / f"gbm_{det}_lightcurve.png"
@@ -3740,19 +3741,23 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                     bin_s=float(analysis.lc_bin_s),
                     detector=det,
                 )
-                figure, axis = plt.subplots(figsize=(8.0, 4.0), dpi=150)
-                try:
+                with style_context():
+                    layout = resolve_layout("single", figsize=figsize)
+                    figure = Figure(**layout["figure_kwargs"])
+                    FigureCanvasAgg(figure)
+                    axis = figure.subplots()
+                    palette = get_style()["palette"]
                     offset = times - seg[0]
-                    axis.errorbar(offset, rates, yerr=rate_errors, fmt=".", markersize=3, lw=0.8)
-                    axis.axvspan(0.0, seg[1] - seg[0], color="tab:red", alpha=0.15, label="source window")
+                    series = series_style(index)
+                    axis.errorbar(offset, rates, yerr=rate_errors, fmt=series["marker"], color=series["color"])
+                    axis.axvspan(0.0, seg[1] - seg[0], facecolor=to_rgba(palette["band"], 0.15),
+                                 edgecolor=palette["band"], linewidth=mpl.rcParams["lines.linewidth"],
+                                 hatch=series_style(1)["hatch"], label="source window")
                     axis.set_xlabel(f"time since segment start (s; MET {seg[0]:.1f})")
                     axis.set_ylabel(f"count rate (cts/s; {band[0]:g}-{band[1]:g} keV)")
                     axis.set_title(f"GBM {det} lightcurve — {self.input.source_name}")
-                    axis.legend(loc="best", fontsize=8)
-                    figure.tight_layout()
-                    figure.savefig(png_path)
-                finally:
-                    plt.close(figure)
+                    axis.legend(loc="best")
+                    save_figure(figure, png_path, **layout["savefig_kwargs"])
             # FIX(H1): propagate system-level errors; only swallow data/analysis errors
             except (MemoryError, OSError) as exc:
                 raise

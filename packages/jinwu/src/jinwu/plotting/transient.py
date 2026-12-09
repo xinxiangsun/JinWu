@@ -15,6 +15,8 @@ _REVIEW_STATES = {"unconstrained", "error_unavailable", "boundary_limited"}
 
 def _draw_estimate(ax, row, estimate, *, color, marker, arrow_length, review):
     """Draw one value at the interval center, with recognized uncertainty only."""
+    from matplotlib import rcParams
+
     value = estimate["value"]
     start, center, stop = (
         estimate.get(key, row[key]) for key in ("t_start", "t_center", "t_stop")
@@ -30,12 +32,12 @@ def _draw_estimate(ax, row, estimate, *, color, marker, arrow_length, review):
         yerr = ([errors[0]], [errors[1]])
     xerr = ([center - start], [stop - center])
     if estimate.get("shared"):
-        ax.hlines(value, start, stop, colors=color, linestyles="--", linewidth=0.95)
+        ax.hlines(value, start, stop, colors=color, linestyles="--", linewidth=rcParams["lines.linewidth"])
         xerr = None
     ax.errorbar(
         center, value, xerr=xerr, yerr=yerr,
         fmt=marker, color=color, markerfacecolor="none" if review else color,
-        linestyle="none", markersize=4.5, capsize=2, elinewidth=0.95,
+        linestyle="none", elinewidth=rcParams["lines.linewidth"],
         uplims=upper, lolims=lower,
     )
 
@@ -45,8 +47,11 @@ def plot_transient_evolution(
     output: str | Path,
     *,
     title: str | None = None,
+    figsize: tuple[float, float] | None = None,
 ) -> Path:
-    """Save a three-panel PNG and return its path.
+    """Save an equal-height three-panel PNG and return its path.
+
+    ``figsize`` overrides the standard canvas in export inches.
 
     Rows are one per observing interval. All use seconds since the same
     observer-frame T0. The measurement keys are ``flux``, ``gamma``,
@@ -60,10 +65,12 @@ def plot_transient_evolution(
     Available flux estimates share ``flux_band_keV`` and ``flux_kind``
     and use erg cm^-2 s^-1. ``gamma`` is the single power-law index.
     """
-    from matplotlib import pyplot as plt
+    from matplotlib import pyplot as plt, rcParams
     from matplotlib.lines import Line2D
 
-    from jinwu.plotting.plotstyle import PALETTE, SERIES_COLORS, apply_style, paper_figsize, save_figure, set_log_axis
+    from jinwu.plotting.plotstyle import (
+        apply_style, get_style, series_style, resolve_layout, save_figure, set_log_axis,
+    )
 
     time_zeros = {row.get("t0_utc") for row in rows if row.get("t0_utc")}
     if len(time_zeros) > 1 or any(row.get("time_frame", "observer") != "observer" for row in rows):
@@ -88,10 +95,13 @@ def plot_transient_evolution(
         band = next(iter(bands))
         if len(band) != 2 or not 0 < band[0] < band[1] < float("inf"):
             raise ValueError("Evolution flux estimates require a valid observer-frame band in keV.")
-        band_label = f"{next(iter(kinds)).replace('_', ' ').capitalize()} {band[0]:g}–{band[1]:g} keV "
+        band_label = f"{next(iter(kinds)).replace('_', ' ').capitalize()}\n{band[0]:g}–{band[1]:g} keV "
 
+    apply_style()
+    theme = get_style()
+    palette = theme["palette"]
     instruments = sorted({row["instrument"] for panel in panels for row, _, _ in panel})
-    colors = {name: SERIES_COLORS[i % len(SERIES_COLORS)] for i, name in enumerate(instruments)}
+    colors = {name: series_style(i)["color"] for i, name in enumerate(instruments)}
     time_spans = [(row["t_start"], row["t_stop"]) for row in rows]
     time_spans.extend(
         (estimate["t_start"], estimate["t_stop"])
@@ -99,8 +109,10 @@ def plot_transient_evolution(
         if "t_start" in estimate and "t_stop" in estimate
     )
 
-    apply_style()
-    fig, axes = plt.subplots(3, 1, figsize=paper_figsize((8.0, 7.5)), sharex=True, layout="constrained")
+    layout = resolve_layout("stack", nrows=3, figsize=figsize, fallback=(8.0, 7.5))
+    fig, axes = plt.subplots(
+        3, 1, sharex=True, **layout["figure_kwargs"], gridspec_kw=layout["gridspec_kw"],
+    )
     try:
         if time_spans:
             first = min(start for start, _ in time_spans)
@@ -135,8 +147,8 @@ def plot_transient_evolution(
         }
         nh_legend = {}
         if len(fixed_galactic) == 1:
-            axes[2].axhline(next(iter(fixed_galactic)), color=PALETTE["muted"], linestyle=":", linewidth=1)
-            nh_legend["Fixed Galactic"] = Line2D([], [], ls=":", color=PALETTE["muted"])
+            axes[2].axhline(next(iter(fixed_galactic)), color=palette["muted"], linestyle=":")
+            nh_legend["Fixed Galactic"] = Line2D([], [], ls=":", color=palette["muted"])
         seen_review = seen_shared = seen_fixed = False
         status_labels = {
             "upper_limit": ("Upper limit", r"$\downarrow$"),
@@ -156,12 +168,12 @@ def plot_transient_evolution(
                 seen_shared |= bool(estimate.get("shared"))
                 if estimate["status"] in status_labels:
                     label, arrow = status_labels[estimate["status"]]
-                    legend[label] = Line2D([], [], ls="none", marker=arrow, color=PALETTE["reference"], label=label)
+                    legend[label] = Line2D([], [], ls="none", marker=arrow, color=palette["reference"], label=label)
                 marker = "+" if fixed else markers[key]
                 if estimate["status"] == "conditional_flux":
                     marker = "x"
                     legend["T100-calibrated flux"] = Line2D(
-                        [], [], ls="none", marker=marker, color=PALETTE["reference"],
+                        [], [], ls="none", marker=marker, color=palette["reference"],
                         label="T100-calibrated flux",
                     )
                 if key == "additional_nh_1e22":
@@ -179,45 +191,55 @@ def plot_transient_evolution(
                 if key in fields[2]:
                     if fixed:
                         label = f"{label.removeprefix('Fitted ')} (fixed)"
-                    nh_legend[label] = Line2D([], [], ls="none", marker=marker, color=PALETTE["reference"])
+                    nh_legend[label] = Line2D([], [], ls="none", marker=marker, color=palette["reference"])
                 else:
                     seen_fixed |= fixed
                 _draw_estimate(
                     ax, row, estimate, color=colors[row["instrument"]],
                     marker=marker, arrow_length=arrow_length, review=review,
                 )
+                if theme["name"] == "mono":
+                    # Point shapes encode scientific state/absorber type, not instrument.
+                    ax.annotate(
+                        row["instrument"],
+                        (estimate.get("t_center", row["t_center"]), estimate["value"]),
+                        xytext=(0.5 * rcParams["font.size"], 0.5 * rcParams["font.size"]),
+                        textcoords="offset points", color=colors[row["instrument"]],
+                    )
             if not panel:
-                ax.text(0.5, 0.5, empty_label, color=PALETTE["muted"],
+                ax.text(0.5, 0.5, empty_label, color=palette["muted"],
                         transform=ax.transAxes, ha="center", va="center")
                 ax.set_yticks([])
-            ax.grid(alpha=0.2, which="major")
 
         axes[0].set_ylabel(f"{band_label}flux\n" + r"(erg cm$^{-2}$ s$^{-1}$)")
-        axes[1].set_ylabel(r"Power-law photon index $\Gamma$")
-        axes[2].set_ylabel(r"Column density $N_\mathrm{H}$" + "\n" + r"($10^{22}$ cm$^{-2}$)")
+        axes[1].set_ylabel("Power-law\nphoton index\n" + r"$\Gamma$")
+        axes[2].set_ylabel("Column\n" + r"density $N_\mathrm{H}$" + "\n" + r"($10^{22}$ cm$^{-2}$)")
+        narrow = fig.get_figwidth() * 72 / rcParams["font.size"] < 35
         t0_label = f"T0 = {next(iter(time_zeros))} UTC" if time_zeros else ""
-        axes[-1].set_xlabel("Observer time since T0 (s)" + (f"   ·   {t0_label}" if t0_label else ""))
+        separator = "\n" if narrow else "   ·   "
+        axes[-1].set_xlabel("Observer time since T0 (s)" + (separator + t0_label if t0_label else ""),
+                            loc="right" if narrow else "center")
         if title:
             fig.suptitle(title)
         if seen_review:
             legend["Fit requires review"] = Line2D(
                 [], [], ls="none", marker="o", markerfacecolor="none",
-                color=PALETTE["reference"], label="Fit requires review",
+                color=palette["reference"], label="Fit requires review",
             )
         if seen_shared:
             legend["Shared fit span"] = Line2D(
-                [], [], ls="--", color=PALETTE["reference"], label="Shared fit span",
+                [], [], ls="--", color=palette["reference"], label="Shared fit span",
             )
         if seen_fixed:
             legend["Fixed value"] = Line2D(
-                [], [], ls="none", marker="+", color=PALETTE["reference"], label="Fixed value",
+                [], [], ls="none", marker="+", color=palette["reference"], label="Fixed value",
             )
         if legend or nh_legend:
             handles = list(legend.values())
             for label, handle in nh_legend.items():
                 handle.set_label(label)
                 handles.append(handle)
-            fig.legend(handles=handles, loc="outside lower center", ncols=3)
-        return save_figure(fig, output, formats=("png",))["png"]
+            fig.legend(handles=handles, loc="outside lower center", ncols=1 if narrow else 3)
+        return save_figure(fig, output, formats=("png",), **layout["savefig_kwargs"])["png"]
     finally:
         plt.close(fig)

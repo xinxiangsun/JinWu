@@ -138,6 +138,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `_parse_ds9_region_shape` / `parse_ds9_region_line` | `packages/jinwu/src/jinwu/ftools/region.py` | 解析 DS9 区域、保留排除符号及坐标系统；赤道六十进制坐标和显式角秒/角分尺寸 | 是 |
 | `_place_lightcurve_fit_labels` | `packages/jinwu/src/jinwu/plotting/plot.py` | `LightcurveFitter.plot_fit` 的智能斜率/折断标签排版；集中像素障碍、碰撞搜索和模型标签职责，使拟合入口直接保留主曲线与残差 | 是 |
 | `paper_style` / `paper_figsize` / `save_figure(bbox_inches=...)` | `packages/jinwu/src/jinwu/plotting/plotstyle.py` | 最终英寸尺寸的临时论文样式、协调字号点线与刻度、字体缺失提示、供绘图入口解析论文画布，以及在上下文内默认保留画布尺寸的 PNG/PDF 导出 | 是 |
+| `resolve_layout` / `style_context` / `get_style` / `series_style` / `corner_kwargs` | `packages/jinwu/src/jinwu/plotting/plotstyle.py` | 按科学面板结构解析论文或屏幕画布、GridSpec 与保存参数；曲线、能谱和仪器诊断共用，支持四主题与非颜色编码 | 是 |
 | `FXTInput` / `FXTPipeline` / `FXTResult` | `packages/jinwu-ep/src/jinwu/ep/fxt/pipeline.py` | FXT L2/L3 逐观测 FXTA/B 联合 PL 拟合、显式短时段重抽、模块计数与条件谱形上限，保留 pile-up 审查状态 | 是 |
 | `TAInput` / `TAPipeline` / `TAResult` / `combine_ta_flux_rows` / `save_ta_flux_curve` | `packages/jinwu-ep/src/jinwu/ep/ta.py` | 同源 WXT/FXT 分析、WXT 跨观测共享吸收、统一 EP 时间和观测者系 0.5–4 keV 去吸收通量表与图 | 是 |
 | `screen_cosmic_ray_frames` | `packages/jinwu-ep/src/jinwu/ep/wxt/cosmic_rays.py` | CMOSFRAM 唯一匹配、逐帧诊断，以及人工确认后整帧排除并同步 GTI/有效曝光 | 是 |

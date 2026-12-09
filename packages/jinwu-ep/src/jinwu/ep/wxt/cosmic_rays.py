@@ -25,6 +25,7 @@ def screen_cosmic_ray_frames(
     threshold: int = 5,
     confirmed_frames: Sequence[int] = (),
     make_plots: bool = True,
+    figsize=None,
 ) -> dict:
     """Screen frames and optionally exclude explicitly human-confirmed frames.
 
@@ -32,6 +33,7 @@ def screen_cosmic_ray_frames(
     requires CMOSFRAM, a unique frame timestamp, TIMEDEL, TIMEPIXR, and native
     GTIs; the independent output gets reduced GTIs and live exposure. Matching
     is exact on TIME/X/Y/PI, following EPTA, with ambiguous joins rejected.
+    ``figsize`` overrides only the counts canvas in inches, not RAWXY geometry.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     result = {"status": "missing_cmosfram", "screening_threshold": int(threshold),
@@ -105,30 +107,32 @@ def screen_cosmic_ray_frames(
         result["position_type"] = clean_header.get("XPITYPE")
         if make_plots and all_ids.size:
             import matplotlib.pyplot as plt
+            from jinwu.plotting.plotstyle import apply_style, get_style, paper_figsize, resolve_layout, save_figure, series_style
 
-            fig, ax = plt.subplots(figsize=(9, 3))
-            ax.plot(all_ids - all_ids[0], all_counts, lw=0.6, label="All cleaned events")
-            ax.plot(src_ids - all_ids[0], src_counts, ".", ms=3, label="Source region")
-            ax.axhline(threshold, color="0.5", ls="--")
+            apply_style()
+            palette = get_style()["palette"]
+            source_style = series_style(1)
+            layout = resolve_layout("single", figsize=figsize)
+            fig, ax = plt.subplots(**layout["figure_kwargs"])
+            ax.plot(all_ids - all_ids[0], all_counts, color=palette["data"], label="All cleaned events")
+            ax.plot(src_ids - all_ids[0], src_counts, marker=source_style["marker"], ls="none",
+                    color=source_style["color"], label="Source region")
+            ax.axhline(threshold, color=palette["reference"], ls="--")
             ax.set(xlabel="CMOS frame offset", ylabel="Counts per frame")
             ax.legend()
-            fig.tight_layout()
-            path = output_dir / "frame_counts.png"
-            fig.savefig(path, dpi=180)
+            path = save_figure(fig, output_dir / "frame_counts", **layout["savefig_kwargs"])["png"]
             plt.close(fig)
             result["outputs"]["frame_counts_plot"] = str(path)
             for frame in sorted(set(suspicious.tolist()).union(map(int, confirmed_frames))):
                 mask = frames == frame
                 if not np.any(mask) or not {"RAWX", "RAWY"}.issubset(clean.names):
                     continue
-                fig, ax = plt.subplots(figsize=(5, 5))
-                ax.scatter(clean["RAWX"][mask], clean["RAWY"][mask], s=8)
+                fig, ax = plt.subplots(figsize=paper_figsize((5, 5)), layout="constrained")
+                ax.scatter(clean["RAWX"][mask], clean["RAWY"][mask], color=palette["data"])
                 ax.set(xlabel="RAWX [pixel]", ylabel="RAWY [pixel]",
                        title=f"Frame {frame}: {int(np.sum(mask))} cleaned events")
                 ax.set_aspect("equal", adjustable="datalim")
-                path = output_dir / f"frame_{frame}_rawxy.png"
-                fig.tight_layout()
-                fig.savefig(path, dpi=180)
+                path = save_figure(fig, output_dir / f"frame_{frame}_rawxy")["png"]
                 plt.close(fig)
                 result["outputs"][f"frame_{frame}_rawxy"] = str(path)
         if confirmed_frames:

@@ -56,6 +56,9 @@ class AbsorptionBudget:
     metadata: dict
     figure: object = field(default=None, repr=False)
     axes: object = field(default=None, repr=False)
+    # Save separately from plot(), retaining its canvas policy on the owner,
+    # not as hidden state or a savefig override on the returned Figure.
+    _savefig_kwargs: dict = field(default_factory=dict, init=False, repr=False, compare=False)
 
     def to_json(self, path):
         """将带单位的表格写入 JSON；未定义值写为 JSON null。
@@ -95,7 +98,7 @@ class AbsorptionBudget:
             Path(path).write_text(result)
         return result
 
-    def plot(self, elements=None, *, unweighted=False, fraction_scale="log", energy_scale="linear"):
+    def plot(self, elements=None, *, unweighted=False, fraction_scale="log", energy_scale="linear", figsize=None):
         """绘制四个不透明度面板，或绘制单个元素的未加权截面。
 
         Plot four opacity panels, or individual unweighted cross sections.
@@ -106,32 +109,37 @@ class AbsorptionBudget:
         undefined values are omitted on logarithmic axes, never floored.
         Hidden supported elements sum into Other in the four-panel plot. All
         data remain in the tables. This method never reevaluates XSPEC.
+        ``figsize`` overrides the standard single or 2×2 canvas in export inches.
         """
-        import matplotlib
         import matplotlib.pyplot as plt
-        from jinwu.plotting.plotstyle import PALETTE, apply_style
+        from jinwu.plotting.plotstyle import get_style, style_context, resolve_layout
         if fraction_scale not in ("linear", "log"):
             raise ValueError("fraction_scale must be linear or log")
         if energy_scale not in ('linear', 'log'):
             raise ValueError('energy_scale must be linear or log')
-        apply_style()
         selected = list(SUPPORTED if elements is None else elements)
         if len(set(selected)) != len(selected) or any(e not in SUPPORTED for e in selected):
             raise ValueError('Plot elements must be distinct supported element symbols')
         order = np.argsort(self.totals['energy_rest'].to_value(u.keV), kind='stable')
         energy = self.totals['energy_rest'].to_value(u.keV)[order]
-        style = {'font.family': 'serif', 'mathtext.fontset': 'cm',
-                 'xtick.direction': 'in', 'ytick.direction': 'in'}
-        with matplotlib.rc_context(style):
-            fig, axes = plt.subplots(1 if unweighted else 2, 1 if unweighted else 2,
-                                     figsize=(10, 6) if unweighted else (13, 9), sharex=True)
+        with style_context():
+            palette = get_style()['palette']
+            layout = resolve_layout(
+                "single" if unweighted else "grid",
+                nrows=1 if unweighted else 2, ncols=1 if unweighted else 2,
+                figsize=figsize, fallback=(10, 6) if unweighted else (13, 9),
+            )
+            fig, axes = plt.subplots(
+                1 if unweighted else 2, 1 if unweighted else 2, sharex=True,
+                **layout["figure_kwargs"], gridspec_kw=layout["gridspec_kw"],
+            )
             panels = [axes] if unweighted else list(axes.flat)
-            palette = [PALETTE[k] for k in ('data', 'model', 'net', 'secondary')]
+            colors = [palette[k] for k in ('data', 'model', 'net', 'secondary')]
             dashes = ['-', (0, (6, 2)), (0, (2, 2)), (0, (6, 2, 1, 2)), (0, (1, 2))]
-            styles = {el: dict(color=palette[i % 4], linestyle=dashes[i // 4],
+            styles = {el: dict(color=colors[i % 4], linestyle=dashes[i // 4],
                               marker=['o', 's', '^', 'D'][i % 4],
                               markevery=(i % 11, max(1, len(energy) // 12)),
-                              markersize=3, markerfacecolor='white', markeredgewidth=.7)
+                              markerfacecolor=plt.rcParams['axes.facecolor'])
                       for i, el in enumerate(SUPPORTED)}
             quantities = ['sigma_element'] if unweighted else ['sigma_weighted', 'sigma_fraction_pct', 'tau', 'tau_fraction_pct']
             rows = {el: self.elements[self.elements['element'] == el] for el in SUPPORTED}
@@ -146,13 +154,13 @@ class AbsorptionBudget:
                         panel.plot(energy, np.where(valid, y, np.nan), label=label,
                                    **kwargs)
                 for el in selected:
-                    draw(values(el, key), el, linewidth=1.5, **styles[el])
+                    draw(values(el, key), el, **styles[el])
                 hidden = [el for el in SUPPORTED if el not in selected]
                 if hidden and not unweighted:
-                    draw(np.sum([values(el, key) for el in hidden], axis=0), 'Other', color=PALETTE['background'], linestyle=(0, (3, 1, 1, 1)), linewidth=1.4)
+                    draw(np.sum([values(el, key) for el in hidden], axis=0), 'Other', color=palette['background'], linestyle=(0, (3, 1, 1, 1)))
                 if key in ['sigma_weighted', 'tau']:
                     column = self.totals['sigma_total' if key == 'sigma_weighted' else 'tau_total']
-                    draw(np.asarray(getattr(column, 'value', column))[order], 'Total', color=PALETTE['text'], linewidth=2.4, zorder=5)
+                    draw(np.asarray(getattr(column, 'value', column))[order], 'Total', color=palette['text'], linewidth=1.6 * plt.rcParams['lines.linewidth'], zorder=5)
                 panel.set_xscale(energy_scale)
                 if energy_scale == 'linear' and len(energy) > 1:
                     panel.set_xlim(energy.min(), energy.max())
@@ -166,46 +174,54 @@ class AbsorptionBudget:
                 else:
                     panel.set_ylim(0, 100)
                 if key == 'tau':
-                    panel.axhline(1., color=PALETTE['reference'], linestyle=(0, (8, 3)),
-                                  linewidth=1.8, zorder=10)
+                    panel.axhline(1., color=palette['reference'], linestyle=(0, (8, 3)), zorder=10)
                     panel.text(.98, 1., r'$\tau=1$', transform=panel.get_yaxis_transform(),
-                               ha='right', va='bottom', fontsize=11,
-                               bbox=dict(facecolor='white', edgecolor='none', alpha=.85))
+                               ha='right', va='bottom',
+                               bbox=dict(facecolor=plt.rcParams['axes.facecolor'], edgecolor='none', alpha=.85))
                     total_tau = np.asarray(self.totals['tau_total'])[order]
                     for i in range(len(energy) - 1):
                         if (np.isfinite(total_tau[i:i+2]).all() and
                             (total_tau[i] - 1) * (total_tau[i+1] - 1) < 0):
                             # 这里只标出相邻采样点构成的区间，不跨吸收边插值求根。
                             # Mark only the bracket formed by adjacent samples; do not interpolate a root across an edge.
-                            panel.axvspan(energy[i], energy[i+1], color=PALETTE['reference'], alpha=.16)
-                panel.set_xlabel('Rest-frame energy (keV)')
+                            panel.axvspan(energy[i], energy[i+1], color=palette['reference'], alpha=.16)
+                if panel.get_subplotspec().is_last_row():
+                    panel.set_xlabel('Rest-frame energy (keV)')
                 panel.tick_params(which='both', top=True, right=True)
-                panel.grid(True, which='major', alpha=.18, linewidth=.6)
+                panel.grid(True, which='major', alpha=.18)
                 panel.grid(False, which='minor')
                 if not panel.get_legend_handles_labels()[0] and not unweighted:
-                    panel.text(.5, .5, 'No validated element decomposition', ha='center', va='center', transform=panel.transAxes, color='darkred')
-            labels = {'sigma_element': 'Element cross section (cm²)' if self.metadata['backend'] == 'atomic' else 'Isolated-composition effective coefficient (cm²)', 'sigma_weighted': 'Cross section per H nucleus (cm²)',
-                      'sigma_fraction_pct': 'Cross-section contribution (%)', 'tau': 'Optical depth', 'tau_fraction_pct': 'Optical-depth contribution (%)'}
+                    panel.text(.5, .5, 'No validated element decomposition', ha='center', va='center', transform=panel.transAxes, color=palette['model'])
+            labels = {'sigma_element': 'Element cross section\n(cm²)' if self.metadata['backend'] == 'atomic' else 'Isolated-composition\neffective coefficient\n(cm²)', 'sigma_weighted': 'Cross section\nper H nucleus (cm²)',
+                      'sigma_fraction_pct': 'Cross-section\ncontribution (%)', 'tau': 'Optical depth', 'tau_fraction_pct': 'Optical-depth\ncontribution (%)'}
             for panel, key in zip(panels, quantities):
                 panel.set_ylabel(labels[key])
             invalid = int(np.sum(self.totals['status'] != 'ok'))
-            if invalid:
-                fig.text(.5, .005, f'{invalid} point(s): unvalidated decomposition/edge; contributions masked. See status and diagnostics.', ha='center', fontsize=9, color='darkred')
             handles = {}
             for panel in panels:
                 for handle, label in zip(*panel.get_legend_handles_labels()):
                     handles.setdefault(label, handle)
+            narrow = fig.get_figwidth() * 72 / plt.rcParams['font.size'] < 35
             if handles:
                 labels_order = (['Total'] if 'Total' in handles else []) + [x for x in handles if x != 'Total']
                 fig.legend([handles[x] for x in labels_order], labels_order,
-                           loc='upper center', bbox_to_anchor=(.5, .95), ncol=6,
-                           handlelength=3.8, columnspacing=1.8, fontsize=10)
+                           loc='outside lower center', ncol=4,
+                           handlelength=2.6 if narrow else 3.8,
+                           columnspacing=0.9 if narrow else 1.8)
             title = ('Neutral atomic opacity · vphabs / vern' if self.metadata['backend'] == 'atomic'
                      else ('Effective ISM opacity · zTBabs (rest frame)' if self.metadata['backend'] == 'ztbabs' else 'Effective ISM opacity · TBabs'))
-            fig.suptitle(title + (' — log percentages' if fraction_scale == 'log' and not unweighted else ''),
-                         fontsize=14, fontweight='bold', y=.995)
-            fig.tight_layout(rect=(0, .035, 1, .86))
+            if narrow:
+                title = title.replace(' · ', '\n')
+            if fraction_scale == 'log' and not unweighted:
+                title += '\nLog percentages' if narrow else ' — log percentages'
+            if invalid:
+                title += (f'\nUnvalidated points: {invalid}. Contributions masked.\nSee status and edge diagnostics.'
+                          if narrow else f'\n{invalid} point(s): unvalidated decomposition/edge;'
+                          '\ncontributions masked. See status and diagnostics.')
+            fig.suptitle(title, color=palette['model'] if invalid else palette['text'],
+                         fontweight='bold', y=None if fig.get_constrained_layout() else .995)
         self.figure, self.axes = fig, axes
+        self._savefig_kwargs = layout["savefig_kwargs"]
         return fig, axes
 
     def savefig(self, prefix):
@@ -216,7 +232,7 @@ class AbsorptionBudget:
         if self.figure is None:
             self.plot()
         from jinwu.plotting.plotstyle import save_figure
-        return save_figure(self.figure, prefix, formats=('png', 'pdf'), dpi=300)
+        return save_figure(self.figure, prefix, formats=('png', 'pdf'), dpi=300, **self._savefig_kwargs)
 
     def show(self):
         """使用调用方的 Notebook 或 GUI 后端显示当前图像。

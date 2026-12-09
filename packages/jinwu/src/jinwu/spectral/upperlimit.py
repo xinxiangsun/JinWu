@@ -2452,29 +2452,33 @@ def _render_summary(result: ResponseAwareUpperLimitResult) -> str:
 def _write_diagnostic_plots(
     result: ResponseAwareUpperLimitResult,
     outdir: Path,
+    *,
+    figsize=None,
 ) -> dict[str, str]:
     import matplotlib.pyplot as plt
 
-    from jinwu.plotting.plotstyle import PALETTE, apply_style, save_figure
+    from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout, save_figure
 
     apply_style()
+    layout = resolve_layout("single", figsize=figsize)
+    palette = get_style()["palette"]
     artifacts: dict[str, str] = {}
     amplitudes = np.asarray(result.likelihood_scan.get("amplitude", []), dtype=float)
     delta_stat = np.asarray(result.likelihood_scan.get("delta_stat", []), dtype=float)
     if amplitudes.size:
-        fig, ax = plt.subplots(figsize=(7.0, 5.0))
-        ax.plot(amplitudes, delta_stat, color=PALETTE["data"], lw=1.8)
+        fig, ax = plt.subplots(**layout["figure_kwargs"])
+        ax.plot(amplitudes, delta_stat, color=palette["data"])
         if result.observed_upper_bound is not None:
             bound = result.observed_upper_bound
             if bound.construction != "rapid_xmm":
-                ax.axhline(bound.level.delta_stat, color=PALETTE["reference"], ls="--", label=bound.level.label)
-            ax.axvline(bound.amplitude_upper, color=PALETTE["reference"], ls=":",
+                ax.axhline(bound.level.delta_stat, color=palette["reference"], ls="--", label=bound.level.label)
+            ax.axvline(bound.amplitude_upper, color=palette["reference"], ls=":",
                        label="Posterior upper quantile" if bound.construction == "rapid_xmm" else None)
         ax.set_xlabel("Model amplitude")
         ax.set_ylabel("Profile delta statistic")
         ax.legend(frameon=False)
-        fig.tight_layout()
-        for suffix, path in save_figure(fig, outdir / "upper_limit_likelihood", formats=("png", "svg")).items():
+        for suffix, path in save_figure(fig, outdir / "upper_limit_likelihood", formats=("png", "svg"),
+                                        **layout["savefig_kwargs"]).items():
             artifacts[f"likelihood_{suffix}"] = str(path)
         plt.close(fig)
 
@@ -2484,12 +2488,12 @@ def _write_diagnostic_plots(
     powers = np.asarray(result.sensitivity_diagnostics.get("detection_powers", []), dtype=float)
     if tested.size:
         order = np.argsort(tested)
-        fig, ax = plt.subplots(figsize=(7.0, 5.0))
-        ax.plot(tested[order], powers[order], "o-", color=PALETTE["data"])
+        fig, ax = plt.subplots(**layout["figure_kwargs"])
+        ax.plot(tested[order], powers[order], "o-", color=palette["data"])
         if result.detection_sensitivity is not None:
             ax.axhline(
                 result.detection_sensitivity.target_power,
-                color=PALETTE["reference"],
+                color=palette["reference"],
                 ls="--",
                 label="target detection power",
             )
@@ -2497,8 +2501,8 @@ def _write_diagnostic_plots(
         ax.set_ylabel("Detection probability")
         ax.set_ylim(0.0, 1.02)
         ax.legend(frameon=False)
-        fig.tight_layout()
-        for suffix, path in save_figure(fig, outdir / "upper_limit_sensitivity", formats=("png", "svg")).items():
+        for suffix, path in save_figure(fig, outdir / "upper_limit_sensitivity", formats=("png", "svg"),
+                                        **layout["savefig_kwargs"]).items():
             artifacts[f"sensitivity_{suffix}"] = str(path)
         plt.close(fig)
     return artifacts

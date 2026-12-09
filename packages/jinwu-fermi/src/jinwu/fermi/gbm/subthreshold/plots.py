@@ -2,31 +2,37 @@
 from pathlib import Path
 import numpy as np
 import astropy.units as u
+import matplotlib as mpl
+from matplotlib.colors import to_rgba
+from jinwu.plotting.plotstyle import get_style, resolve_layout, save_figure, series_style, style_context
 
 
-def make_search_plots(full, candidates, prepared, directory, *, ranking):
-    """Write waterfall and per-detector lightcurves; return artifact paths."""
+@style_context()
+def make_search_plots(full, candidates, prepared, directory, *, ranking, figsize=None):
+    """Return waterfall/lightcurve paths; figsize overrides both canvases in inches."""
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     directory = Path(directory)
     outputs = {}
-    figure = Figure(figsize=(10, 4.5), constrained_layout=True)
+    palette = get_style()["palette"]
+    layout = resolve_layout("single", figsize=figsize, fallback=(10, 4.5))
+    figure = Figure(**layout["figure_kwargs"])
     FigureCanvasAgg(figure)
-    axis = figure.subplots()
+    axis = figure.subplots(gridspec_kw=layout["gridspec_kw"])
     if len(full):
         scatter = axis.scatter((full["tstart"] + full["duration"] / 2).to_value(u.s),
-                               full["duration"].to_value(u.s), c=full[ranking], s=9, cmap="viridis")
+                               full["duration"].to_value(u.s), c=full[ranking])
         figure.colorbar(scatter, ax=axis, label=f"{ranking} (uncalibrated score)")
         axis.set_yscale("log", base=2)
     else:
         axis.text(.5, .5, "No valid search windows", ha="center", transform=axis.transAxes)
     axis.set(xlabel="Time since external trigger (s)", ylabel="Search duration (s)")
-    path = directory / "waterfall.png"
-    figure.savefig(path, dpi=150)
-    outputs["waterfall"] = str(path)
-    figure = Figure(figsize=(11, max(4, len(prepared.detectors) * 1.2)), constrained_layout=True)
+    outputs["waterfall"] = str(save_figure(figure, directory / "waterfall", **layout["savefig_kwargs"])["png"])
+    nrows = len(prepared.detectors)
+    layout = resolve_layout("stack", nrows=nrows, figsize=figsize, fallback=(11, max(4, nrows * 1.2)))
+    figure = Figure(**layout["figure_kwargs"])
     FigureCanvasAgg(figure)
-    axes = np.atleast_1d(figure.subplots(len(prepared.detectors), 1, sharex=True))
+    axes = np.atleast_1d(figure.subplots(nrows, 1, sharex=True, gridspec_kw=layout["gridspec_kw"]))
     step = prepared.edges[1] - prepared.edges[0]
     block = max(1, round(.256 / step))
     n = len(prepared.counts) // block
@@ -37,18 +43,18 @@ def make_search_plots(full, candidates, prepared, directory, *, ranking):
         exposure = prepared.exposure[:n * block, d].reshape(n, block).sum(axis=1)
         model = (prepared.rates[:n * block, d, channels].sum(axis=1) * prepared.exposure[:n * block, d]).reshape(n, block).sum(axis=1)
         good = exposure > 0
-        axis.plot(centers[good], counts[good] / exposure[good], color="0.3", lw=.6)
-        axis.plot(centers[good], model[good] / exposure[good], color="tab:orange", lw=.8)
+        axis.plot(centers[good], counts[good] / exposure[good], color=palette["data"])
+        axis.plot(centers[good], model[good] / exposure[good], color=palette["background"], ls="--")
         axis.set_ylabel(detector)
         if len(full):
             axis.set_xlim(full["tstart"].to_value(u.s).min(), (full["tstart"] + full["duration"]).to_value(u.s).max())
         for candidate in candidates:
             a, b = candidate["tstart"].to_value(u.s), (candidate["tstart"] + candidate["duration"]).to_value(u.s)
-            axis.axvspan(a, b, color="tab:blue", alpha=.1)
+            axis.axvspan(a, b, facecolor=to_rgba(palette["band"], .1), edgecolor=palette["band"],
+                         linewidth=mpl.rcParams["lines.linewidth"], hatch=series_style(1)["hatch"])
     axes[-1].set_xlabel("Time since external trigger (s); detector rates in counts/s")
-    path = directory / "lightcurves.png"
-    figure.savefig(path, dpi=150)
-    outputs["lightcurves"] = str(path)
+    axes[-1].tick_params(axis="x", pad=.75 * mpl.rcParams["font.size"])
+    outputs["lightcurves"] = str(save_figure(figure, directory / "lightcurves", **layout["savefig_kwargs"])["png"])
     return outputs
 
 

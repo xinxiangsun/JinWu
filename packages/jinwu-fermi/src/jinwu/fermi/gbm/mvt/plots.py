@@ -2,16 +2,23 @@
 import json
 from pathlib import Path
 import numpy as np
+import matplotlib as mpl
+from matplotlib.colors import to_rgba
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg
+from jinwu.plotting.plotstyle import format_log_axis, get_style, resolve_layout, save_figure, series_style, style_context
 from .engine import load_validation_curve
 
 
-def make_mvt_plots(summary, workspace):
-    """Save counts/background, Haar, resampling/stability and validation panels."""
-    fig = Figure(figsize=(10, 8), constrained_layout=True)
+@style_context()
+def make_mvt_plots(summary, workspace, *, figsize=None):
+    """Save diagnostic panels; optional figsize overrides both export canvases (inches)."""
+    palette = get_style()["palette"]
+    data = series_style(0)
+    layout = resolve_layout("grid", nrows=2, ncols=2, figsize=figsize, fallback=(10, 8))
+    fig = Figure(**layout["figure_kwargs"])
     FigureCanvasAgg(fig)
-    ax_lc, ax_haar, ax_stable, ax_curve = fig.subplots(2, 2).ravel()
+    ax_lc, ax_haar, ax_stable, ax_curve = fig.subplots(2, 2, gridspec_kw=layout["gridspec_kw"]).ravel()
     rows = summary["resolutions"]
     last = rows[-1]
     source = summary["source_interval_s"]
@@ -22,49 +29,65 @@ def make_mvt_plots(summary, workspace):
         n = len(counts) // factor
         grouped = counts[:n * factor].reshape(n, factor).sum(axis=1)
         dt = last["bin_width_s"] * factor
-        ax_lc.stairs(grouped / dt, edges[::factor][:n + 1], label="Observed counts / bin width")
-    ax_lc.axhline(rate, color="tab:orange", label="Mean fitted background")
+        ax_lc.stairs(grouped / dt, edges[::factor][:n + 1], color=palette["data"], label="Observed counts / bin width")
+    ax_lc.axhline(rate, color=palette["background"], ls="--", label="Mean fitted background")
     ax_lc.set(xlabel="Time since trigger (s)", ylabel="Counts s$^{-1}$", xlim=source)
-    ax_lc.legend(fontsize=8)
+    ax_lc.tick_params(axis="x", pad=.75 * mpl.rcParams["font.size"])
+    ax_lc.legend(loc="lower center", bbox_to_anchor=(.5, 1), borderaxespad=.35)
     with np.load(last["products"]["haar"], allow_pickle=False) as haar:
         if "tau" in haar:
             tau, power, error = haar["tau"] * 1000, haar["power"], haar["power_error"]
             good = (power > 0) & np.isfinite(power) & np.isfinite(error)
-            ax_haar.errorbar(tau[good], power[good], yerr=error[good], fmt=".", markersize=3, label="Single observed realization")
+            ax_haar.errorbar(tau[good], power[good], yerr=error[good], fmt=data["marker"],
+                             color=palette["data"], label="Single observed realization")
             ax_haar.set(xscale="log", yscale="log")
-    ax_haar.set(xlabel="Haar timescale (ms)", ylabel="Original normalized power",
-                title=f"Single-realization state: {last['base']['estimator_status']}")
+    estimator_status = last["base"]["estimator_status"].replace("_", " ")
+    ax_haar.set(xlabel="Haar timescale (ms)", ylabel="Original\nnormalized power",
+                title=f"Single-realization state: {estimator_status}")
     for row in rows:
         q = row["resampling"]["percentiles_s"]
         if q is not None:
             p16, median, p84 = np.array(q) * 1000
             ax_stable.errorbar(row["bin_width_s"] * 1000, median,
-                              yerr=[[median - p16], [p84 - median]], fmt="o", color="tab:blue")
-    ax_stable.set(xscale="log", yscale="log", xlabel="Analysis bin width (ms)", ylabel="Conditional median MVT (ms)",
+                              yerr=[[median - p16], [p84 - median]], fmt=data["marker"], color=palette["data"])
+    ax_stable.set(xscale="log", yscale="log", xlabel="Analysis bin width (ms)", ylabel="Conditional median\nMVT (ms)",
                   title=f"Stability: {summary['stability_passed']}")
     model = load_validation_curve()
     mvt = 10 ** model["mvt_grid_log"]
     ax_curve.fill_betweenx(mvt, 10 ** model["snr_lower_log"], 10 ** model["snr_upper_log"],
-                           alpha=.25, color="tab:orange", label="Paper bootstrap 95% band")
-    ax_curve.plot(10 ** model["snr_median_log"], mvt, color="tab:red")
+                           facecolor=to_rgba(palette["band"], .25), edgecolor=palette["band"],
+                           linewidth=mpl.rcParams["lines.linewidth"], hatch=series_style(1)["hatch"],
+                           label="Paper bootstrap 95% band")
+    ax_curve.plot(10 ** model["snr_median_log"], mvt, color=palette["model"])
     if "validation" in last:
         v = last["validation"]
-        ax_curve.plot(v["snr_mvt"], v["mvt_ms"], "o", color="black", label=summary["interpretation"])
+        ax_curve.plot(v["snr_mvt"], v["mvt_ms"], marker=data["marker"], ls="none",
+                      color=palette["data"], label=summary["interpretation"].replace("_", " "))
     ax_curve.set(xscale="log", yscale="log", xlabel="Frozen helper SNR$_{MVT}$ (total counts)", ylabel="MVT (ms)")
-    ax_curve.legend(fontsize=8)
-    fig.suptitle(f"GBM MVT: observer frame, {summary['energy_range_keV']} keV\nDetectors: {', '.join(summary['selected_detectors'])}", fontsize=12)
-    path = Path(workspace) / "mvt_diagnostics.png"
-    fig.savefig(path, dpi=160)
+    ax_curve.legend(loc="lower center", bbox_to_anchor=(.5, 1), borderaxespad=.35)
+    for axis in (ax_haar, ax_stable, ax_curve):
+        if axis.get_xscale() == "log":
+            format_log_axis(axis, "x")
+            # The native minor labels keep the stability scale readable when
+            # its interval contains no integer power of ten in milliseconds.
+            if axis is not ax_stable:
+                format_log_axis(axis, "y")
+    energy_min, energy_max = summary["energy_range_keV"]
+    fig.suptitle(f"GBM MVT: observer frame, {energy_min:g}–{energy_max:g} keV"
+                 f"\nDetectors: {', '.join(summary['selected_detectors'])}")
+    path = save_figure(fig, Path(workspace) / "mvt_diagnostics", **layout["savefig_kwargs"])["png"]
 
-    dist = Figure(figsize=(7, 4), constrained_layout=True)
+    layout = resolve_layout("single", figsize=figsize, fallback=(7, 4))
+    dist = Figure(**layout["figure_kwargs"])
     FigureCanvasAgg(dist)
-    ax = dist.subplots()
+    ax = dist.subplots(gridspec_kw=layout["gridspec_kw"])
     samples = json.loads(Path(last["products"]["resamples"]).read_text())["samples"]
     values = [s["mvt_s"] * 1000 for s in samples if s["estimator_status"] == "measurement"]
     if values:
-        ax.hist(values, bins="auto", histtype="step", color="tab:blue")
-    ax.set(xlabel="MVT (ms): measured samples only", ylabel="Resample count",
-           title=str(last["resampling"]["state_counts"]))
-    path_dist = Path(workspace) / "mvt_resampling.png"
-    dist.savefig(path_dist, dpi=160)
+        ax.hist(values, bins="auto", histtype="step", color=palette["data"], linewidth=mpl.rcParams["lines.linewidth"])
+    counts = [f"{state.replace('_', ' ')}: {count}" for state, count in last["resampling"]["state_counts"].items()]
+    narrow = dist.get_figwidth() * 72 / mpl.rcParams["font.size"] < 35
+    title = "\n".join(", ".join(counts[i:i + 2]) for i in range(0, len(counts), 2)) if narrow else ", ".join(counts)
+    ax.set(xlabel="MVT (ms): measured samples only", ylabel="Resample count", title=title)
+    path_dist = save_figure(dist, Path(workspace) / "mvt_resampling", **layout["savefig_kwargs"])["png"]
     return {"diagnostics_plot": str(path), "resampling_plot": str(path_dist)}

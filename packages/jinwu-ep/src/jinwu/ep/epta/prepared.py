@@ -12,7 +12,7 @@ from jinwu.instruments import Catalog
 from jinwu.instruments.config import InstrumentConfig, WXT
 from jinwu.spectral.fit import fit_xray_models
 from jinwu.spectral.galactic import load_galactic_absorption_cache
-from jinwu.plotting.plotstyle import SERIES_COLORS, apply_style, save_figure
+from jinwu.plotting.plotstyle import apply_style, resolve_layout, save_figure, series_style
 from jinwu.workflows.products import collect_runtime_environment
 from jinwu.spectral.spectrum_prep import prepare_spectra
 from jinwu.time import Time
@@ -108,13 +108,15 @@ def combine_ta_flux_rows(rows: Sequence[Mapping[str, Any]], *, trigger_time_utc:
 
 
 def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | str, *, title: str,
-                       formats: Sequence[str] = ("png",)) -> dict[str, str]:
+                       formats: Sequence[str] = ("png",), figsize=None) -> dict[str, str]:
     """Save normalized rows as JSON/ECSV/CSV and plot WXT/FXT flux with UL arrows.
 
     Missing intervals stay missing; upper-limit confidence/provenance remains
     in the tables. This function consumes derived rows without refitting spectra.
+    ``figsize`` overrides the standard single-panel canvas in export inches.
     """
     import matplotlib.pyplot as plt
+    layout = resolve_layout("single", figsize=figsize) if rows else None
     output = Path(output_root)
     output.mkdir(parents=True, exist_ok=True)
     products = {"flux_rows": str(write_json(output / "flux_rows.json", list(rows)))}
@@ -137,8 +139,9 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
         table.write(path, format=format_name, overwrite=True)
         products[f"flux_{extension}"] = str(path)
     apply_style()
-    fig, ax = plt.subplots(figsize=(7.2, 4.4))
-    for instrument, color, marker in (("WXT", SERIES_COLORS[0], "o"), ("FXT", SERIES_COLORS[1], "s")):
+    fig, ax = plt.subplots(**layout["figure_kwargs"])
+    for index, (instrument, marker) in enumerate((("WXT", "o"), ("FXT", "s"))):
+        color = series_style(index)["color"]
         labeled = False
         for row in rows:
             if row["instrument"] != instrument:
@@ -149,12 +152,12 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
             xerr = np.array([[time - row["t_start"]], [row["t_stop"] - time]])
             if row.get("is_upper_limit"):
                 ax.errorbar(time, flux, xerr=xerr, yerr=0.25 * flux, uplims=True,
-                            fmt=marker, color=color, ms=4, label=label)
+                            fmt=marker, color=color, label=label)
             else:
                 errors = (row.get("error_minus"), row.get("error_plus"))
                 yerr = np.array(errors).reshape(2, 1) if all(value is not None for value in errors) else None
                 ax.errorbar(time, flux, xerr=xerr, yerr=yerr, fmt=marker, color=color,
-                            ms=4, capsize=2, label=label)
+                            label=label)
     if all(row["t_start"] > 0 for row in rows):
         ax.set_xscale("log")
     else:
@@ -163,9 +166,8 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
     ax.set_yscale("log")
     ax.set(xlabel="Time since T0 (s)", ylabel=r"Unabsorbed 0.5–4 keV flux (erg cm$^{-2}$ s$^{-1}$)", title=title)
     ax.legend(frameon=False)
-    ax.grid(alpha=0.18, which="major")
-    fig.tight_layout()
-    products.update({f"plot_{key}": str(path) for key, path in save_figure(fig, output / "flux_curve", formats).items()})
+    products.update({f"plot_{key}": str(path) for key, path in save_figure(fig, output / "flux_curve", formats,
+                                                                     **layout["savefig_kwargs"]).items()})
     plt.close(fig)
     return products
 

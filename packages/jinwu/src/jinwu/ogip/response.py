@@ -32,17 +32,23 @@ class ArfData(ArfBase):
         self,
         ax: Optional[Any] = None,
         *,
+        figsize: Optional[tuple[float, float]] = None,
         energy_unit: str = 'keV',
         yscale: str = 'linear',
         title: Optional[str] = None,
         **kwargs,
     ):
         import matplotlib.pyplot as _plt
+        from jinwu.plotting.plotstyle import apply_style, resolve_layout
 
+        apply_style()
         mid_e = 0.5 * (np.asarray(self.energ_lo) + np.asarray(self.energ_hi))
-        ax = ax or _plt.gca()
+        if ax is None:
+            if _plt.get_fignums():
+                ax = _plt.gca()
+            else:
+                _, ax = _plt.subplots(**resolve_layout("single", figsize=figsize)["figure_kwargs"])
         assert ax is not None
-        kwargs.setdefault('lw', 1.0)
         ax.plot(mid_e, self.specresp, **kwargs)
         ax.set_xlabel(f"Energy ({energy_unit})")
         ax.set_ylabel("Effective Area (cm$^2$)")
@@ -50,7 +56,6 @@ class ArfData(ArfBase):
         if title is None:
             title = Path(str(getattr(self, 'path', ''))).name or 'ARF'
         ax.set_title(title)
-        ax.grid(alpha=0.3, ls='--')
         return ax
 
     def rebin(self, factor: int) -> 'ArfData':
@@ -211,16 +216,25 @@ class RmfData(RmfBase):
         self,
         ax: Optional[Any] = None,
         *,
+        figsize: Optional[tuple[float, float]] = None,
         kind: str = 'matrix',
         row: int = 0,
         yscale: str = 'linear',
-        cmap: str = 'viridis',
+        cmap: Optional[str] = None,
         title: Optional[str] = None,
         **kwargs,
     ):
         import matplotlib.pyplot as _plt
+        from jinwu.plotting.plotstyle import apply_style, get_style, resolve_layout
 
-        ax = ax or _plt.gca()
+        apply_style()
+        if cmap is None:
+            cmap = get_style()["cmap"]
+        if ax is None:
+            if _plt.get_fignums():
+                ax = _plt.gca()
+            else:
+                _, ax = _plt.subplots(**resolve_layout("single", figsize=figsize)["figure_kwargs"])
         assert ax is not None
         if kind == 'matrix':
             dm = self.dense_matrix
@@ -234,7 +248,6 @@ class RmfData(RmfBase):
         else:
             dm = self.dense_matrix
             row = max(0, min(dm.shape[0] - 1, int(row)))
-            kwargs.setdefault('lw', 1.0)
             ax.plot(dm[row], **kwargs)
             ax.set_xlabel('Channel')
             ax.set_ylabel('Probability')
@@ -242,7 +255,6 @@ class RmfData(RmfBase):
             if title is None:
                 title = f"RMF row {row}"
             ax.set_title(title)
-        ax.grid(alpha=0.3, ls='--')
         return ax
 
     def rebin(self, factor: int) -> 'RmfData':

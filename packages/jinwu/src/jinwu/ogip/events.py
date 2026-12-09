@@ -143,15 +143,21 @@ class EventData(EventDataBase):
         self,
         ax: Optional[Any] = None,
         *,
+        figsize: Optional[Tuple[float, float]] = None,
         bins: Union[int, Tuple[int, int]] = 300,
-        cmap: str = 'viridis',
+        cmap: Optional[str] = None,
         title: Optional[str] = None,
         invert_ra: bool = True,
-        show_grid: bool = True,
+        show_grid: Optional[bool] = None,
         show_colorbar: bool = True,
         **kwargs,
     ):
         import matplotlib.pyplot as _plt
+        from jinwu.plotting.plotstyle import apply_style, get_style, resolve_layout
+
+        apply_style()
+        if cmap is None:
+            cmap = get_style()["cmap"]
 
         def _get_raw_col(name: Optional[str]) -> Optional[np.ndarray]:
             if name is None or self.raw_columns is None:
@@ -237,7 +243,11 @@ class EventData(EventDataBase):
             raise ValueError('No finite RA/DEC values available for plotting')
         ra = ra[mask]
         dec = dec[mask]
-        ax = ax or _plt.gca()
+        if ax is None:
+            if _plt.get_fignums():
+                ax = _plt.gca()
+            else:
+                _, ax = _plt.subplots(**resolve_layout("single", figsize=figsize)["figure_kwargs"])
         assert ax is not None
         h = ax.hist2d(ra, dec, bins=bins, cmap=cmap, **kwargs)
         if show_colorbar:
@@ -250,8 +260,8 @@ class EventData(EventDataBase):
             fname = Path(str(getattr(self, 'path', ''))).name
             title = f'{fname} sky image' if fname else 'Sky image'
         ax.set_title(title)
-        if show_grid:
-            ax.grid(alpha=0.3, ls='--')
+        if show_grid is not None:
+            ax.grid(show_grid)
         return ax
 
     def timescale(

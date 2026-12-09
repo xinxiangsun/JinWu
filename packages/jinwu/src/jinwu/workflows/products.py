@@ -163,7 +163,7 @@ def plot_flux_points(
     points: Sequence[FluxPoint],
     *,
     ax=None,
-    fmt: str = "o",
+    fmt: str | None = None,
     upper_limits: bool = False,
     **artist_kwargs: Any,
 ):
@@ -175,11 +175,11 @@ def plot_flux_points(
     Axis scales and labels belong to the figure that composes the series.
     """
     from matplotlib import pyplot as plt
-    from jinwu.plotting.plotstyle import PALETTE, apply_style
+    from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout
 
     apply_style()
     if ax is None:
-        _, ax = plt.subplots()
+        _, ax = plt.subplots(**resolve_layout()["figure_kwargs"])
     if points:
         time = [p.time for p in points]
         flux = [p.flux for p in points]
@@ -190,7 +190,10 @@ def plot_flux_points(
             yerr = np.asarray(flux) * 0.25
         elif any(lo is not None or hi is not None for lo, hi in errors):
             yerr = np.asarray(errors, dtype=float).T
-        artist_kwargs.setdefault("color", PALETTE["data"])
+        if fmt is None:
+            fmt = "o"
+            if "color" not in artist_kwargs and "c" not in artist_kwargs:
+                artist_kwargs["color"] = get_style()["palette"]["data"]
         ax.errorbar(time, flux, xerr=xerr, yerr=yerr, uplims=upper_limits, fmt=fmt, **artist_kwargs)
     return ax
 
@@ -452,16 +455,19 @@ def plot_net_lightcurve(
     ``timezero_obj`` may be the matching :class:`astropy.time.Time` object and
     is used only to render a UTC axis label.  The numerical light-curve
     products always retain their native mission-time values.
-    ``figsize`` defaults to the active :func:`paper_style` canvas, else (10, 7).
+    ``figsize`` overrides the standard equal-height two-panel canvas.
     """
 
     import matplotlib.pyplot as plt
 
-    from jinwu.plotting.plotstyle import PALETTE, apply_style, paper_figsize, save_figure
+    from jinwu.plotting.plotstyle import get_style, series_style, apply_style, resolve_layout, save_figure
 
     apply_style()
-    figsize = paper_figsize((10, 7), figsize)
-    fig, (top, bottom) = plt.subplots(2, 1, figsize=figsize, sharex=True)
+    palette = get_style()["palette"]
+    layout = resolve_layout("stack", nrows=2, figsize=figsize, fallback=(10, 7))
+    fig, (top, bottom) = plt.subplots(
+        2, 1, sharex=True, **layout["figure_kwargs"], gridspec_kw=layout["gridspec_kw"],
+    )
     reference = 0.0 if timezero is None else float(timezero)
     if timezero is None:
         x_label = "Mission time [s]"
@@ -479,22 +485,22 @@ def plot_net_lightcurve(
             else "Time since T0 (s)"
         )
     curve.as_lightcurve("source", reference_time=reference, timezero_obj=timezero_obj).plot(
-        ax=top, title="", fmt=".", color=PALETTE["data"], label="source",
+        ax=top, title="", fmt=series_style(0)["marker"], color=palette["data"], label="source",
     )
     curve.as_lightcurve("scaled_background", reference_time=reference, timezero_obj=timezero_obj).plot(
-        ax=top, title="", fmt=".", color=PALETTE["background"], label="scaled background",
+        ax=top, title="", fmt=series_style(1)["marker"], color=palette["background"], label="scaled background",
     )
     top.set_xlabel("")
     top.set_ylabel("Rate [count s$^{-1}$]")
     top.legend()
-    bottom.axhline(0.0, color="0.5", lw=1)
+    bottom.axhline(0.0, color=palette["reference"], linestyle="--")
     curve.as_lightcurve(reference_time=reference, timezero_obj=timezero_obj).plot(
-        ax=bottom, title="", fmt=".", color=PALETTE["model"],
+        ax=bottom, title="", fmt=series_style(2)["marker"], color=palette["net"],
     )
     bottom.set_xlabel(x_label)
     bottom.set_ylabel("Net rate [count s$^{-1}$]")
     fig.suptitle(title)
-    outputs = save_figure(fig, output_base, formats=formats, dpi=dpi)
+    outputs = save_figure(fig, output_base, formats=formats, dpi=dpi, **layout["savefig_kwargs"])
     plt.close(fig)
     return tuple(outputs[extension] for extension in formats)
 
@@ -642,7 +648,7 @@ def save_flux_curve(
 ) -> dict[str, Path]:
     """Save machine-readable points and science/quicklook plots.
 
-    ``figsize`` defaults to the active :func:`paper_style` canvas, else (10, 8).
+    ``figsize`` overrides the standard single or equal-height stacked canvas.
     ``upper_limits`` draws non-detection science points as upper-limit arrows;
     otherwise all science points stay in one ``fmt='o'`` series. The quicklook
     panel is omitted only when ``single_panel_without_quicklook`` is true and
@@ -693,24 +699,29 @@ def save_flux_curve(
     if not formats:
         return outputs
 
-    from jinwu.plotting.plotstyle import PALETTE, apply_style, paper_figsize, save_figure
+    from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout, save_figure
 
     apply_style()
-    figsize = paper_figsize((10, 8), figsize)
+    palette = get_style()["palette"]
     quick = result.quicklook_points
-    if quick or not single_panel_without_quicklook:
+    stacked = bool(quick) or not single_panel_without_quicklook
+    layout = resolve_layout(
+        "stack" if stacked else "single", nrows=2 if stacked else 1,
+        figsize=figsize, fallback=(10, 8),
+    )
+    if stacked:
         fig, (science_ax, quicklook_ax) = plt.subplots(
-            2, 1, figsize=figsize, sharex=True,
+            2, 1, sharex=True, **layout["figure_kwargs"], gridspec_kw=layout["gridspec_kw"],
         )
     else:
-        fig, science_ax = plt.subplots(figsize=figsize)
+        fig, science_ax = plt.subplots(**layout["figure_kwargs"])
         quicklook_ax = None
     science = result.science_points or result.aggregate_points
     detections = [point for point in science if point.is_detection] if upper_limits else science
-    plot_flux_points(detections, ax=science_ax, markersize=3.5)
+    plot_flux_points(detections, ax=science_ax)
     if upper_limits:
         limits = [point for point in science if not point.is_detection]
-        plot_flux_points(limits, ax=science_ax, fmt="v", upper_limits=True, markersize=3.5)
+        plot_flux_points(limits, ax=science_ax, fmt="v", upper_limits=True, color=palette["data"])
     if science:
         science_ax.set_yscale("log")
         if xlog:
@@ -718,14 +729,14 @@ def save_flux_curve(
     science_ax.set_ylabel(ylabel)
     if quicklook_ax is not None:
         if quick:
-            plot_flux_points(quick, ax=quicklook_ax, fmt=".", color=PALETTE["background"])
-            quicklook_ax.axhline(0.0, color="0.5", lw=1)
+            plot_flux_points(quick, ax=quicklook_ax, fmt=".", color=palette["background"])
+            quicklook_ax.axhline(0.0, color=palette["reference"], linestyle="--")
         quicklook_ax.set_ylabel("Fixed-shape quicklook flux")
         quicklook_ax.set_xlabel(xlabel)
     else:
         science_ax.set_xlabel(xlabel)
     fig.suptitle(title)
-    plot_outputs = save_figure(fig, base, formats=formats, dpi=dpi)
+    plot_outputs = save_figure(fig, base, formats=formats, dpi=dpi, **layout["savefig_kwargs"])
     outputs.update({f"plot_{extension}": path for extension, path in plot_outputs.items()})
     plt.close(fig)
     return outputs

@@ -162,7 +162,7 @@ class LightcurveDataset:
 
     def plot(self, *, ax=None, ykind: Literal['auto', 'rate', 'counts', 'flux'] = 'auto',
               multiband: Union[bool, str] = "auto", colors=None, title=None,
-              grid: bool = True, **kwargs):
+              grid: bool = True, figsize=None, **kwargs):
         """绘制光变曲线
 
         参数
@@ -182,38 +182,62 @@ class LightcurveDataset:
         auto 在超过三条曲线时创建多面板；多面板不复用传入的 ax，不自动保存。
         """
         from jinwu.plotting.libogip import _render_lightcurve
+        from jinwu.plotting.plotstyle import apply_style, resolve_layout, series_style
         import matplotlib.pyplot as plt
+        from matplotlib.cbook import normalize_kwargs
+        from matplotlib.lines import Line2D
+
+        apply_style()
+        kwargs = normalize_kwargs(kwargs, Line2D)
+
+        def curve_kwargs(i):
+            options = dict(kwargs)
+            style = series_style(i)
+            if colors is not None and i < len(colors) and colors[i] is not None:
+                options.setdefault("color", colors[i])
+            elif options.get("fmt") is None:
+                options.setdefault("color", style["color"])
+            if options.get("fmt") is None and len(self.data) > 1:
+                options.setdefault("linestyle", style["linestyle"])
+                if not options.get("stairs", False) and np.size(self.data[i].time) <= 5000:
+                    options.setdefault("marker", style["marker"])
+            options.setdefault("label", self.labels[i] if self.labels else None)
+            return options
 
         # 单条曲线：直接绘制
         if len(self.data) == 1:
-            label = self.labels[0] if self.labels else None
-            color = colors[0] if colors else None
             return _render_lightcurve(
                 self.data[0], ax=ax, ykind=ykind, multiband=multiband,
-                color=color, label=label, title=title, grid=grid, **kwargs
+                title=title, grid=grid, figsize=figsize, **curve_kwargs(0)
             )
 
         # 多条曲线
         if multiband == True or (multiband == "auto" and len(self.data) > 3):
             # 多子图模式
-            fig, axes = plt.subplots(len(self.data), 1, figsize=(10, 3*len(self.data)), sharex=True)
+            layout = resolve_layout("stack", nrows=len(self.data), figsize=figsize,
+                                    fallback=(10, 3 * len(self.data)))
+            fig, axes = plt.subplots(len(self.data), 1, sharex=True, **layout["figure_kwargs"])
             if not isinstance(axes, np.ndarray):
                 axes = [axes]
             for i, lc in enumerate(self.data):
-                label = self.labels[i] if self.labels else None
-                color = colors[i] if colors else None
-                _render_lightcurve(lc, ax=axes[i], ykind=ykind, color=color, label=label, grid=grid, **kwargs)
+                _render_lightcurve(lc, ax=axes[i], ykind=ykind, grid=grid, **curve_kwargs(i))
+            # Keep the lowest occurrence of each label, including distinct time metadata.
+            seen_labels = set()
+            for axis in reversed(axes):
+                label = axis.get_xlabel()
+                if label in seen_labels:
+                    axis.set_xlabel("")
+                seen_labels.add(label)
             if title:
                 fig.suptitle(title)
             return axes
         else:
             # 叠加模式
             if ax is None:
-                fig, ax = plt.subplots(figsize=(10, 6))
+                layout = resolve_layout(figsize=figsize, fallback=(10, 6))
+                fig, ax = plt.subplots(**layout["figure_kwargs"])
             for i, lc in enumerate(self.data):
-                label = self.labels[i] if self.labels else None
-                color = colors[i] if colors else None
-                _render_lightcurve(lc, ax=ax, ykind=ykind, color=color, label=label, grid=grid, **kwargs)
+                _render_lightcurve(lc, ax=ax, ykind=ykind, grid=grid, **curve_kwargs(i))
             if title:
                 ax.set_title(title)
             if self.labels:

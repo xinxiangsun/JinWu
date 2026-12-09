@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-gw"
-version = "0.5.2"
+version = "0.5.3"
 description = "Gravitational-wave sky localization and high-energy coverage plots for jinwu."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.5.0,<0.6",
+    "jinwu>=0.5.3,<0.6",
     "jinwu-fermi>=0.5.0,<0.6",
     "numpy>=1.24",
     "astropy>=7.1",

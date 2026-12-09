@@ -338,14 +338,16 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                          "stop_utc": observations[0].stop_utc, "members": members, "fit": result})
         return StageResult(outputs=paths, data={"status": "completed", "fit_performed": True, "epochs": rows})
 
-    def _lightcurves(self, output, epochs):
+    def _lightcurves(self, output, epochs, *, figsize=None):
         import matplotlib.pyplot as plt
         from jinwu.timing.fit import LightcurveFitter
-        from jinwu.plotting.plotstyle import PALETTE, SERIES_COLORS, apply_style, save_figure, set_log_axis
+        from jinwu.plotting.plotstyle import get_style, series_style, apply_style, resolve_layout, save_figure, set_log_axis
         from jinwu.workflows.products import FluxPoint, plot_flux_points
         from jinwu.timing.temporal_fit import fit_binned_lightcurve, save_binned_lightcurve_fit
 
         apply_style()
+        layout = resolve_layout("single", figsize=figsize)
+        palette = get_style()["palette"]
         xlabel = f"Time since {self.input.reference_utc} UTC (s)"
         paths, summaries = {}, []
         for index, product in enumerate(self.input.lightcurves):
@@ -393,19 +395,20 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                     )
                     if fit.success:
                         prediction = (center, fit.fitted_curve)
-            fig, ax = plt.subplots(figsize=(7, 3.8))
+            fig, ax = plt.subplots(**layout["figure_kwargs"])
             try:
                 ax.errorbar(center, values, xerr=(stop - start) / 2, yerr=errors,
-                            fmt=".", ms=3, lw=.7, color=PALETTE["data"])
+                            fmt=".", color=palette["data"])
                 if prediction is not None:
-                    ax.plot(*prediction, ".", ms=3, color=PALETTE["model"], label=self.config.lightcurve_model)
+                    ax.plot(*prediction, ".", color=palette["model"], label=self.config.lightcurve_model)
                     ax.legend()
                 if not count_rate:
                     set_log_axis(ax, "x", np.r_[start, stop], linthresh=float(np.min(stop - start) / 2))
                     set_log_axis(ax, "y", values - errors, linthresh=float(np.median(errors)))
                 ax.set(xlabel=xlabel, ylabel=ylabel,
                        title=f"{self.input.target_id} · {product.instrument} · {product.band}")
-                paths[f"lightcurve_{index}"] = str(save_figure(fig, output / f"lightcurve_{index:03d}")["png"])
+                paths[f"lightcurve_{index}"] = str(save_figure(fig, output / f"lightcurve_{index:03d}",
+                                                            **layout["savefig_kwargs"])["png"])
             finally:
                 plt.close(fig)
             summaries.append(summary)
@@ -413,13 +416,14 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
         flux_rows = self._flux_rows(epochs)
         if flux_rows:
             paths["flux_table"] = str(write_json(output / "flux_lightcurve.json", flux_rows))
-            fig, ax = plt.subplots(figsize=(7, 3.8))
+            fig, ax = plt.subplots(**layout["figure_kwargs"])
             try:
-                shown, colors = set(), {}
+                shown, styles = set(), {}
                 for row in flux_rows:
                     instrument = row["instrument"]
-                    if instrument not in colors:
-                        colors[instrument] = SERIES_COLORS[len(colors) % len(SERIES_COLORS)]
+                    if instrument not in styles:
+                        styles[instrument] = series_style(len(styles))
+                    style = styles[instrument]
                     label = instrument
                     has_interval = row["error_status"] == "ok" and all(
                         value is not None and np.isfinite(value) and value > 0
@@ -437,7 +441,8 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                         kind="spectral_fit", is_detection=True,
                     )
                     plot_flux_points(
-                        [point], ax=ax, color=colors[instrument], mfc=colors[instrument] if has_interval else "none", ms=4,
+                        [point], ax=ax, fmt=style["marker"], color=style["color"],
+                        mfc=style["color"] if has_interval else "none",
                         label=label if label not in shown else None,
                     )
                     shown.add(label)
@@ -447,8 +452,9 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                 set_log_axis(ax, "y", [row["flux"] for row in flux_rows])
                 ax.set(xlabel=xlabel, ylabel="Unabsorbed flux (erg cm$^{-2}$ s$^{-1}$)",
                        title=f"{self.input.target_id} · {emin:g}–{emax:g} keV (observer)")
-                ax.legend(fontsize=7)
-                paths["flux_plot"] = str(save_figure(fig, output / "flux_lightcurve")["png"])
+                ax.legend()
+                paths["flux_plot"] = str(save_figure(fig, output / "flux_lightcurve",
+                                                      **layout["savefig_kwargs"])["png"])
             finally:
                 plt.close(fig)
         return StageResult(outputs=paths, data={"lightcurves": summaries, "flux_rows": flux_rows})

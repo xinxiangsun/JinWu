@@ -34,8 +34,9 @@ def _row(instrument):
 def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
     captured = {}
 
-    def save_figure(fig, path, formats):
+    def save_figure(fig, path, formats, **kwargs):
         captured["fig"] = fig
+        captured["save_kwargs"] = kwargs
         return {fmt: str(path.with_suffix(f".{fmt}")) for fmt in formats}
 
     monkeypatch.setattr(ta_prepared, "save_figure", save_figure)
@@ -45,6 +46,7 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
         title="Validation",
     )
 
+    assert captured["save_kwargs"] == {"bbox_inches": None}
     ax = captured["fig"].axes[0]
     lines = {line.get_marker(): line for line in ax.lines if line.get_marker() in {"o", "s"}}
     assert lines["o"].get_color() == SERIES_COLORS[0]

@@ -1123,8 +1123,8 @@ def plot_time_intervals(
     reference_time : Time, optional
         参考时间（用于相对时间显示） | Reference time
     figsize : tuple, optional
-        图形大小；缺省采用 paper_style 画布，否则为 (14, 6)
-        Figure size; defaults to the active paper_style canvas, else (14, 6)
+        图形大小；缺省按单图或双层标准布局解析。
+        Export size in inches; defaults to the single/stack layout for the active context.
     title : str, optional
         图形标题 | Figure title
     save_path : str, optional
@@ -1152,17 +1152,19 @@ def plot_time_intervals(
     """
     import matplotlib.pyplot as plt
     from matplotlib.dates import AutoDateLocator, DateFormatter
-    from jinwu.plotting.plotstyle import PALETTE, SERIES_COLORS, apply_style, paper_figsize
+    from jinwu.plotting.plotstyle import get_style, series_style, apply_style, resolve_layout
 
     apply_style()
+    palette = get_style()["palette"]
     # 创建图形
     n_axes = int(show_utc) + int(show_relative)
     if n_axes == 0:
         raise ValueError("At least one time axis must be shown")
 
-    figsize = paper_figsize((14, 6), figsize)
-    fig, axes = plt.subplots(n_axes, 1, figsize=figsize, sharex=False)
-    narrow = fig.get_figwidth() < 7
+    layout = resolve_layout("single" if n_axes == 1 else "stack", nrows=n_axes, figsize=figsize)
+    fig, axes = plt.subplots(n_axes, 1, sharex=False, **layout["figure_kwargs"])
+    # Compare width in font-size units so export scaling changes neither branch.
+    narrow = fig.get_figwidth() * 72 / plt.rcParams["font.size"] < 50
     if n_axes == 1:
         axes = [axes]
 
@@ -1191,7 +1193,8 @@ def plot_time_intervals(
         ax = axes[ax_idx]
         
         for i, interval in enumerate(intervals):
-            color = interval.get('color', SERIES_COLORS[i % len(SERIES_COLORS)])
+            style = series_style(i)
+            color = interval.get('color', style['color'])
             name = interval['name']
             start = interval['start']
             end = interval['end']
@@ -1211,6 +1214,8 @@ def plot_time_intervals(
                 left=start_dt,
                 height=0.6,
                 color=color,
+                edgecolor=palette['reference'],
+                hatch=style['hatch'],
                 alpha=0.7,
                 label=f"{name} ({duration:.1f} s)"
             )
@@ -1257,7 +1262,8 @@ def plot_time_intervals(
         ax = axes[ax_idx]
         
         for i, interval in enumerate(intervals):
-            color = interval.get('color', SERIES_COLORS[i % len(SERIES_COLORS)])
+            style = series_style(i)
+            color = interval.get('color', style['color'])
             name = interval['name']
             start = interval['start']
             end = interval['end']
@@ -1278,6 +1284,8 @@ def plot_time_intervals(
                 left=start_rel,
                 height=0.6,
                 color=color,
+                edgecolor=palette['reference'],
+                hatch=style['hatch'],
                 alpha=0.7,
                 label=f"{name} ({duration:.1f} s)"
             )
@@ -1296,7 +1304,7 @@ def plot_time_intervals(
             
             # 标注起止时间；窄画布省略，避免与刻度或相邻条重叠。
             if not narrow:
-                annotation_size = 0.8 * plt.rcParams['font.size']
+                annotation_size = plt.rcParams['font.size']
                 ax.text(
                     start_rel,
                     i - 0.35,
@@ -1304,7 +1312,7 @@ def plot_time_intervals(
                     va='top',
                     ha='left',
                     fontsize=annotation_size,
-                    color=PALETTE['muted']
+                    color=palette['muted']
                 )
                 ax.text(
                     end_rel,
@@ -1313,11 +1321,11 @@ def plot_time_intervals(
                     va='top',
                     ha='right',
                     fontsize=annotation_size,
-                    color=PALETTE['muted']
+                    color=palette['muted']
                 )
         
         # 标记参考时间（T=0）
-        ax.axvline(0, color=PALETTE['reference'], linestyle='--', linewidth=1.5, alpha=0.7, label='Reference Time T0')
+        ax.axvline(0, color=palette['reference'], linestyle='--', alpha=0.7, label='Reference Time T0')
         
         ax.set_yticks(range(n_intervals))
         ax.set_yticklabels([])
@@ -1328,14 +1336,12 @@ def plot_time_intervals(
         if not narrow:
             ax.legend(loc='upper right')
     
-    if not plt.rcParams["figure.constrained_layout.use"]:
-        plt.tight_layout()
-
     if save_path:
         from jinwu.plotting.plotstyle import save_figure
 
         suffix = Path(str(save_path)).suffix.lstrip(".") or "png"
-        save_figure(fig, Path(str(save_path)).with_suffix(""), formats=(suffix,))
+        save_figure(fig, Path(str(save_path)).with_suffix(""), formats=(suffix,),
+                    **layout["savefig_kwargs"])
         print(f"✅ Time comparison plot saved: {save_path}")
 
     return fig
