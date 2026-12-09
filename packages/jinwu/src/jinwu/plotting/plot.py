@@ -779,6 +779,7 @@ def plotfit(
 ) -> Tuple[Optional[Path], Optional[Figure]]:
     """
     XSPEC 光谱拟合结果绘图
+    Matplotlib 的计数谱和展开谱采用对数纵轴，残差和比值面板采用线性纵轴。
 
     参数:
         srcname: 源名称
@@ -939,6 +940,7 @@ def plotfit(
         _, ylab, has_model = _PLOT_PANELS[token]
         positive_y = token not in ("delchi", "ratio")
         if has_model:
+            ax.set_yscale("log")
             plot_data_model(ax, panel_data[token], positive_y=positive_y, with_legend=(index == 0))
         else:
             plot_residual(ax, panel_data[token], with_legend=(index == 0))

@@ -85,6 +85,34 @@ def test_native_plotfit_closes_postscript_before_conversion(monkeypatch, tmp_pat
     )
 
 
+def test_matplotlib_plotfit_uses_log_y_for_spectra_only(monkeypatch, tmp_path):
+    import matplotlib.pyplot as plt
+    from jinwu.plotting import plot
+
+    def plot_arrays(xspec, panel, *, model):
+        item = {
+            "x": np.array([1.0, 2.0]),
+            "y": np.array([1.0, 2.0]) if model else np.array([-0.5, 0.5]),
+            "xerr": np.array([0.1, 0.1]),
+            "yerr": np.array([0.2, 0.2]),
+        }
+        if model:
+            item["model"] = np.array([1.2, 1.8])
+        return [item]
+
+    monkeypatch.setitem(sys.modules, "xspec", SimpleNamespace(Plot=SimpleNamespace()))
+    monkeypatch.setattr(plot, "_xspec_plot_arrays", plot_arrays)
+    _, figure = plot.plotfit(
+        "source", "WXT", 1, "powerlaw", plottype="ldata_eeufspec_eeuf_delchi_ratio",
+        outputdir=tmp_path, output_format="", title="Y-axis scales",
+    )
+    try:
+        assert [ax.get_yscale() for ax in figure.axes] == ["log", "log", "log", "linear", "linear"]
+        np.testing.assert_array_equal(figure.axes[3].containers[0].lines[0].get_ydata(), [-0.5, 0.5])
+    finally:
+        plt.close(figure)
+
+
 def test_fit_prepared_rejects_photon_index_max_below_initial_value(tmp_path):
     from jinwu.integrations.xspec.fit import fit_prepared
 
