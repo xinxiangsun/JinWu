@@ -879,7 +879,12 @@ def plotfit(
     layout = resolve_layout("single" if n_panels == 1 else "spectrum", nrows=n_panels, figsize=figsize,
                             height_ratios=ratios, fallback=(11, 2.9 * n_panels + 0.9))
     fig = plt.figure(**layout["figure_kwargs"])
-    grid = fig.add_gridspec(n_panels, 1, **layout["gridspec_kw"], hspace=0.1)
+    if n_panels > 1:
+        engine = fig.get_layout_engine()
+        # Keep the physical padding at the canvas edges, with none between shared axes.
+        outer_pad = min(engine.get()["h_pad"] / fig.get_figheight(), 0.25)
+        engine.set(h_pad=0, hspace=0, rect=(0, outer_pad, 1, 1 - 2 * outer_pad))
+    grid = fig.add_gridspec(n_panels, 1, **layout["gridspec_kw"])
     axes = []
     for index in range(n_panels):
         share_with = axes[0] if axes else None
@@ -988,7 +993,7 @@ def plotfit(
                        alpha=0.12, linewidth=mpl.rcParams["patch.linewidth"])
             ax.set_ylim(-5.5, 5.5)
         if index < n_panels - 1:
-            ax.tick_params(labelbottom=False)
+            ax.tick_params(axis="x", which="both", labelbottom=False)
         else:
             ax.set_xlabel("Energy (keV)")
         ax.set_ylabel(ylab)

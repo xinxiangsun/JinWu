@@ -549,21 +549,27 @@ def test_joint_spectrum_keeps_group_encoding_across_panels(theme, labels, tmp_pa
     fig.canvas.draw()
 
 
-@pytest.mark.parametrize("panels,height,ratios", [
-    ("ldata", 3.3, (3,)), ("ldata delchi", 4.4, (3, 2)),
-    ("ldata eeufspec delchi", 5.8, (3, 3, 2)),
+@pytest.mark.parametrize("panels,heights,ratios", [
+    ("ldata", (2.6, 3.3), (3,)), ("ldata delchi", (3.8, 4.4), (3, 2)),
+    ("ldata eeufspec delchi", (5.4, 5.8), (3, 3, 2)),
 ])
-def test_plotfit_auto_layout_preserves_ratios(panels, height, ratios, tmp_path, monkeypatch):
+@pytest.mark.parametrize("columns,scale", [(1, 1), (1, 2), (2, 1)])
+def test_plotfit_auto_layout_preserves_ratios(panels, heights, ratios, columns, scale, tmp_path, monkeypatch):
     import sys
     from jinwu.plotting.plot import plotfit
 
     monkeypatch.setitem(sys.modules, "xspec", SimpleNamespace(
         Plot=SyntheticXspecPlot(), AllData=SimpleNamespace(nSpectra=2)))
-    with plotstyle.paper_style(template="aastex701", columns=2):
+    with plotstyle.paper_style(template="aastex701", columns=columns, render_scale=scale):
         _, fig = plotfit("synthetic", "joint", 1, "powerlaw", outputdir=tmp_path,
                          output_format="", plottype=panels)
-    np.testing.assert_allclose(fig.get_size_inches(), (7.1, height))
-    np.testing.assert_allclose(fig.axes[0].get_gridspec().get_height_ratios(), ratios)
+        width = (3.352239, 7.1)[columns - 1]
+        np.testing.assert_allclose(fig.get_size_inches(), np.array((width, heights[columns - 1])) * scale)
+        np.testing.assert_allclose(fig.axes[0].get_gridspec().get_height_ratios(), ratios)
+        fig.canvas.draw()
+        for upper, lower in zip(fig.axes, fig.axes[1:]):
+            assert upper.get_shared_x_axes().joined(upper, lower)
+            assert upper.bbox.y0 == pytest.approx(lower.bbox.y1, abs=0.5)
 
 
 @pytest.mark.parametrize("scale", [1, 2])
