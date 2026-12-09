@@ -585,6 +585,12 @@ def test_plotfit_single_column_generated_title_fits(scale, tmp_path, monkeypatch
         assert "TBabs*cflux*powerlaw" in title.get_text()
         assert "W-stat=42.96/41" in title.get_text()
         assert title.get_fontsize() == pytest.approx(matplotlib.rcParams["font.size"])
+        spectrum = fig.axes[0]
+        legend = spectrum.get_legend()
+        legend_box = legend.get_window_extent(fig.canvas.get_renderer())
+        assert legend_box.x1 > spectrum.bbox.x0 + 0.9 * spectrum.bbox.width
+        assert legend_box.y1 > spectrum.bbox.y0 + 0.9 * spectrum.bbox.height
+        assert legend.get_frame_on() and legend.get_frame().get_alpha() == pytest.approx(0.3)
         energy_axis = fig.axes[-1]
         assert energy_axis.get_xscale() == "linear"
         xmin, xmax = energy_axis.get_xlim()

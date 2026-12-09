@@ -996,7 +996,7 @@ def plotfit(
             ax.axhline(1, color=palette["reference"], linestyle="--")
 
     # 图例只放首个面板。
-    _dedup_legend(axes[0], loc="best")
+    _dedup_legend(axes[0], loc="upper right", frameon=True, framealpha=0.3)
 
     output_file = None
     if output_format:
