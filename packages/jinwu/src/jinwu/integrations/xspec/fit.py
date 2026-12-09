@@ -551,6 +551,7 @@ def fit_prepared(
                     "parameters": group_result.get("parameters"),
                     "flux_abs": group_result.get("flux_abs"),
                     "flux_unabs": group_result.get("flux_unabs"),
+                    "fnu_1keV": group_result.get("fnu_1keV"),
                     "cflux": cflux,
                 }
             )

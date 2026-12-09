@@ -195,11 +195,12 @@ def _runner_fxt_products(root, obsids, output):
 
 
 def prepare_observation(config, target, base, output, *, submit_missing=False, local_only=False, wait=False,
-                        ssh_password=False, resume=False, remote_config=None):
+                        ssh_password=False, resume=False, remote_config=None, allow_partial_fxt=False):
     """Resolve quoted EP observation IDs into the normal daily analysis inputs.
 
     Verified downloads may be reused in local-only mode. The resume parameter
-    controls the downstream daily command workspace.
+    controls the downstream daily command workspace. Duty timelines can retain
+    already available FXT observations alongside missing IDs in the same batch.
     """
     from jinwu.utils.provenance import write_json
 
@@ -240,6 +241,7 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, l
         attached = jobs.get(kind)
         persisted = (state_root / f"{kind}.json").is_file()
         products_root = root
+        local_fxt = {}
         downloaded = False
         uses_remote = not local_only and (attached is not None or persisted)
         job_options = dict(job_id=attached, submit_missing=submit_missing, wait=wait,
@@ -295,7 +297,9 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, l
                 raise ValueError(f"Downloaded FXT products do not cover requested OBS_IDs: {', '.join(missing)}")
             pending.append({"pipeline": kind, "state": "missing_local_products", "obsids": list(missing),
                             "message": "Set a local data root or enable cloud processing for missing products."})
-            continue
+            if kind != "fxt" or not allow_partial_fxt or not local_fxt:
+                continue
+            obsids = tuple(obsid for obsid in obsids if obsid not in missing)
         if kind == "wxt":
             if larry:
                 resolved_target["name"] = name

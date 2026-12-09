@@ -46,3 +46,43 @@ def same_target_coordinates(record, target):
     return abs(ra_delta) <= 1e-6 and math.isclose(
         float(record["dec"]), float(target["dec_deg"]), abs_tol=1e-6, rel_tol=0,
     )
+
+
+def target_config(*, name, ra_deg, dec_deg, trigger_time_utc=None, redshift=None, wxt_obsids=(),
+                  fxt_obsids=(), data_root=None, wxt_data_root=None, fxt_data_root=None, wxt_cmos=None,
+                  wxt_job_id=None, fxt_job_id=None, galactic_nh_1e22=None, group_min=None,
+                  flux_bin_seconds=None, spectral_models=None, reference_model=None, selection_metric="aic",
+                  lightcurve_model=None, observable=None, time_min_s=None, time_max_s=None, lightcurve_band_keV=None):
+    """Build a target request shared by the observation and transient entry points."""
+    target = {"name": name, "ra_deg": ra_deg, "dec_deg": dec_deg}
+    if trigger_time_utc is not None:
+        target["trigger_time_utc"] = trigger_time_utc
+    if redshift is not None:
+        target["redshift"] = redshift
+    observation = {key: value for key, value in (
+        ("data_root", data_root), ("wxt_data_root", wxt_data_root), ("fxt_data_root", fxt_data_root),
+        ("galactic_nh_1e22", galactic_nh_1e22), ("group_min", group_min),
+        ("flux_bin_seconds", flux_bin_seconds),
+    ) if value is not None}
+    for instrument, ids in (("wxt", wxt_obsids), ("fxt", fxt_obsids)):
+        if ids:
+            observation[f"{instrument}_obsids"] = [ids] if isinstance(ids, str) else list(ids)
+    if wxt_cmos is not None:
+        detectors = [wxt_cmos] if isinstance(wxt_cmos, (str, int)) else tuple(wxt_cmos)
+        ids = observation.get("wxt_obsids", ())
+        if len(ids) != len(detectors):
+            raise ValueError("Supply one WXT CMOS for each WXT observation ID")
+        observation["wxt_cmos"] = dict(zip(ids, map(str, detectors)))
+    jobs = {kind: job for kind, job in (("wxt", wxt_job_id), ("fxt", fxt_job_id)) if job is not None}
+    if jobs:
+        observation["jobs"] = jobs
+
+    lightcurve = {key: value for key, value in (
+        ("model", lightcurve_model), ("observable", observable), ("time_min_s", time_min_s),
+        ("time_max_s", time_max_s), ("band_keV", lightcurve_band_keV),
+    ) if value is not None}
+    if lightcurve and lightcurve_model is None:
+        raise ValueError("Select a light-curve model when configuring its fit")
+    return {"target": target, "observation": observation, "lightcurve": lightcurve,
+              "fit": {"models": spectral_models, "reference_model": reference_model,
+                      "selection_metric": selection_metric}}

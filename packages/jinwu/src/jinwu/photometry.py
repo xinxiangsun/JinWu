@@ -28,13 +28,21 @@ Example Usage
 >>> F = mag.to_flux()
 """
 
-from dataclasses import dataclass
-from typing import Union, Literal, Dict, Optional
+from dataclasses import dataclass, fields, replace
+from typing import Any, Mapping, Union, Literal, Dict, Optional
 import numpy as np
 
 import astropy.units as u
 import astropy.constants as const
+from astropy.time import Time
 from astropy.units import Quantity
+
+
+_AB_ZERO_POINT = 3631 * u.Jy
+
+
+def _fnu_from_magnitude(magnitude: float, zero_point: Quantity) -> Quantity:
+    return zero_point * 10 ** (-magnitude / 2.5)
 
 
 @dataclass
@@ -66,7 +74,7 @@ class FilterInfo:
     weff: Quantity
     zero_point_vega: Quantity
     lambda_pivot: Quantity = None
-    zero_point_ab: Quantity = 3631 * u.Jy
+    zero_point_ab: Quantity = _AB_ZERO_POINT
 
     def __post_init__(self):
         """设置滤光片默认值 / Set filter defaults and check wavelength input.
@@ -401,7 +409,7 @@ class Magnitude:
         Use the filter zero-point calibration; no source-spectrum/bandpass integration
         or calibration-error propagation. Incompatible units raise through Astropy."""
         # Calculate f_ν using the system-specific zero-point
-        fnu_jy = self.zero_point * 10**(-self.magnitude / 2.5)
+        fnu_jy = _fnu_from_magnitude(self.magnitude, self.zero_point)
 
         # Convert to requested unit
         fnu = fnu_jy.to(unit)
@@ -870,12 +878,303 @@ def magnitude_to_flux(magnitude: Union[float, Quantity],
         raise ValueError(f"Unknown flux_type: {flux_type}. Must be 'fnu', 'flam', or 'F'")
 
 
+@dataclass(frozen=True, slots=True, kw_only=True)
+class OpticalObservation:
+    """One reported optical detection or upper limit and its calibration.
+
+    ``time``, ``start`` and ``stop`` accept scalar Astropy Time or ISO UTC
+    timestamps. Exposure is the reported integration time. A magnitude
+    and its errors are in mag. Flux density requires units equivalent to
+    Jy. An asymmetric error is a pair of lower and upper error magnitudes.
+    Set ``is_upper_limit`` when the reported value is a limit, with its
+    ``limit_sigma`` and/or fractional ``confidence`` if given.
+
+    Supply an exact ``filter_info`` key or a calibrated FilterInfo object
+    for Vega data, or a published ``ab_offset`` (AB minus Vega) and
+    ``calibration_source``. Band labels and filter identifiers are
+    case-sensitive. ``galactic_extinction`` is the extinction in this band
+    in mag, with an ``extinction_source``; it is applied only when requested.
+    """
+
+    time: Time | str
+    telescope: str
+    instrument: str
+    band: str
+    source: str
+    magnitude: float | Quantity | None = None
+    fnu: Quantity | None = None
+    system: str | None = None
+    error: float | Quantity | tuple[float | Quantity, float | Quantity] | None = None
+    filter_info: str | FilterInfo | None = None
+    ab_offset: float | Quantity | None = None
+    calibration_source: str | None = None
+    time_kind: Literal["midpoint", "start", "end"] = "midpoint"
+    start: Time | str | None = None
+    stop: Time | str | None = None
+    exposure: Quantity | None = None
+    is_upper_limit: bool = False
+    limit_sigma: float | None = None
+    confidence: float | None = None
+    counterpart_id: str | None = None
+    galactic_extinction_status: Literal["unknown", "uncorrected", "corrected"] = "unknown"
+    galactic_extinction: float | Quantity | None = None
+    extinction_source: str | None = None
+
+    @classmethod
+    def from_magnitude(
+        cls, *, magnitude: float | Quantity, system: str | None = None, **metadata: Any,
+    ) -> "OpticalObservation":
+        """Record a reported magnitude or limiting magnitude."""
+        return cls(magnitude=magnitude, system=system, **metadata)
+
+    @classmethod
+    def from_fnu(cls, *, fnu: Quantity, **metadata: Any) -> "OpticalObservation":
+        """Record a directly reported frequency flux density or upper limit."""
+        return cls(fnu=fnu, **metadata)
+
+    def __post_init__(self) -> None:
+        for name in ("source", "band", "telescope", "instrument"):
+            if not isinstance(text := getattr(self, name), str) or not text.strip():
+                raise ValueError(f"{name} must be a nonempty string")
+        if self.time_kind not in {"midpoint", "start", "end"}:
+            raise ValueError("time_kind must be 'midpoint', 'start' or 'end'")
+        for name in ("time", "start", "stop"):
+            if (value := getattr(self, name)) is not None:
+                object.__setattr__(self, name, self._utc(value))
+        if self.time is None:
+            raise ValueError("Provide the reported observation time")
+        if self.start is not None and self.stop is not None and self.stop <= self.start:
+            raise ValueError("stop must be later than start")
+        if ((self.start is not None and self.start > self.time)
+                or (self.stop is not None and self.stop < self.time)):
+            raise ValueError("Reported time must fall within the provided bounds")
+        if ((self.time_kind == "start" and self.start is not None and self.start != self.time)
+                or (self.time_kind == "end" and self.stop is not None and self.stop != self.time)):
+            raise ValueError("Reported start or end time must agree with the provided bound")
+
+        if (self.magnitude is None) == (self.fnu is None):
+            raise ValueError("Provide one magnitude or one frequency flux density")
+        if self.magnitude is not None:
+            value = self.magnitude
+            system = self.system.strip().casefold() if self.system else ""
+            if isinstance(value, Quantity) and value.unit == u.ABmag:
+                if system not in {"", "ab"}:
+                    raise ValueError("An ABmag quantity must use the AB photometric system")
+                system = "ab"
+                value = value.value
+            object.__setattr__(self, "system", {"ab": "AB", "vega": "Vega"}.get(system, self.system))
+            object.__setattr__(self, "magnitude", self._scalar(value, u.mag, "magnitude", unit_optional=True) * u.mag)
+            error_unit = u.mag
+        else:
+            if not isinstance(self.fnu, Quantity):
+                raise TypeError("fnu requires flux-density units")
+            value = self._scalar(self.fnu, u.Jy, "fnu")
+            if self.is_upper_limit and value <= 0:
+                raise ValueError("A flux-density upper limit must be positive")
+            object.__setattr__(self, "fnu", self.fnu.copy())
+            error_unit = self.fnu.unit
+        if self.error is not None:
+            if isinstance(self.error, (tuple, list)) or (isinstance(self.error, np.ndarray) and self.error.ndim):
+                values = tuple(self.error)
+            else:
+                values = (self.error, self.error)
+            if len(values) != 2:
+                raise ValueError("Supply a symmetric error or a pair of lower and upper errors")
+            errors = tuple(self._scalar(value, error_unit, "error", unit_optional=self.magnitude is not None)
+                           for value in values)
+            if min(errors) < 0:
+                raise ValueError("Errors must be nonnegative")
+            object.__setattr__(self, "error", tuple(value * error_unit for value in errors))
+        if self.exposure is not None:
+            if self._scalar(self.exposure, u.s, "exposure") <= 0:
+                raise ValueError("Exposure must be positive")
+            object.__setattr__(self, "exposure", self.exposure.copy())
+        if self.limit_sigma is not None and (not np.isfinite(self.limit_sigma) or self.limit_sigma <= 0):
+            raise ValueError("limit_sigma must be positive")
+        if self.confidence is not None and not 0 < self.confidence <= 1:
+            raise ValueError("confidence must be a fraction in (0, 1]")
+
+        if self.filter_info is not None and not isinstance(self.filter_info, (str, FilterInfo)):
+            raise TypeError("filter_info must be a filter identifier or FilterInfo")
+        if self.ab_offset is not None:
+            if self.system != "Vega" or not self.calibration_source:
+                raise ValueError("A published AB offset requires Vega magnitudes and calibration_source")
+            offset = self._scalar(self.ab_offset, u.mag, "ab_offset", unit_optional=True)
+            object.__setattr__(self, "ab_offset", offset * u.mag)
+        if self.galactic_extinction_status not in {"unknown", "uncorrected", "corrected"}:
+            raise ValueError("Invalid reported Galactic extinction status")
+        if self.galactic_extinction is not None:
+            value = self._scalar(self.galactic_extinction, u.mag, "galactic_extinction", unit_optional=True)
+            if value < 0 or not self.extinction_source:
+                raise ValueError("Galactic extinction requires a nonnegative value and extinction_source")
+            object.__setattr__(self, "galactic_extinction", value * u.mag)
+        self._resolve_filter()
+
+    @staticmethod
+    def _utc(value: Time | str) -> Time:
+        result = (value if isinstance(value, Time) else Time(value, scale="utc")).utc.copy()
+        if not result.isscalar or np.ma.is_masked(result.jd):
+            raise ValueError("Observation times must be valid scalar timestamps")
+        result.precision = 9
+        return result
+
+    @staticmethod
+    def _scalar(value: float | Quantity, unit: u.UnitBase, name: str, *, unit_optional: bool = False) -> float:
+        if not isinstance(value, Quantity) and not unit_optional:
+            raise TypeError(f"{name} requires units equivalent to {unit}")
+        converted = value.to_value(unit) if isinstance(value, Quantity) else value
+        if np.ndim(converted) or np.ma.is_masked(converted) or not np.isfinite(converted):
+            raise ValueError(f"{name} must be a finite scalar")
+        return float(converted)
+
+    def _resolve_filter(self) -> None:
+        photometric_filter = self.filter_info
+        if photometric_filter is None:
+            key = f"{self.telescope}/{self.instrument}.{self.band}"
+            photometric_filter = FILTERS.get(self.band, FILTERS.get(key))
+        elif isinstance(photometric_filter, str):
+            photometric_filter = FILTERS.get(photometric_filter, photometric_filter)
+        if isinstance(photometric_filter, FilterInfo):
+            if self.calibration_source is None and any(photometric_filter is value for value in FILTERS.values()):
+                object.__setattr__(self, "calibration_source",
+                                   f"{photometric_filter.name} (SVO FPS: https://svo2.cab.inta-csic.es/theory/fps/)")
+            photometric_filter = replace(photometric_filter)
+        object.__setattr__(self, "filter_info", photometric_filter)
+
+    def _observed_ab(self) -> tuple[float | None, str]:
+        if self.fnu is not None:
+            if self.fnu <= 0 * u.Jy:
+                return None, "AB magnitude requires a positive flux density"
+            return float(-2.5 * np.log10((self.fnu / _AB_ZERO_POINT).to_value(u.one))), "reported Fnu, AB zero point 3631 Jy"
+        value = self.magnitude.to_value(u.mag)
+        if self.system == "AB":
+            if self.band.casefold() in {"clear", "white", "unfiltered"} and not (
+                isinstance(self.filter_info, FilterInfo) or self.calibration_source
+            ):
+                return None, "Broad/unfiltered measurement needs an explicit passband calibration"
+            return value, "reported AB, zero point 3631 Jy"
+        if self.system != "Vega":
+            return None, "Reported magnitude system is missing or unsupported"
+        if self.ab_offset is not None:
+            return value + self.ab_offset.to_value(u.mag), self.calibration_source
+        if not isinstance(self.filter_info, FilterInfo) or not self.calibration_source:
+            return None, "Vega conversion needs a matching filter and calibration source"
+        zero_point = self.filter_info.get_zero_point("Vega")
+        if not np.isfinite(vega_jy := zero_point.to_value(u.Jy)) or vega_jy <= 0:
+            return None, "Vega filter zero point must be finite and positive"
+        offset = -2.5 * np.log10(vega_jy / _AB_ZERO_POINT.to_value(u.Jy))
+        return value + offset, self.calibration_source
+
+    def _extinction(self, requested: bool) -> tuple[float, str]:
+        state = self.galactic_extinction_status
+        if not requested or state == "corrected":
+            return 0.0, state
+        if state == "uncorrected" and self.galactic_extinction is not None:
+            return self.galactic_extinction.to_value(u.mag), "corrected_here"
+        return 0.0, "correction_unavailable"
+
+    def to_ab(self, *, correct_galactic_extinction: bool = False) -> Quantity | None:
+        """Return AB magnitude in mag using a zero point of 3631 Jy."""
+        value, _ = self._observed_ab()
+        extinction, _ = self._extinction(correct_galactic_extinction)
+        return (value - extinction) * u.mag if value is not None else None
+
+    def to_fnu(self, unit: str | u.UnitBase = u.uJy, *, correct_galactic_extinction: bool = False) -> Quantity | None:
+        """Return Fnu with the requested units and extinction convention."""
+        ab, _ = self._observed_ab()
+        extinction, _ = self._extinction(correct_galactic_extinction)
+        flux = self._calibrated_flux(ab, extinction)
+        return flux.to(unit) if flux is not None else None
+
+    def _calibrated_flux(self, observed_ab: float | None, extinction: float) -> Quantity | None:
+        if self.fnu is not None:
+            return self.fnu * 10 ** (0.4 * extinction)
+        if observed_ab is not None:
+            return _fnu_from_magnitude(observed_ab - extinction, _AB_ZERO_POINT)
+        return None
+
+    def to_flux_row(self, trigger_time_utc: Time | str, *, correct_galactic_extinction: bool = False) -> dict[str, Any]:
+        """Return an observer-frame plot row with exact endpoint propagation for magnitude errors."""
+        reference = self._utc(trigger_time_utc)
+        start = self.time if self.time_kind == "start" else self.start
+        stop = self.time if self.time_kind == "end" else self.stop
+        center = self.time
+        if self.time_kind != "midpoint" and start is not None and stop is not None:
+            center = start + (stop - start) / 2
+        ab, calibration = self._observed_ab()
+        extinction, state = self._extinction(correct_galactic_extinction)
+        flux = self._calibrated_flux(ab, extinction)
+        ab = ab - extinction if ab is not None else None
+        minus = plus = None
+        value = flux.to_value(u.uJy) if flux is not None else None
+        if flux is not None and self.error is not None and not self.is_upper_limit:
+            if self.magnitude is None:
+                minus, plus = (item.to_value(u.uJy) * 10 ** (0.4 * extinction) for item in self.error)
+            else:
+                faint = _fnu_from_magnitude(ab + self.error[1].to_value(u.mag), _AB_ZERO_POINT).to_value(u.uJy)
+                bright = _fnu_from_magnitude(ab - self.error[0].to_value(u.mag), _AB_ZERO_POINT).to_value(u.uJy)
+                minus, plus = value - faint, bright - value
+        status = "ok"
+        if value is None:
+            status = "missing_calibration"
+        elif value <= 0:
+            status = "nonpositive_flux_density"
+        elif state == "correction_unavailable":
+            status = "extinction_unavailable"
+        return {
+            "time_s": (center - reference).to_value(u.s),
+            "time_start_s": (start - reference).to_value(u.s) if start is not None else None,
+            "time_stop_s": (stop - reference).to_value(u.s) if stop is not None else None,
+            "time_reference_utc": reference.isot,
+            "fnu_uJy": value, "fnu_error_minus_uJy": minus, "fnu_error_plus_uJy": plus,
+            "magnitude_ab": ab, "is_upper_limit": self.is_upper_limit,
+            "limit_sigma": self.limit_sigma, "confidence": self.confidence, "band": self.band,
+            "filter_id": self.filter_info.name if isinstance(self.filter_info, FilterInfo) else self.filter_info,
+            "instrument": self.instrument, "telescope": self.telescope, "source": self.source,
+            "counterpart_id": self.counterpart_id, "galactic_extinction_status": state, "status": status,
+            "provenance": {"measurement": self.to_record(), "ab_conversion": calibration,
+                           "galactic_extinction_applied_mag": extinction},
+        }
+
+    def to_record(self) -> dict[str, Any]:
+        """Serialize the reported measurement and its calibration to JSON-safe values."""
+        def encode(value: Any) -> Any:
+            if isinstance(value, Time):
+                return value.isot
+            if isinstance(value, Quantity):
+                return {"value": float(value.value), "unit": value.unit.to_string()}
+            if isinstance(value, FilterInfo):
+                return {item.name: encode(getattr(value, item.name)) for item in fields(value)}
+            if isinstance(value, tuple):
+                return [encode(item) for item in value]
+            if isinstance(value, np.generic):
+                return value.item()
+            return value
+
+        return {item.name: encode(getattr(self, item.name)) for item in fields(self)}
+
+    @classmethod
+    def from_record(cls, record: Mapping[str, Any]) -> "OpticalObservation":
+        """Reconstruct a measurement and its calibration from a saved record."""
+        def decode(value: Any) -> Any:
+            if isinstance(value, dict):
+                if {"value", "unit"} == value.keys():
+                    return u.Quantity(value["value"], value["unit"])
+                return FilterInfo(**{key: decode(item) for key, item in value.items()})
+            if isinstance(value, list):
+                return tuple(decode(item) for item in value)
+            return value
+
+        return cls(**{key: decode(value) for key, value in record.items()})
+
+
 # Export public API
 __all__ = [
     'FilterInfo',
     'InstrumentFilterLibrary',
     'DotAccessor',
     'Magnitude',
+    'OpticalObservation',
     'TELESCOPES',
     'FILTERS',
     'filter',  # Pythonic dot-accessor

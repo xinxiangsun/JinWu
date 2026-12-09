@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import math
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence
 
 from jinwu.settings import FitConfig, get_fit_settings
 from jinwu.integrations.xspec.fit import (
@@ -234,12 +234,14 @@ def fit_xray_models(
     galactic_nh_1e22: float | None = None,
     redshift: float = 0.0,
     error_delta_stat: float = 1.0,
+    candidate_fitter: Callable[..., dict[str, Any]] | None = None,
     **fit_kwargs: Any,
 ) -> XRayModelComparisonResult:
     """Fit XSPEC candidates on the same prepared data.
 
     A reference_model identifies a candidate for derived flux independently
     of the model adopted by the comparison. Its reference_fit is None if it fails.
+    A supplied candidate_fitter accepts the same arguments as fit_prepared.
     """
 
     specs_tuple = resolve_xray_model_specs(
@@ -275,11 +277,12 @@ def fit_xray_models(
         if not math.isfinite(float(galactic_nh_1e22)) or float(galactic_nh_1e22) < 0:
             raise ValueError("galactic_nh_1e22 must be finite and non-negative")
 
+    fitter = fit_prepared if candidate_fitter is None else candidate_fitter
     for spec in specs_tuple:
         candidate_dir = output / "models" / spec.key
         candidate_dir.mkdir(parents=True, exist_ok=True)
         try:
-            result = fit_prepared(
+            result = fitter(
                 prepared,
                 outdir=candidate_dir,
                 model_name=spec.expression,

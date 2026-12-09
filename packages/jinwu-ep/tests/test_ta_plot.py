@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
+
+from astropy.table import Table
+
 import jinwu.ep.ta as ta
-from jinwu.ep import ta_prepared
+from jinwu.ep.epta import prepared as ta_prepared
+from jinwu.ep.fxt import FXTInput, FXTResult
+from jinwu.ep.pipeline import EPInput, EPProducts
 from jinwu.plotting.plotstyle import SERIES_COLORS
 
 
@@ -42,3 +49,31 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
     lines = {line.get_marker(): line for line in ax.lines if line.get_marker() in {"o", "s"}}
     assert lines["o"].get_color() == SERIES_COLORS[0]
     assert lines["s"].get_color() == SERIES_COLORS[1]
+
+
+def test_epta_standard_product_entry_saves_flux_density(tmp_path, monkeypatch):
+    output = tmp_path / "analysis"
+    root = tmp_path / "input"
+    obsid = "06800001128"
+    trigger = "2026-01-19T00:13:08.8249"
+    standard = FXTResult(tmp_path / "standard", "completed")
+    interval = {**_row("FXT"), "obsid": obsid, "is_upper_limit": True,
+                "flux_band_keV": (0.5, 4.0), "flux_kind": "unabsorbed", "flux_frame": "observer",
+                "shape": {"photon_index": 2.0}, "confidence": 0.9973, "model_key": "fixed_powerlaw",
+                "time_reference": "seconds_since_t0", "t0_utc": trigger, "status": "conditional_on_shape"}
+    fxt = FXTInput(root=root, target_id="EP test", ra_deg=1, dec_deg=2, obsids=(obsid,))
+    request = EPInput(target_id="EP test", ra_deg=1, dec_deg=2, output_root=output,
+                      trigger_time_utc=trigger, fxt=fxt)
+
+    def fit(self, *, standard=None, **kwargs):
+        return FXTResult(self.input.resolved_output_root(), "completed", flux_rows=[interval])
+
+    monkeypatch.setattr(ta_prepared.FXTPipeline, "run", fit)
+    result = ta.TApipeline(EPProducts(request, "completed", fxt=standard), sky={"enabled": False}).run()
+    table = Table.read(result.products["flux_density_table"])
+    assert table["obsid"].tolist() == [obsid]
+    assert table["is_upper_limit"].tolist() == [True]
+    assert table["fnu_uJy"][0] > 0
+    assert Path(result.products["flux_density_plot"]).is_file()
+    persisted = json.loads(Path(result.products["report"]).read_text())
+    assert persisted["result"]["products"]["flux_density_table"] == result.products["flux_density_table"]

@@ -92,7 +92,7 @@ def test_matplotlib_plotfit_uses_log_y_for_spectra_only(monkeypatch, tmp_path):
     def plot_arrays(xspec, panel, *, model):
         item = {
             "x": np.array([1.0, 2.0]),
-            "y": np.array([1.0, 2.0]) if model else np.array([-0.5, 0.5]),
+            "y": np.array([1.0, -2.0]) if model else np.array([-0.5, 0.5]),
             "xerr": np.array([0.1, 0.1]),
             "yerr": np.array([0.2, 0.2]),
         }
@@ -108,6 +108,10 @@ def test_matplotlib_plotfit_uses_log_y_for_spectra_only(monkeypatch, tmp_path):
     )
     try:
         assert [ax.get_yscale() for ax in figure.axes] == ["log", "log", "log", "linear", "linear"]
+        for ax in figure.axes[:3]:
+            np.testing.assert_array_equal(ax.containers[0].lines[0].get_ydata(), [1.0])
+            model = next(line for line in ax.lines if line.get_linestyle() == "-")
+            np.testing.assert_array_equal(model.get_ydata(), [1.2, 1.8])
         np.testing.assert_array_equal(figure.axes[3].containers[0].lines[0].get_ydata(), [-0.5, 0.5])
     finally:
         plt.close(figure)

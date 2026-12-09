@@ -14,7 +14,8 @@ from .remote_config import RemoteConfigInput
 __all__ = ['DailyRun', 'run_config']
 
 if TYPE_CHECKING:
-    from .ta_prepared import TAResult
+    from .epta.prepared import TAResult
+    from .pipeline import EPProducts
 
 
 @dataclass(frozen=True)
@@ -38,6 +39,10 @@ def run_config(
     remote_config: RemoteConfigInput | None = None,
     source: bool = False,
     wxt_pipelines=None,
+    standard: EPProducts | None = None,
+    optical=(),
+    correct_galactic_extinction=False,
+    duty=None,
 ) -> DailyRun:
     """Dispatch an EP configuration to source, event, or prepared-product analysis.
 
@@ -73,7 +78,8 @@ def run_config(
     submit_missing = cloud if cloud is not None else bool(submit_missing)
     acquisition = dict(submit_missing=submit_missing, local_only=cloud is False,
                        wait=wait, ssh_password=ssh_password, remote_config=remote_config,
-                       resume=resume, wxt_pipelines=wxt_pipelines)
+                       resume=resume, wxt_pipelines=wxt_pipelines, standard=standard, optical=optical,
+                       correct_galactic_extinction=correct_galactic_extinction, duty=duty)
     if source or "transient" in config or "wxt_events" in config:
         report = _run_source(config, target, base, output, **acquisition)
         return DailyRun(int(report["status"] != "completed"), observation=report)
@@ -122,31 +128,20 @@ def _run_source(config, target, base, output, **acquisition):
     return _run_observation(config, target, base, output, **acquisition)
 
 
-def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None):
+def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None, standard=None, cache_root=None):
     from dataclasses import replace
 
     from jinwu.instruments.config import FXT, WXT
     from .daily_fit import resolve_daily_fit_options
-    from .ta_prepared import PreparedTA, TAInput
-    from .wxt import WXTPointingInput
-    from .fxt import FXTInput
+    from .epta.prepared import PreparedTA
 
-    name = target["name"]
-    coordinates = {"ra_deg": target["ra_deg"], "dec_deg": target["dec_deg"]}
-    wxt = tuple(WXTPointingInput(
-        target_id=name, root=resolve_path(item["root"], base), **coordinates,
-        **{key: value for key, value in item.items() if key != "root"},
-    ) for item in config.get("wxt", ()))
-    fxt_fields = config.get("fxt")
-    fxt = None
-    if fxt_fields is not None:
-        values = dict(fxt_fields)
-        root = resolve_path(values.pop("root"), base)
-        for field in ("event_files", "source_regions", "background_regions"):
-            if field in values:
-                values[field] = {key: resolve_path(value, root) for key, value in values[field].items()}
-        fxt = FXTInput(target_id=name, root=root, **coordinates, **values)
-    models, reference_model, selection_metric = resolve_daily_fit_options(**config.get("fit", {}))
+    from .pipeline import observation_input
+
+    inputs = (replace(standard.input, output_root=output) if standard is not None
+              else observation_input(config, target, base, output))
+    fit = config.get("fit", {})
+    models, reference_model, selection_metric = resolve_daily_fit_options(**fit)
+    fxt_models, fxt_reference, fxt_metric = resolve_daily_fit_options(**config.get("_fxt_fit", fit))
     wxt_config = WXT()
     wxt_config.fitting = replace(
         wxt_config.fitting, candidate_keys=models, reference_model=reference_model,
@@ -160,21 +155,21 @@ def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None):
         fxt_config = FXT()
         fxt_config.spectrum = replace(fxt_config.spectrum, group_min_counts=group_min)
         fxt_options.setdefault("config", fxt_config)
-    fxt_options.setdefault("candidate_keys", models)
-    fxt_options.setdefault("selection_metric", selection_metric)
+    fxt_options.setdefault("candidate_keys", fxt_models)
+    fxt_options.setdefault("selection_metric", fxt_metric)
     fxt_options["curve_plot_formats"] = ("png",)
     fxt_fit = {**fxt_options.get("fit_options", {}), "plot_formats": ("png",)}
-    if reference_model in fxt_options["candidate_keys"]:
-        fxt_fit.setdefault("reference_model", reference_model)
+    if fxt_reference in fxt_options["candidate_keys"]:
+        fxt_fit.setdefault("reference_model", fxt_reference)
     fxt_options["fit_options"] = fxt_fit
     pipeline = PreparedTA(
-        TAInput(target_id=name, output_root=output, **coordinates, wxt=wxt, fxt=fxt,
-                trigger_time_utc=target.get("trigger_time_utc"), redshift=target.get("redshift")),
+        inputs,
         wxt_config=wxt_config, wxt_options=config.get("wxt_options"), fxt_options=fxt_options,
-        flux_plot_formats=("png",),
+        flux_plot_formats=("png",), cache_root=cache_root,
     )
     if wxt_pipelines is not None:
         pipeline.wxt_pipelines = wxt_pipelines
+    pipeline.standard = standard
     return pipeline.run(overwrite=resume)
 
 
@@ -325,7 +320,8 @@ def _run_observation(config, target, base, output, **acquisition):
 
 def _execute_observation(config, target, base, output, *,
                      submit_missing=False, local_only=False, wait=True, ssh_password=False, resume=False,
-                     remote_config=None, wxt_pipelines=None):
+                     remote_config=None, wxt_pipelines=None, standard=None, optical=(),
+                     correct_galactic_extinction=False, duty=None):
     from jinwu import time
     from jinwu.utils.provenance import write_json
     from .daily_archive import larry_input_files
@@ -342,15 +338,43 @@ def _execute_observation(config, target, base, output, *,
         value = target[coordinate]
         if not math.isfinite(value) or not low <= value <= high or coordinate == "ra_deg" and value == high:
             raise ValueError(f"Invalid [target].{coordinate} in degrees")
-    models, reference, metric = resolve_daily_fit_options(**config.get("fit", {}))
+    report_path = output / "observation_result.json"
+    previous = json.loads(report_path.read_text()) if report_path.is_file() else None
+    fit = dict(config.get("fit", {}))
+    instrument_fits = {}
+    if transient is not None:
+        from jinwu.instruments.config import WXT, FXT
+
+        saved = previous["request"] if previous and resume else {}
+        explicit_reference = fit.get("reference_model")
+        for preset in (WXT(), FXT()):
+            options = dict(fit)
+            if options.get("models") is None:
+                # Replay the original selection for workspaces created before the split.
+                prior = saved.get("instrument_fits", {}).get(preset.name, saved)
+                options["models"] = prior.get("models", preset.fitting.candidate_keys)
+                if preset.name == "FXT":
+                    options["models"] = config.get("fxt_options", {}).get("candidate_keys", options["models"])
+                if explicit_reference not in options["models"]:
+                    options["reference_model"] = prior.get("reference_model", preset.fitting.reference_model)
+            keys, ref, criterion = resolve_daily_fit_options(**options)
+            instrument_fits[preset.name] = dict(models=keys, reference_model=ref, selection_metric=criterion)
+        if explicit_reference is not None and all(
+            explicit_reference != settings["reference_model"] for settings in instrument_fits.values()
+        ):
+            raise ValueError("reference_model must be among the requested instrument models")
+        fit = instrument_fits["WXT"]
+        config = dict(config, fit=fit, _fxt_fit=instrument_fits["FXT"])
+    models, reference, metric = resolve_daily_fit_options(**fit)
     if "events" in config:
         raise ValueError("Use [observation] or [events] in one run")
-    report_path = output / "observation_result.json"
     # Permit adding a job ID to recover submission or resume review. Protect
     # already produced fits from reuse with different science settings.
     observation = dict(config["observation"])
     observation.pop("jobs", None)
     observation.pop("cloud", None)
+    if duty is not None and output != duty["root"] and duty["batches"]:
+        observation["fxt_obsids"] = sorted({obsid for batch in duty["batches"] for obsid in batch["obsids"]})
     for key in ("data_root", "wxt_data_root", "fxt_data_root"):
         if key in observation:
             observation[key] = str(resolve_path(observation[key], base))
@@ -374,8 +398,9 @@ def _execute_observation(config, target, base, output, *,
             request["wxt_events"] = {**event_options, **{
                 key: resolve_path(event_options[key], base) for key in EVENT_INPUT_PATHS
             }}
+    if instrument_fits and (not previous or "instrument_fits" in previous["request"]):
+        request["instrument_fits"] = instrument_fits
     request = _request_identity(request)
-    previous = json.loads(report_path.read_text()) if report_path.is_file() else None
     if previous:
         legacy_paths = {}
         previous_events = previous["request"].get("wxt_events", {})
@@ -388,10 +413,17 @@ def _execute_observation(config, target, base, output, *,
                 legacy_paths = json.loads(Path(prior_report).read_text()).get("paths", {})
         if not resume or _request_identity(previous["request"], legacy_event_paths=legacy_paths) != request:
             raise ValueError("Use --resume with the original analysis settings or choose a new output directory")
-    prepared = prepare_observation(
-        config, target, base, output, submit_missing=submit_missing, local_only=local_only,
-        wait=wait, ssh_password=ssh_password, resume=resume, remote_config=remote_config,
-    )
+    acquisition = dict(submit_missing=submit_missing, local_only=local_only, wait=wait,
+                       ssh_password=ssh_password, resume=resume, remote_config=remote_config)
+    if standard is not None:
+        prepared = {"config": config, "target": target, "pending": standard.pending, "larry": standard.larry}
+    elif duty is not None and output != duty["root"]:
+        from .epta.timeline import prepare_duty_observation
+
+        prepared = prepare_duty_observation(config, target, base, output, duty, **acquisition)
+    else:
+        prepared = prepare_observation(config, target, base, output, **acquisition)
+    cache_root = duty["root"] / ".epta" / "cache" if duty is not None else None
     resolved = prepared["config"]
     target = prepared.get("target", target)
     pending = list(prepared["pending"])
@@ -410,7 +442,7 @@ def _execute_observation(config, target, base, output, *,
     stage_code.extend(jinwu_dir / name for name in (
         "spectral/fit.py", "spectral/spectrum_prep.py", "integrations/heasoft.py",
         "integrations/heasoft_grouping.py", "integrations/xspec/session.py",
-        "io/__init__.py", "ogip/base.py", "ogip/data.py", "ogip/validation.py",
+        "io/__init__.py", "io/fits.py", "io/spectrum.py", "ogip/base.py", "ogip/data.py", "ogip/validation.py",
         "plotting/plot.py", "plotting/plotstyle.py", "workflows/products.py",
         "utils/provenance.py", "time.py",
     ))
@@ -420,10 +452,10 @@ def _execute_observation(config, target, base, output, *,
                        nh=observation.get("galactic_nh_1e22"), redshift=target.get("redshift"),
                        flux_bin_width=observation.get("flux_bin_seconds"))
         products_path = run_product_stage(
-            output / "wxt_products", inputs=larry_input_files(larry, target["name"]),
+            (cache_root or output) / "wxt_products", inputs=larry_input_files(larry, target["name"]),
             code=stage_code + [ep_dir / "daily_archive.py", ep_dir / "daily_products.py"],
             settings=options, report_name="products.json",
-            operation=lambda directory: run_products(larry, directory, **options),
+            operation=lambda directory: run_products(larry, directory, cache_root=cache_root, **options),
         )
         report["products"]["wxt"] = str(products_path)
         if transient is not None:
@@ -440,12 +472,31 @@ def _execute_observation(config, target, base, output, *,
         from .daily_events import _run_events
 
         events = {**config.get("fit", {}), **request["wxt_events"]}
-        event_report = run_product_stage(
-            output / "wxt_events", inputs=[Path(events[key]) for key in EVENT_INPUT_PATHS],
-            code=stage_code + [ep_dir / "daily_events.py", jinwu_dir / "gti.py"],
-            settings={"target": analysis_target, "events": events}, report_name="event_result.json",
-            operation=lambda directory: _run_events(events, analysis_target, base, directory),
-        )
+        input_paths = [Path(events[key]) for key in EVENT_INPUT_PATHS]
+        event_code = stage_code + [ep_dir / "daily_events.py", jinwu_dir / "gti.py"]
+        if cache_root is not None:
+            from .daily_events import refit_event_products
+
+            extraction = {key: value for key, value in events.items()
+                          if key not in {"nh_1e22", "models", "reference_model", "selection_metric"}}
+            timing_target = {key: analysis_target[key] for key in ("name", "trigger_time_utc")
+                             if key in analysis_target}
+            extracted_report = run_product_stage(
+                cache_root / "wxt_event_products", inputs=input_paths, code=event_code,
+                settings={"target": timing_target, "events": extraction}, report_name="event_result.json",
+                operation=lambda directory: _run_events(extraction, timing_target, base, directory),
+            )
+            event_report = (run_product_stage(
+                cache_root / "wxt_event_fits", inputs=[extracted_report], code=event_code,
+                settings={"target": analysis_target, "events": events}, report_name="event_result.json",
+                operation=lambda directory: refit_event_products(extracted_report, directory, events, analysis_target, cache_root=cache_root),
+            ) if events.get("nh_1e22") is not None else extracted_report)
+        else:
+            event_report = run_product_stage(
+                output / "wxt_events", inputs=input_paths, code=event_code,
+                settings={"target": analysis_target, "events": events}, report_name="event_result.json",
+                operation=lambda directory: _run_events(events, analysis_target, base, directory),
+            )
         extracted = json.loads(event_report.read_text())
         if extracted["instrument"] != "WXT":
             raise ValueError("wxt_events requires WXT region events")
@@ -455,15 +506,25 @@ def _execute_observation(config, target, base, output, *,
             sources.update(_event_curves(extracted, prefix="wxt-events-"))
         write_json(report_path, report)
     ta_incomplete = False
-    if resolved.get("wxt") or resolved.get("fxt"):
+    if resolved.get("wxt") or resolved.get("fxt") or (standard and (standard.input.wxt or standard.input.fxt)):
         ta_options = dict(resolved.get("fxt_options", {}))
         if "galactic_nh_1e22" in observation:
             ta_options.setdefault("galactic_nh_1e22", observation["galactic_nh_1e22"])
+        if catalog := prepared.get("fxt_catalog"):
+            ta_options["catalog"] = catalog
         resolved = {**resolved, "fxt_options": ta_options}
         if transient is not None and resolved.get("fxt") and transient.get("fxt"):
             resolved["fxt"] = {**resolved["fxt"], **transient["fxt"]}
+            if prepared.get("fxt_catalog"):
+                ids = set(resolved["fxt"]["obsids"])
+                for key in ("nondetection_obsids", "intervals"):
+                    if key in resolved["fxt"]:
+                        values = resolved["fxt"][key]
+                        resolved["fxt"][key] = ({obsid: values[obsid] for obsid in values if obsid in ids}
+                                                if key == "intervals" else [obsid for obsid in values if obsid in ids])
         ta_result = _run_ta(
             resolved, analysis_target, base, output / "ta", resume, wxt_pipelines=wxt_pipelines,
+            standard=standard, cache_root=cache_root,
         )
         report["products"]["ta"] = ta_result.products["report"]
         report["ta_status"] = ta_result.status
@@ -471,7 +532,9 @@ def _execute_observation(config, target, base, output, *,
         sources.update(_ta_curves(ta_result, analysis_target, curve))
         write_json(report_path, report)
     if transient is not None and report["products"]:
-        from .evolution import check_independent_flux_intervals, save_transient_evolution
+        if larry_report or event_report:
+            report["wxt_cosmic_ray_qc"] = {"status": "not_testable", "reason": "Requires native WXT pointing events with CMOS frame metadata"}
+        from .epta.evolution import check_independent_flux_intervals, save_transient_evolution
 
         report["evolution"] = save_transient_evolution(
             output, analysis_target, ta_result, larry_report, event_report,
@@ -492,4 +555,15 @@ def _execute_observation(config, target, base, output, *,
     elif report["products"] and not incomplete:
         report["status"] = "completed"
     write_json(report_path, report)
+    if transient is not None:
+        from .epta.sky import run_sky
+        from .epta.flux_density import save_flux_density
+
+        report["flux_density"] = save_flux_density(
+            output, analysis_target, report.get("evolution", {}), optical,
+            correct_galactic_extinction=correct_galactic_extinction,
+            active_counterpart=config.get("_active_counterpart"),
+        )
+        report["sky"] = run_sky(config.get("sky"), output / "sky", base=base)
+        write_json(report_path, report)
     return report

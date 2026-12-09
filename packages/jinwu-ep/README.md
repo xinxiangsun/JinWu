@@ -6,7 +6,7 @@ discovery, WXT pointing-mode data reduction orchestration, event/light-curve
 products and spectral extraction helpers.
 
 ```bash
-pip install jinwu-ep
+python -m pip install -e ./packages/jinwu -e './packages/jinwu-ep[epta]'
 ```
 
 Import the normal-pointing workflow as
@@ -14,6 +14,32 @@ Import the normal-pointing workflow as
 Run through `exposure_arm_qc`, inspect the proposed source/background regions
 and exposure diagnostics, call `approve_regions()`, then resume. Supply an
 independent `output_root` so products do not land beside the input observation.
+
+## 标准观测产品
+
+```python
+from jinwu.ep import EPPipeline
+from jinwu.ep.epta import TApipeline
+
+ep = EPPipeline.for_target(
+    name="EP261122b", ra_deg=17.802, dec_deg=1.8008,
+    fxt_obsids="01709322835", fxt_data_root="input/fxt",
+    output="analysis/EP261122b_products",
+)
+products = ep.run()
+print(products.status, products.report)
+ta = TApipeline(products, output="analysis/EP261122b_ta")
+result = ta.run()
+```
+
+`EPPipeline` 生成或索引事件、源背景谱、响应和计数光变，报告写在
+`ep_products.json`。可传入 JSON/TOML、配置字典或包含 `WXTPointingInput`
+及 `FXTInput` 的 `EPInput`。WXT 有待复核区域时，通过
+`ep.wxt_pipelines[index].approve_regions()` 确认，再用 `ep.run(resume=True)`。
+TA 复用已生成的 WXT 工作区和 FXT 谱，在指定输出目录生成汇总及观测者系
+1 keV 通量密度 PNG 和 ECSV。
+从原始数据开始时，使用 `LocalDockerConfig` 的仪器 runner 归约后把产物目录
+交给 `EPPipeline`，或用 `cloud=True` 接入既有的 eptools 处理流程。
 
 ## 按观测号运行
 
@@ -118,7 +144,7 @@ WXT 转动段涉及多个 CMOS 时，可按下方远端示例明确写出观测�
 ## 同一源的 WXT + FXT 分析
 
 ```python
-from jinwu.ep import TApipeline
+from jinwu.ep.epta import TApipeline
 
 pipeline = TApipeline.for_target(
     name="EP261122b", ra_deg=17.796, dec_deg=1.79,
@@ -134,6 +160,7 @@ result["evolution"]
 `TApipeline` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
 可用的光子指数和吸收柱密度。CLI 使用 `jinwu-ep run target.json`，并在同一文件中设置
 `transient` 对象以启用联合分析。FXT 的分段等设置可放在 `transient.fxt`。本地目录可按仪器指定。
+默认使用 WXT 和 FXT 各自的谱模型候选集。光学定位图与宿主候选查询的配置见下方完整文档。
 在 Notebook 用 `run(cloud=True)` 请求处理缺少的观测，用 `run(cloud=False)` 仅使用本地数据。
 [完整配置和架构](../../docs/usage/transient_analysis.rst)
 

@@ -5,35 +5,22 @@ This module provides tools to identify potential host galaxies around transient 
 using multi-catalog cross-matching (NED, GLADE+, PanSTARRS, Gaia).
 """
 
+from datetime import datetime, timezone
+from importlib.util import find_spec
+from io import BytesIO
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Optional, Tuple, List
-import numpy as np
-import warnings
 
+import numpy as np
 from astropy.coordinates import SkyCoord
 import astropy.units as u
+from astropy.io.votable import parse
 from astropy.table import Table
 
-try:
-    import pandas as pd
-    from astroquery.vizier import Vizier
-    from astroquery.ipac.ned import Ned
-    from ipyaladin import Aladin
-    from regions import CircleSkyRegion
-    import plotly.graph_objects as go
-    from PIL import Image
-    import requests
-except ImportError as exc:  # pragma: no cover - depends on optional runtime env
-    raise ImportError(
-        "jinwu.localization.host requires the 'crossmatch' extra; "
-        "install it with `pip install jinwu[crossmatch]`"
-    ) from exc
-
-PLOTLY_AVAILABLE = True
-REQUESTS_AVAILABLE = True
-ALADIN_AVAILABLE = True
-
-warnings.filterwarnings('ignore')
+PLOTLY_AVAILABLE = find_spec('plotly') is not None
+REQUESTS_AVAILABLE = find_spec("requests") is not None
+ALADIN_AVAILABLE = find_spec("ipyaladin") is not None
 
 
 class HostGalaxyFinder:
@@ -122,6 +109,13 @@ class HostGalaxyFinder:
         coord : SkyCoord, optional
             SkyCoord对象，如果提供则忽略ra/dec参数
         """
+        try:
+            import pandas
+            from astroquery.vizier import Vizier
+        except ImportError as exc:
+            raise ImportError("Install jinwu[crossmatch] to use the interactive host finder") from exc
+
+        self._pandas = pandas
         self.source_name = source_name
 
         # 处理坐标输入（支持SkyCoord或ra/dec）
@@ -175,10 +169,10 @@ class HostGalaxyFinder:
             self.search_radius = float(search_radius) * u.arcsec
 
         # 初始化数据框
-        self.ps1_df = pd.DataFrame()
-        self.gaia_df = pd.DataFrame()
-        self.ned_df = pd.DataFrame()
-        self.glade_df = pd.DataFrame()
+        self.ps1_df = self._pandas.DataFrame()
+        self.gaia_df = self._pandas.DataFrame()
+        self.ned_df = self._pandas.DataFrame()
+        self.glade_df = self._pandas.DataFrame()
 
         # Vizier实例
         self.vizier = Vizier(columns=['*'], row_limit=-1)
@@ -199,6 +193,54 @@ class HostGalaxyFinder:
         print(f"  输出目录: {self.output_dir.resolve()}")
         print()
 
+    @staticmethod
+    def query_catalog(coord: SkyCoord, radius: u.Quantity, catalog: str, *, vizier_server=None) -> Table:
+        """Return unfiltered cone-search rows with service and query provenance."""
+        if catalog == "NED":
+            from astroquery.ipac.ned import NedClass
+
+            client = NedClass()
+            with TemporaryDirectory(prefix="jinwu-ned-") as cache:
+                client.cache_location = cache
+                table = client.query_region(coord, radius=radius)
+            endpoint = client.OBJ_SEARCH_URL
+        else:
+            from astroquery.vizier import Vizier
+
+            servers = (vizier_server,) if vizier_server else (Vizier.VIZIER_SERVER, "vizier.idia.ac.za")
+            failures = []
+            for server in dict.fromkeys(servers):
+                try:
+                    client = Vizier(columns=["**"], row_limit=-1, timeout=20, vizier_server=server)
+                    response = client.query_region_async(coord, radius=radius, catalog=catalog, cache=False)
+                    response.raise_for_status()
+                    document = parse(BytesIO(response.content))
+                    # VizieR can return HTTP 200 with a VO error instead of a table.
+                    elements = [document, *document.resources, *document.iter_tables()]
+                    errors = [(info.content or info.value).strip() for element in elements for info in element.infos
+                              if info.name.lower() == "error" or (
+                                  info.name.upper() == "QUERY_STATUS" and info.value.upper() in {"ERROR", "OVERFLOW"}
+                              )]
+                    if errors:
+                        raise RuntimeError(next((error for error in errors if error), "unusable VOTable"))
+                    first = next(document.iter_tables(), None)
+                    table = first.to_table(use_names_over_ids=True) if first is not None else Table()
+                    endpoint = response.url
+                    break
+                except (OSError, ValueError, RuntimeError, IndexError) as exc:
+                    failures.append(f"{server}: {exc}")
+            else:
+                raise RuntimeError(f"VizieR {catalog} query failed ({'; '.join(failures)})")
+        icrs = coord.icrs
+        table.meta.update(catalog=catalog, endpoint=endpoint, query_utc=datetime.now(timezone.utc).isoformat(),
+                          query_center_deg=[float(icrs.ra.deg), float(icrs.dec.deg)],
+                          query_radius_arcsec=float(radius.to_value(u.arcsec)))
+        return table
+
+    def catalog_table(self, catalog: str) -> Table:
+        """Query a single catalog around this finder's position."""
+        return self.query_catalog(self.coord, self.search_radius, catalog, vizier_server=self.vizier.VIZIER_SERVER)
+
     def query_all_catalogs(self) -> None:
         """查询所有目录"""
         print("="*60)
@@ -215,7 +257,7 @@ class HostGalaxyFinder:
         """查询NED（名称搜索目录）"""
         print("\n1. 查询NED数据库...")
         try:
-            ned_result = Ned.query_region(self.coord, radius=self.search_radius)
+            ned_result = self.catalog_table("NED")
             print(f"   找到 {len(ned_result)} 个NED源")
 
             if len(ned_result) > 0:
@@ -235,22 +277,20 @@ class HostGalaxyFinder:
                         'Magnitude': obj['Magnitude and Filter'] if 'Magnitude and Filter' in ned_result.colnames else 'N/A'
                     })
 
-                self.ned_df = pd.DataFrame(ned_candidates).sort_values('Separation_arcsec')
+                self.ned_df = self._pandas.DataFrame(ned_candidates).sort_values('Separation_arcsec')
                 print("\n   NED候选源:")
                 print(self.ned_df.to_string(index=False))
         except Exception as e:
             print(f"   NED查询失败: {e}")
-            self.ned_df = pd.DataFrame()
+            self.ned_df = self._pandas.DataFrame()
 
     def query_glade_panstarrs_gaia(self) -> None:
         """查询GLADE+、PanSTARRS和Gaia目录"""
         # GLADE+
         print("\n2. 查询GLADE+星系目录...")
         try:
-            glade_result = self.vizier.query_region(self.coord, radius=self.search_radius,
-                                                    catalog='VII/281/glade2')
-            if len(glade_result) > 0:
-                glade_table = glade_result[0]
+            glade_table = self.catalog_table("VII/281/glade2")
+            if len(glade_table):
                 print(f"   找到 {len(glade_table)} 个GLADE+星系")
 
                 glade_candidates = []
@@ -269,22 +309,20 @@ class HostGalaxyFinder:
                         'Flag': galaxy['Flag'] if 'Flag' in glade_table.colnames else 'N/A'
                     })
 
-                self.glade_df = pd.DataFrame(glade_candidates).sort_values('Separation_arcsec')
+                self.glade_df = self._pandas.DataFrame(glade_candidates).sort_values('Separation_arcsec')
                 print(f"   GLADE+结果: 找到{len(self.glade_df)}个星系")
             else:
                 print("   未找到GLADE+星系")
-                self.glade_df = pd.DataFrame()
+                self.glade_df = self._pandas.DataFrame()
         except Exception as e:
             print(f"   GLADE+查询失败: {e}")
-            self.glade_df = pd.DataFrame()
+            self.glade_df = self._pandas.DataFrame()
 
         # PanSTARRS
         print("\n3. 查询PanSTARRS测光目录...")
         try:
-            ps1_result = self.vizier.query_region(self.coord, radius=self.search_radius,
-                                                 catalog='II/349/ps1')
-            if len(ps1_result) > 0:
-                ps1_table = ps1_result[0]
+            ps1_table = self.catalog_table("II/349/ps1")
+            if len(ps1_table):
                 print(f"   找到 {len(ps1_table)} 个PanSTARRS源")
 
                 ps1_candidates = []
@@ -311,25 +349,23 @@ class HostGalaxyFinder:
                         'e_gmag': src['e_gmag'] if 'e_gmag' in ps1_table.colnames else np.nan,
                     })
 
-                self.ps1_df = pd.DataFrame(ps1_candidates).sort_values('Separation_arcsec')
+                self.ps1_df = self._pandas.DataFrame(ps1_candidates).sort_values('Separation_arcsec')
                 type_counts = self.ps1_df['Type'].value_counts()
                 print(f"   PanSTARRS源类型分布:")
                 for stype, count in type_counts.items():
                     print(f"     {stype}: {count}个")
             else:
                 print("   未找到PanSTARRS源")
-                self.ps1_df = pd.DataFrame()
+                self.ps1_df = self._pandas.DataFrame()
         except Exception as e:
             print(f"   PanSTARRS查询失败: {e}")
-            self.ps1_df = pd.DataFrame()
+            self.ps1_df = self._pandas.DataFrame()
 
         # Gaia
         print("\n4. 查询Gaia源并进行星系分类...")
         try:
-            gaia_result = self.vizier.query_region(self.coord, radius=self.search_radius,
-                                                   catalog='I/355/gaiadr3')
-            if len(gaia_result) > 0:
-                gaia_table = gaia_result[0]
+            gaia_table = self.catalog_table("I/355/gaiadr3")
+            if len(gaia_table):
                 print(f"   ✓ 找到 {len(gaia_table)} 个Gaia源")
 
                 gaia_candidates = []
@@ -354,83 +390,39 @@ class HostGalaxyFinder:
                         'Redshift': np.nan,
                     })
 
-                self.gaia_df = pd.DataFrame(gaia_candidates).sort_values('Separation_arcsec')
+                self.gaia_df = self._pandas.DataFrame(gaia_candidates).sort_values('Separation_arcsec')
                 gaia_galaxies = self.gaia_df[self.gaia_df['Type'] == 'Galaxy']
                 print(f"   ✓ Gaia中找到 {len(gaia_galaxies)} 个星系候选")
             else:
                 print("   未找到Gaia源")
-                self.gaia_df = pd.DataFrame()
+                self.gaia_df = self._pandas.DataFrame()
         except Exception as e:
             print(f"   Gaia查询异常: {str(e)[:80]}")
-            self.gaia_df = pd.DataFrame()
+            self.gaia_df = self._pandas.DataFrame()
 
     @staticmethod
     def _classify_ps1_source(row) -> Tuple[str, int, List[str]]:
-        """PanSTARRS源分类（星系 vs 恒星）
+        """Classify PS1 position matches using documented ObjectThin flags.
 
-        按照 notebook 中的精简判定逻辑：
-        - 只用 f_objID bit24（PS 延展）或 Qual bit0（PS 延展）任一为真 → Galaxy
-        - QSO 标志（ICRF/likely/possible）也视为 Galaxy
-        - 其余默认 Star（若高本动则在特征中注明）
-
-        返回:
-        - source_type: 'Galaxy' | 'Star'
-        - confidence: 0-100 的经验置信度（用于排序/展示）
-        - features: 判定依据文本列表
+        The score is an existing display heuristic, not a host probability.
+        Flags: Flewelling et al. (2020), doi:10.3847/1538-4365/abb82d, Tables D1/D2.
         """
-
-        features: List[str] = []
-
-        dtype_names = getattr(getattr(row, 'dtype', None), 'names', None) or ()
-        qual = int(row['Qual']) if 'Qual' in dtype_names else 0
-        f_objid = int(row['f_objID']) if 'f_objID' in dtype_names else 0
-
-        # ========== Qual 字段标志位 ==========
-        QUAL_FLAG_EXTENDED_PS = 1  # bit0
-
-        # ========== f_objID 标志位（与 notebook 保持一致） ==========
-        PS1_FLAG_ICRF_QSAR = 8
-        PS1_FLAG_LIKELY_QSO = 16
-        PS1_FLAG_POSSIBLE_QSO = 32
-        PS1_FLAG_LARGE_PM = 4096
-        PS1_FLAG_EXTENDED_PS = 16777216  # bit24
-
-        qual_extended_ps = (qual & QUAL_FLAG_EXTENDED_PS) != 0
-        is_extended_ps = (f_objid & PS1_FLAG_EXTENDED_PS) != 0
-
-        is_qso_icrf = (f_objid & PS1_FLAG_ICRF_QSAR) != 0
-        is_likely_qso = (f_objid & PS1_FLAG_LIKELY_QSO) != 0
-        is_possible_qso = (f_objid & PS1_FLAG_POSSIBLE_QSO) != 0
-        is_large_pm = (f_objid & PS1_FLAG_LARGE_PM) != 0
-
-        # 1) 延展源：f_objID bit24 或 Qual bit0 任一满足
-        if is_extended_ps or qual_extended_ps:
-            if is_extended_ps and qual_extended_ps:
-                features.append('Galaxy: PS延展(f_objID bit24 + Qual bit0)')
-                return 'Galaxy', 100, features
-            if is_extended_ps:
-                features.append('Galaxy: PS延展(f_objID bit24)')
-                return 'Galaxy', 90, features
-            features.append('Galaxy: PS延展(Qual bit0)')
-            return 'Galaxy', 90, features
-
-        # 2) QSO 标志：也视为 Galaxy
-        if is_qso_icrf or is_likely_qso or is_possible_qso:
-            if is_qso_icrf:
-                features.append('Galaxy: QSO标志(ICRF,bit3)')
-            elif is_likely_qso:
-                features.append('Galaxy: QSO标志(bit4,高置信)')
-            else:
-                features.append('Galaxy: QSO标志(bit5,低置信)')
-            return 'Galaxy', 80, features
-
-        # 3) 其余：Star
-        if is_large_pm:
-            features.append('Star: 高本动(bit12)')
-            return 'Star', 50, features
-
-        features.append('Star: 无延展/QSO标志')
-        return 'Star', 30, features
+        columns = row.colnames
+        qual = int(row["Qual"]) if "Qual" in columns and not np.ma.is_masked(row["Qual"]) else 0
+        info = int(row["f_objID"]) if "f_objID" in columns and not np.ma.is_masked(row["f_objID"]) else 0
+        extended = [label for set_flag, label in (
+            (qual & 0x1, "QF_OBJ_EXT"), (info & 0x800000, "EXT"),
+        ) if set_flag]
+        if extended:
+            return "Galaxy", 100 if len(extended) == 2 else 90, extended
+        quasar = [label for bit, label in (
+            (0x4, "ICRF_QSO"), (0x8, "HERN_QSO_P60"), (0x10, "HERN_QSO_P05"),
+        ) if info & bit]
+        if quasar:
+            return "Galaxy", 80, quasar
+        if info & 0x800:
+            return "Star", 50, ["LARGE_PM"]
+        return "Unknown", 0, ["No PS1 extended or QSO flag"]
 
     @staticmethod
     def _classify_gaia_source(src, gaia_table) -> Tuple[str, int, List[str]]:
@@ -441,14 +433,16 @@ class HostGalaxyFinder:
 
         if 'PGal' in gaia_table.colnames:
             pgal = src['PGal']
-            if not np.isnan(pgal):
+            if not np.ma.is_masked(pgal) and np.isfinite(pgal):
                 features.append(f"✓ PGal参数: {pgal:.3f} (Gaia星系概率)")
                 if pgal > 0.5:
                     return 'Galaxy', int(pgal * 100), features
 
-        if 'Gal?' in gaia_table.colnames:
+        gal_column = next((name for name in ('Gal?', 'Gal') if name in gaia_table.colnames), None)
+        if gal_column is not None:
             try:
-                gal = int(src['Gal']) if not np.isnan(src['Gal']) else 0
+                value = src[gal_column]
+                gal = int(value) if not np.ma.is_masked(value) and np.isfinite(value) else 0
                 if gal > 0:
                     features.append(f"✓ Gal标志: {gal} (Gaia星系标志位)")
                     return 'Galaxy', 80, features
@@ -481,7 +475,7 @@ class HostGalaxyFinder:
                         'Dec': f"{row['Dec']:.5f}",
                         '置信度': f"{row['Confidence']:.0f}%"
                     })
-                summary_df = pd.DataFrame(summary)
+                summary_df = self._pandas.DataFrame(summary)
                 print(summary_df.to_string(index=False))
                 print(f"\n  距离范围: {galaxies['Separation_arcsec'].min():.2f}\" ~ {galaxies['Separation_arcsec'].max():.2f}\"")
                 print(f"  平均距离: {galaxies['Separation_arcsec'].mean():.2f}\"")
@@ -504,7 +498,7 @@ class HostGalaxyFinder:
                         'Dec': f"{row['Dec']:.5f}",
                         '置信度': f"{row['Confidence']:.0f}%"
                     })
-                summary_gaia_df = pd.DataFrame(summary_gaia)
+                summary_gaia_df = self._pandas.DataFrame(summary_gaia)
                 print(summary_gaia_df.to_string(index=False))
                 print(f"\n  距离范围: {gaia_galaxies['Separation_arcsec'].min():.2f}\" ~ {gaia_galaxies['Separation_arcsec'].max():.2f}\"")
                 print(f"  平均距离: {gaia_galaxies['Separation_arcsec'].mean():.2f}\"")
@@ -519,6 +513,8 @@ class HostGalaxyFinder:
 
         print("\n创建Aladin交互式查看器...")
         try:
+            from ipyaladin import Aladin
+            from regions import CircleSkyRegion
             self.aladin = Aladin(
                 target=f"{self.ra} {self.dec}",
                 fov=0.02,
@@ -614,6 +610,8 @@ class HostGalaxyFinder:
         }
 
         try:
+            import requests
+
             resp = requests.get(hips_url, params=params, timeout=20)
             resp.raise_for_status()
             with open(output_path, "wb") as f:
@@ -630,6 +628,9 @@ class HostGalaxyFinder:
             return
 
         print("\n创建Plotly交互式可视化...")
+
+        import plotly.graph_objects as go
+        from PIL import Image
 
         # 加载底图
         bg_img = None
@@ -661,7 +662,7 @@ class HostGalaxyFinder:
         if not self.gaia_df.empty:
             gaia_gal = self.gaia_df[self.gaia_df['Type'] == 'Galaxy'].copy()
         else:
-            gaia_gal = pd.DataFrame()
+            gaia_gal = self._pandas.DataFrame()
 
         if len(gaia_gal) > 0:
             gaia_gal['offset_ra'], gaia_gal['offset_dec'] = zip(*[

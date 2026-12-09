@@ -77,6 +77,28 @@ def _reject_existing_file(path: Path, overwrite: bool) -> None:
         raise FileExistsError(str(path))
 
 
+_MJDREF_KEYS = ("MJDREF", "MJDREFI", "MJDREFF")
+_TIMEZERO_KEYS = ("TIMEZERO", "TIMEZERI", "TIMEZERF")
+
+
+def inherit_time_header(parent: fits.Header, extension: fits.Header) -> fits.Header:
+    """Overlay an extension, replacing each time keyword group as a unit."""
+    header = parent.copy()
+    for keys in (_MJDREF_KEYS, _TIMEZERO_KEYS):
+        if any(key in extension for key in keys):
+            for key in keys:
+                header.pop(key, None)
+    header.update(extension)
+    return header
+
+
+def mjdref_components(header: fits.Header | dict[str, Any]) -> tuple[float, ...]:
+    """Read the FITS MJD reference without rounding the split representation."""
+    if any(key in header for key in _MJDREF_KEYS[1:]):
+        return tuple(float(header.get(key, 0.0)) for key in _MJDREF_KEYS[1:])
+    return (float(header["MJDREF"]),)
+
+
 def _combine_mjdref(header: Dict[str, Any]) -> Optional[float]:
     """读取合并的 MJDREF / Read a combined MJD reference from a header.
 
@@ -89,12 +111,10 @@ def _combine_mjdref(header: Dict[str, Any]) -> Optional[float]:
     if header is None:
         return None
     if ("MJDREFI" in header) or ("MJDREFF" in header):
-        mjdi = float(header.get("MJDREFI", 0.0))
-        mjdf = float(header.get("MJDREFF", 0.0))
-        return mjdi + mjdf
+        return sum(mjdref_components(header))
     if "MJDREF" in header:
         try:
-            return float(header["MJDREF"])
+            return mjdref_components(header)[0]
         except Exception:
             return None
     return None
@@ -330,6 +350,22 @@ def _restore_column_metadata(hdu: fits.BinTableHDU, cards: dict[str, Any]) -> No
                 hdu.header[f"{prefix}{new_index}"] = cards[key]
 
 
+def _gti_hdu(
+    starts: np.ndarray, stops: np.ndarray, header: fits.Header,
+    keys: tuple[str, ...], *, unit: str | None = None,
+) -> fits.BinTableHDU:
+    if np.shape(starts) != np.shape(stops):
+        raise ValueError("GTI START and STOP arrays must have equal length")
+    gti = fits.BinTableHDU.from_columns([
+        fits.Column(name="START", format="D", array=starts, unit=unit),
+        fits.Column(name="STOP", format="D", array=stops, unit=unit),
+    ], name="GTI")
+    for key in keys:
+        if key in header:
+            gti.header[key] = header[key]
+    return gti
+
+
 def _write_series(
     path: Path,
     data: EventDataBase | LightcurveDataBase,
@@ -356,7 +392,7 @@ def _write_series(
     timesys = getattr(meta, "timesys", None)
     if timesys is not None:
         header.setdefault("TIMESYS", timesys)
-    ref_keys = ("MJDREF", "MJDREFI", "MJDREFF")
+    ref_keys = _MJDREF_KEYS
     clock_keys = ("TELESCOP", "INSTRUME", "TIMESYS", "TIMEUNIT", "TREFPOS", "TIMEREF")
     for key in clock_keys:
         if key not in header and key in primary.header:
@@ -391,16 +427,7 @@ def _write_series(
     if data.gti_start is not None or data.gti_stop is not None:
         if data.gti_start is None or data.gti_stop is None:
             raise ValueError("GTI requires both START and STOP arrays")
-        if np.shape(data.gti_start) != np.shape(data.gti_stop):
-            raise ValueError("GTI START and STOP arrays must have equal length")
-        gti = fits.BinTableHDU.from_columns([
-            fits.Column(name="START", format="D", array=data.gti_start),
-            fits.Column(name="STOP", format="D", array=data.gti_stop),
-        ], name="GTI")
-        for key in (*clock_keys, *ref_keys, "TIMEZERO"):
-            if key in header:
-                gti.header[key] = header[key]
-        extensions.append(gti)
+        extensions.append(_gti_hdu(data.gti_start, data.gti_stop, header, (*clock_keys, *ref_keys, "TIMEZERO")))
     if isinstance(data, EventDataBase) and data.ebounds is not None:
         channels, lower, upper = data.ebounds
         original: dict[str, Any] = next((ext.header for ext in dump.extensions if ext.name == "EBOUNDS"), {}) if dump else {}

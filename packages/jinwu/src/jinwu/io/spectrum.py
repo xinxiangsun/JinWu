@@ -10,7 +10,7 @@ import numpy as np
 
 from jinwu.ogip.base import ChannelBand, EnergyBand, PhaBase
 
-from .fits import _OgipWriter, _build_meta, _collect_headers_dump, _opt_int, _reject_existing_file
+from .fits import _OgipWriter, _build_meta, _collect_headers_dump, _gti_hdu, _opt_int, _reject_existing_file
 from .product import save_native
 
 
@@ -52,19 +52,28 @@ def _write_pha(pha: PhaBase, outpath: str | Path, *, overwrite: bool = False) ->
     return _write_pha_fits(pha, outp, overwrite=overwrite)
 
 
-def _write_pha_fits(pha: PhaBase, outp: Path, *, overwrite: bool) -> Path:
+def _write_pha_fits(
+    pha: PhaBase, outp: Path, *, overwrite: bool, integer_counts: bool = False,
+    gti: tuple[np.ndarray, np.ndarray] | None = None, checksum: bool = False,
+) -> Path:
     """Serialize selected OGIP PHA fields after the caller checks the output path."""
     cols: list[fits.Column] = []
 
     channels = np.asarray(pha.channels, dtype=int)
-    counts = np.asarray(pha.counts, dtype=float)
+    counts = np.asarray(pha.counts, dtype=None if integer_counts else float)
     cols.append(fits.Column(name='CHANNEL', format='J', array=channels))
     rate_only = (
         pha.rate is not None
         and (pha.exposure is None or not np.isfinite(pha.exposure) or pha.exposure <= 0)
     )
+    if rate_only and integer_counts:
+        raise ValueError("Cannot write integer COUNTS from a rate-only PHA")
     if not rate_only:
-        cols.append(fits.Column(name='COUNTS', format='E', array=counts))
+        if integer_counts:
+            if (not np.isfinite(counts).all() or np.any(counts < 0)
+                    or np.any(counts > np.iinfo(np.int32).max) or np.any(counts != np.trunc(counts))):
+                raise ValueError("Integer PHA COUNTS must be nonnegative 32-bit integers")
+        cols.append(fits.Column(name='COUNTS', format='J' if integer_counts else 'E', array=counts))
 
     if getattr(pha, 'rate', None) is not None:
         cols.append(fits.Column(name='RATE', format='E', array=np.asarray(pha.rate, dtype=float)))
@@ -161,7 +170,11 @@ def _write_pha_fits(pha: PhaBase, outp: Path, *, overwrite: bool) -> Path:
             ]
             hdul.append(fits.BinTableHDU.from_columns(cols_eb, name='EBOUNDS'))
 
-    hdul.writeto(outp, overwrite=overwrite)
+    if gti is not None:
+        clock_keys = ("TSTART", "TSTOP", "EXPOSURE", "MJDREF", "MJDREFI", "MJDREFF",
+                      "TIMESYS", "TIMEZERO", "TIMEZERI", "TIMEZERF", "TIMEUNIT", "TREFPOS", "TIMEREF")
+        hdul.append(_gti_hdu(*gti, hdr, clock_keys, unit=hdr.get("TIMEUNIT")))
+    hdul.writeto(outp, overwrite=overwrite, checksum=checksum)
     return outp
 
 
@@ -269,13 +282,21 @@ class PhaWriter(_OgipWriter):
         return write_pha(self.data, self.outpath, overwrite=overwrite)
 
 
-def write_pha(data: PhaBase, outpath: str | Path, *, overwrite: bool = False) -> Path:
-    """Write structured PHA fields with the OGIP grouping and channel conventions."""
+def write_pha(
+    data: PhaBase, outpath: str | Path, *, overwrite: bool = False, integer_counts: bool = False,
+    gti: tuple[np.ndarray, np.ndarray] | None = None, checksum: bool = False,
+) -> Path:
+    """Write a PHA, optionally with integer counts and an explicit GTI.
+
+    GTI START/STOP use the same units, reference and offset as the spectrum
+    header. Explicit encoding options construct the file from the data object.
+    """
     path = Path(outpath)
     _reject_existing_file(path, overwrite)
-    if save_native(data, path, overwrite=overwrite):
+    if not integer_counts and gti is None and not checksum and save_native(data, path, overwrite=overwrite):
         return path
-    return _write_pha_fits(data, path, overwrite=overwrite)
+    return _write_pha_fits(data, path, overwrite=overwrite, integer_counts=integer_counts,
+                           gti=gti, checksum=checksum)
 
 
 def channel_mask_from_ebounds(

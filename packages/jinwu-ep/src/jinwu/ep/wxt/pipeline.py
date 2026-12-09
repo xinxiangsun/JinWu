@@ -224,6 +224,9 @@ class WXTPointingResult:
     cosmic_ray_qc: dict[str, Any] = field(default_factory=dict)
     spectrum_bins: list[dict[str, Any]] = field(default_factory=list)
 
+    standard_products: dict[str, str] = field(default_factory=dict)
+    fit_summary: Path | None = None
+
     def summary_text(self) -> str:
         """Return the copy-ready Chinese announcement, when available."""
 
@@ -1436,7 +1439,7 @@ def build_wxt_spectrum_manifest(
 
 
 _XSELECT_STAGES = frozenset({
-    "provisional_events", "final_events", "lightcurves", "t100_spectra",
+    "provisional_events", "final_events", "standard_products", "lightcurves", "t100_spectra",
     "t90_spectra", "bayesian_block_spectra",
 })
 
@@ -1447,15 +1450,16 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
     stages = (
         PipelineStage("discover"),
-        PipelineStage("galactic_absorption", ("discover",)),
         PipelineStage("pipeline_spectrum", ("discover",)),
-        PipelineStage("regions", ("discover", "galactic_absorption")),
+        PipelineStage("regions", ("discover",)),
         PipelineStage("provisional_events", ("discover", "regions")),
         PipelineStage("exposure_arm_qc", ("discover", "regions", "provisional_events")),
         PipelineStage("cosmic_ray_qc", ("discover", "provisional_events", "exposure_arm_qc")),
         PipelineStage("final_events", ("discover", "regions", "exposure_arm_qc", "cosmic_ray_qc")),
+        PipelineStage("standard_products", ("discover", "regions", "final_events", "exposure_arm_qc")),
+        PipelineStage("galactic_absorption", ("discover",)),
         PipelineStage("duration", ("final_events", "exposure_arm_qc")),
-        PipelineStage("lightcurves", ("discover", "regions", "final_events", "exposure_arm_qc", "duration")),
+        PipelineStage("lightcurves", ("discover", "regions", "final_events", "exposure_arm_qc", "duration", "standard_products")),
         PipelineStage("t100_spectra", ("discover", "regions", "duration", "exposure_arm_qc")),
         PipelineStage("t90_spectra", ("discover", "regions", "duration", "exposure_arm_qc")),
         PipelineStage("ogip_finalize", ("discover", "final_events", "duration", "t100_spectra", "t90_spectra", "exposure_arm_qc")),
@@ -1464,7 +1468,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         PipelineStage("fluxcurve", ("lightcurves", "duration", "fit", "bayesian_block_spectra")),
         PipelineStage("report", tuple(stage for stage in (
             "discover", "galactic_absorption", "regions", "provisional_events",
-            "exposure_arm_qc", "cosmic_ray_qc", "final_events", "lightcurves", "duration",
+            "exposure_arm_qc", "cosmic_ray_qc", "final_events", "standard_products", "lightcurves", "duration",
             "pipeline_spectrum", "t100_spectra", "t90_spectra", "ogip_finalize",
             "bayesian_block_spectra", "fit",
             "fluxcurve",
@@ -1481,6 +1485,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         catalog: Catalog | None = None,
     ):
         super().__init__(input_data, config=config)
+        self.analysis_workspace = self.workspace
         self.extractor = extractor
         self.nhtot_query = nhtot_query
         self._catalog = catalog
@@ -1537,7 +1542,19 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
     ) -> WXTPointingResult:
         """Run the WXT pipeline with a concrete result type for callers and IDEs."""
 
+        if self.analysis_workspace != self.workspace:
+            (self.analysis_workspace / ".pipeline").mkdir(parents=True, exist_ok=True)
         return cast(WXTPointingResult, super().run(until=until, resume=resume))
+
+    def input_fingerprint_data(self) -> Any:
+        if self.analysis_workspace == self.workspace:
+            return self.input
+        return replace(self.input, redshift=0.0)
+
+    def _stage_path(self, name: str) -> Path:
+        if name in {"fit", "fluxcurve", "report"} and self.analysis_workspace != self.workspace:
+            return self.analysis_workspace / ".pipeline" / f"{name}.json"
+        return super()._stage_path(name)
 
     def include_config_in_input_fingerprint(self) -> bool:
         """Let each WXT stage track its own configuration dependencies."""
@@ -1567,6 +1584,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "final_events": ("extraction",),
             "duration": ("duration", "mission", "plotting"),
             "lightcurves": ("extraction", "plotting"),
+            "standard_products": ("extraction", "background_scaling"),
             "t100_spectra": ("extraction", "background_scaling"),
             "t90_spectra": ("extraction", "background_scaling"),
             "ogip_finalize": ("background_scaling", "extraction", "spectrum", "energy_range_keV"),
@@ -1576,15 +1594,17 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         }
         if stage.name not in groups:
             # Report serializes all config; unknown stages stay conservative.
-            return config
+            return {"config": config, "redshift": self.input.redshift}
         dependencies = {name: getattr(config, name) for name in groups[stage.name]}
         dependencies["instrument"] = (config.name, config.pipeline)
         if stage.name == "discover" and self._catalog_files is not None:
             # Paths and selection identity invalidate a changed catalog view.
             # The discovered files' content is checked by the stage output fingerprints.
             dependencies["catalog_selection"] = asdict(self._catalog_files)
-        if stage.name == "fit" and config.fitting.enabled and config.fitting.method != "bxa":
-            dependencies["flux_band_keV"] = self._fit_flux_band_keV
+        if stage.name == "fit":
+            dependencies["redshift"] = self.input.redshift
+            if config.fitting.enabled and config.fitting.method != "bxa":
+                dependencies["flux_band_keV"] = self._fit_flux_band_keV
         if stage.name in _XSELECT_STAGES:
             dependencies["command_timeout_s"] = config.execution.command_timeout_s
         return dependencies
@@ -1608,7 +1628,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         if stage.name == "cosmic_ray_qc":
             return (Path(__file__).with_name("cosmic_rays.py"),)
 
-        from .. import fit_kwargs
+        from .. import fit_cache, fit_kwargs
         from jinwu import io, time
         from jinwu.instruments import base as instrument_base, config, ep_reports
         from jinwu.integrations import heasoft, heasoft_grouping, xselect
@@ -1629,6 +1649,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "final_events": (xselect,),
             "lightcurves": (base, data, plot, plotstyle, products, time, xselect),
             "duration": (products, plot, binning, timescale, time, io, data),
+            "standard_products": (xselect, products, io),
             "t100_spectra": (xselect,),
             "t90_spectra": (xselect,),
             "ogip_finalize": (li_ma_snr, products),
@@ -1636,7 +1657,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "fit": (
                 *scan_dependencies,
                 config, fit, xspec_session_module, spectrum_prep, heasoft_grouping,
-                heasoft, bxa_fit, products, plot, fit_kwargs,
+                heasoft, bxa_fit, products, plot, fit_kwargs, fit_cache,
             ),
             "fluxcurve": (products, plotstyle),
             "report": (ep_reports, provenance),
@@ -2221,9 +2242,40 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         outputs.update(collect_xselect_artifacts(bkg).outputs("background"))
         return StageResult(outputs=outputs, data={"alpha": alpha})
 
-    def _stage_lightcurves(self, context) -> StageResult:
+    def _stage_standard_products(self, context) -> StageResult:
         files = self._files(context)
         source_region, _, background_regions = self._region_paths(context)
+        window = self.input.time_range_met
+        spectrum = self._extract_duration_spectrum(
+            context, label="observation", start=window[0] if window else None, stop=window[1] if window else None,
+        )
+        outputs = dict(spectrum.outputs)
+        outputs.update({key: context["final_events"].outputs[key] for key in ("source_event", "background_event")})
+        for band_name in self.config.extraction.bands:
+            outdir = self.workspace / "lightcurves" / band_name
+            src = self._extract(
+                files, outdir=outdir, label=f"{band_name}_fixed", role="src",
+                products=("lightcurve",), regions=[source_region],
+                stage=f"lightcurve_{band_name}_src", band_name=band_name,
+            )
+            bkg = self._extract(
+                files, outdir=outdir, label=f"{band_name}_fixed", role="bkg",
+                products=("lightcurve",), regions=background_regions,
+                stage=f"lightcurve_{band_name}_bkg", band_name=band_name,
+            )
+            if src.lightcurve is None or bkg.lightcurve is None:
+                raise RuntimeError(f"XSELECT did not return {band_name} light curves")
+            prefix = f"{band_name}_source"
+            outputs.update(collect_xselect_artifacts(src).outputs(prefix))
+            outputs.update(collect_xselect_artifacts(bkg).outputs(f"{band_name}_background"))
+            outputs[f"{band_name}_source_lc"] = str(src.lightcurve)
+            outputs[f"{band_name}_background_lc"] = str(bkg.lightcurve)
+            net = build_net_lightcurve(src.lightcurve, bkg.lightcurve, alpha=context["final_events"].data["alpha"])
+            base = outdir / f"{self._prefix(files)}_{band_name}_net_lc"
+            outputs.update({f"{band_name}_{key}": str(path) for key, path in save_net_lightcurve(net, base).items()})
+        return StageResult(outputs=outputs)
+
+    def _stage_lightcurves(self, context) -> StageResult:
         alpha = float(context["exposure_arm_qc"].data["alpha"])
         duration = context["duration"].data
         t0 = duration.get("t0") or {}
@@ -2249,27 +2301,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 )
         outputs: dict[str, str] = {}
         bands_data: dict[str, Any] = {}
+        raw = context["standard_products"].outputs
         for band_name, band in self.config.extraction.bands.items():
-            outdir = self.workspace / "lightcurves" / band_name
-            src = self._extract(
-                files, outdir=outdir, label=f"{band_name}_fixed", role="src",
-                products=("lightcurve",), regions=[source_region],
-                stage=f"lightcurve_{band_name}_src", band_name=band_name,
-            )
-            bkg = self._extract(
-                files, outdir=outdir, label=f"{band_name}_fixed", role="bkg",
-                products=("lightcurve",), regions=background_regions,
-                stage=f"lightcurve_{band_name}_bkg", band_name=band_name,
-            )
-            if src.lightcurve is None or bkg.lightcurve is None:
-                raise RuntimeError(f"XSELECT did not return {band_name} light curves")
-            net = build_net_lightcurve(src.lightcurve, bkg.lightcurve, alpha=alpha)
-            base = outdir / f"{self._prefix(files)}_{band_name}_net_lc"
-            saved = save_net_lightcurve(net, base)
+            base = Path(raw[f"{band_name}_net_ecsv"])
             plots = ()
             if self.config.plotting.enabled:
                 plots = plot_net_lightcurve(
-                    net, base.with_name(base.name + "_plot"),
+                    load_net_lightcurve(base), base.with_name(base.stem + "_plot"),
                     title=f"{self.input.target_name} WXT {band_name} count light curve",
                     timezero=timezero,
                     timezero_obj=time_anchor,
@@ -2278,16 +2316,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 )
                 if self.config.plotting.required and len(plots) != len(self.config.plotting.formats):
                     raise RuntimeError(f"Required {band_name} light-curve plots were not produced")
-            prefix = f"{band_name}_source"
-            outputs.update(collect_xselect_artifacts(src).outputs(prefix))
-            outputs.update(collect_xselect_artifacts(bkg).outputs(f"{band_name}_background"))
-            outputs.update({f"{band_name}_{key}": str(path) for key, path in saved.items()})
+            outputs.update({key: value for key, value in raw.items() if key.startswith(f"{band_name}_")})
             outputs.update({f"{band_name}_plot_{path.suffix.lstrip('.')}": str(path) for path in plots})
             bands_data[band_name] = {
                 "energy_range_keV": list(band.energy_range_keV),
                 "pi_range": list(band.pi_range) if band.pi_range else None,
                 "alpha": alpha,
-                "net_ecsv": str(saved["net_ecsv"]),
+                "net_ecsv": str(base),
                 "time_axis": {
                     **time_axis,
                     "t0_met": timezero,
@@ -2397,20 +2432,20 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         context: Mapping[str, StageResult],
         *,
         label: str,
-        start: float,
-        stop: float,
+        start: float | None,
+        stop: float | None,
     ) -> StageResult:
         files = self._files(context)
         source_region, _, background_regions = self._region_paths(context)
         outdir = self.workspace / "spectra" / label
         src = self._extract(
             files, outdir=outdir, label=f"{label}_full", role="src",
-            products=("spectrum",), regions=[source_region], time_range=(start, stop),
+            products=("spectrum",), regions=[source_region], time_range=(start, stop) if start is not None else None,
             stage=f"{label}_spectrum_src", filter_energy_band=False,
         )
         bkg = self._extract(
             files, outdir=outdir, label=f"{label}_full", role="bkg",
-            products=("spectrum",), regions=background_regions, time_range=(start, stop),
+            products=("spectrum",), regions=background_regions, time_range=(start, stop) if start is not None else None,
             stage=f"{label}_spectrum_bkg", filter_energy_band=False,
         )
         if src.spectrum is None or bkg.spectrum is None:
@@ -2637,8 +2672,12 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             obsid=self.input.obsid, detector="WXT", source_id=label,
             layout="jinwu_wxt_pipeline", provenance="jinwu_pipeline",
         )
-        fit_dir = self.workspace / "fit" / label
+        fit_dir = self.analysis_workspace / "fit" / label
         catalog = Catalog(root=manifest.root, manifests=[manifest])
+        if self.analysis_workspace != self.workspace:
+            from ..fit_cache import prepare_wxt_cached
+
+            return prepare_wxt_cached(catalog, self.config, self.workspace / "prepared" / label)
         prepared_catalog = prepare_spectra(
             catalog,
             outdir=fit_dir / "prepared",
@@ -2666,7 +2705,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
     ):
         from jinwu.spectral.fit import fit_xray_models
         prepared = self._prepare_one(label, source, background, rmf, arf)
-        fit_dir = self.workspace / "fit" / label
+        fit_dir = self.analysis_workspace / "fit" / label
 
         method = self.config.fitting.method
         effective_candidate_keys = (
@@ -2686,7 +2725,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             bxa_cfg = self.config.bxa
             return fit_xray_models_bxa(
                 prepared,
-                outdir=self.workspace / "bxa" / label,
+                outdir=self.analysis_workspace / "bxa" / label,
                 model_class=self.config.fitting.model_class,
                 absorption_mode=self.config.fitting.absorption_mode,
                 candidate_keys=effective_candidate_keys,
@@ -2705,6 +2744,11 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 flux_erange=bxa_cfg.flux_erange,
             )
 
+        fit_options = {}
+        if self.analysis_workspace != self.workspace:
+            from ..fit_cache import candidate_fitter
+
+            fit_options["candidate_fitter"] = candidate_fitter(self.workspace / "candidate_fits")
         comparison = fit_xray_models(
             prepared,
             outdir=fit_dir,
@@ -2718,6 +2762,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             srcname=self.input.target_name,
             instname=f"WXT_{label}",
             **model_fit_options(self.config, plots=True),
+            **fit_options,
         )
 
         if method == "chain":
@@ -2768,7 +2813,12 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             for item in segments]
         if self.config.fitting.method != "mle":
             raise NotImplementedError("WXT shared-NH bin comparison currently requires method='mle'")
-        return fit_xray_models(prepared, outdir=self.workspace / "fit" / "wxt_bins_joint",
+        fit_options = {}
+        if self.analysis_workspace != self.workspace:
+            from ..fit_cache import candidate_fitter
+
+            fit_options["candidate_fitter"] = candidate_fitter(self.workspace / "candidate_fits")
+        return fit_xray_models(prepared, outdir=self.analysis_workspace / "fit" / "wxt_bins_joint",
             model_class=self.config.fitting.model_class,
             absorption_mode=self.config.fitting.absorption_mode,
             candidate_keys=self.config.fitting.candidate_keys,
@@ -2777,10 +2827,10 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             flux_band_keV=self._fit_flux_band_keV,
             shared_absorption_only=True,
             srcname=self.input.target_name, instname="WXT_bins_joint",
-            **model_fit_options(self.config, plots=True))
+            **model_fit_options(self.config, plots=True), **fit_options)
 
     def _stage_fit(self, context) -> StageResult:
-        summary_path = self.workspace / "fit" / "fit_summary.json"
+        summary_path = self.analysis_workspace / "fit" / "fit_summary.json"
         if not self.config.fitting.enabled:
             _json_dump(summary_path, {"enabled": False, "fits": {}})
             return StageResult(outputs={"summary": str(summary_path)}, data={"fits": {}})
@@ -2868,7 +2918,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
         # 把失败时段的磁盘日志登记进 failure_logs（若 _fit_one 已写出）。
         for label in list(failure_logs):
-            for path in sorted((self.workspace / "fit" / label / "models").glob("*/fit_failure.log")):
+            for path in sorted((self.analysis_workspace / "fit" / label / "models").glob("*/fit_failure.log")):
                 failure_logs[label][path.parent.name] = str(path)
 
         def _is_failed(value: Any) -> bool:
@@ -2929,7 +2979,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         for label, value in comparisons.items():
             if hasattr(value, "failures"):
                 for candidate_key in value.failures:
-                    path = self.workspace / "fit" / label / "models" / candidate_key / "fit_failure.log"
+                    path = self.analysis_workspace / "fit" / label / "models" / candidate_key / "fit_failure.log"
                     if path.is_file():
                         failure_logs.setdefault(label, {})[candidate_key] = str(path)
         _json_dump(
@@ -2965,11 +3015,11 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                             outputs[f"{label}_{candidate_key}_plot_{index}"] = str(path)
                     elif product_value:
                         outputs[f"{label}_{candidate_key}_{product_key}"] = str(product_value)
-                summary = self.workspace / "fit" / label / "models" / candidate_key / "summary_zh.txt"
+                summary = self.analysis_workspace / "fit" / label / "models" / candidate_key / "summary_zh.txt"
                 if summary.is_file():
                     outputs[f"{label}_{candidate_key}_summary_zh"] = str(summary)
             for candidate_key in getattr(value, "failures", {}):
-                candidate_dir = self.workspace / "fit" / label / "models" / candidate_key
+                candidate_dir = self.analysis_workspace / "fit" / label / "models" / candidate_key
                 failure_json = candidate_dir / "fit_failure.json"
                 failure_summary = candidate_dir / "summary_zh.txt"
                 failure_log = candidate_dir / "fit_failure.log"
@@ -2991,7 +3041,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         )
 
     def _stage_fluxcurve(self, context) -> StageResult:
-        output_base = self.workspace / "fluxcurve" / f"{self.input.target_name}_wxt_fluxcurve"
+        output_base = self.analysis_workspace / "fluxcurve" / f"{self.input.target_name}_wxt_fluxcurve"
         fits_by_label = context["fit"].data.get("fits", {})
         if not self.config.flux_curve.enabled or not fits_by_label:
             status = "disabled" if not self.config.flux_curve.enabled else "fit_unavailable"
@@ -3087,7 +3137,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
     def _stage_report(self, context) -> StageResult:
         if not self.config.reporting.enabled:
             return StageResult(data={"enabled": False})
-        report = self.workspace / "report" / "wxt_pipeline_report.json"
+        report = self.analysis_workspace / "report" / "wxt_pipeline_report.json"
         payload = {
             "target_id": self.input.target_name,
             "config": asdict(self.config),
@@ -3177,7 +3227,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 or context["fluxcurve"].outputs.get("ecsv"),
             },
         }
-        report_dir = self.workspace / "report"
+        report_dir = self.analysis_workspace / "report"
         report_dir.mkdir(parents=True, exist_ok=True)
         detail_text = render_observation_summary(summary_payload)
         detail_txt = report_dir / "summary_detail_zh.txt"
@@ -3219,7 +3269,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         if adopted_blocks:
             summary_sections.append("【自动采用模型】\n\n" + "\n\n".join(adopted_blocks))
         summary_text = "\n\n".join(summary_sections)
-        summary_txt = self.workspace / "report" / "summary_zh.txt"
+        summary_txt = self.analysis_workspace / "report" / "summary_zh.txt"
         summary_txt.write_text(summary_text + "\n", encoding="utf-8")
         summary_payload["outputs"]["summary_detail_zh"] = str(detail_txt)
         summary_payload["outputs"]["summary_zh"] = str(summary_txt)
@@ -3360,6 +3410,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "exposure_s": bins_by_label.get(point["label"], {}).get("exposure_s")}
             for point in flux_points]
         return WXTPointingResult(
+            fit_summary=Path(context["fit"].outputs["summary"]) if "fit" in context and context["fit"].outputs.get("summary") else None,
             workspace=self.workspace,
             status=self.status().status.value,
             files=files,
@@ -3376,5 +3427,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             plot_groups=plot_groups,
             flux_rows=flux_rows,
             cosmic_ray_qc=context.get("cosmic_ray_qc", StageResult()).data,
+            standard_products=dict(context.get("standard_products", StageResult()).outputs
+                                   or context.get("pipeline_spectrum", StageResult()).outputs),
             spectrum_bins=spectrum_bins,
         )

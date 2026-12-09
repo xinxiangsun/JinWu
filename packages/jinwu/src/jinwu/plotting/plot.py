@@ -885,19 +885,27 @@ def plotfit(
         for i, item in enumerate(items):
             x_vals = item["x"]
             model_y = item.get("model", np.asarray([], dtype=float))
-            mask, size = _finite_xy_mask(item, include_model=True, positive_y=positive_y)
-            if size == 0 or not np.any(mask):
+            mask, _ = _finite_xy_mask(item, include_model=True, positive_y=positive_y)
+            if np.any(mask):
+                _draw_plot_errorbar(
+                    ax,
+                    item,
+                    mask,
+                    color=colors[i] if colors is not None else PALETTE["data"],
+                    label=(spectrum_labels[i] if spectrum_labels is not None else "Data") if with_legend else None,
+                )
+            # Nonpositive net measurements cannot appear on a log axis. Their
+            # bins still carry a prediction from the forward-folded model.
+            size = min(x_vals.size, model_y.size)
+            model_x, model_y = x_vals[:size], model_y[:size]
+            model_mask = np.isfinite(model_x) & (model_x > 0) & np.isfinite(model_y)
+            if positive_y:
+                model_mask &= model_y > 0
+            if not np.any(model_mask):
                 continue
-            _draw_plot_errorbar(
-                ax,
-                item,
-                mask,
-                color=colors[i] if colors is not None else PALETTE["data"],
-                label=(spectrum_labels[i] if spectrum_labels is not None else "Data") if with_legend else None,
-            )
             ax.plot(
-                x_vals[:size][mask],
-                model_y[:size][mask],
+                model_x[model_mask],
+                model_y[model_mask],
                 linewidth=1.8,
                 color=colors[i] if colors is not None else PALETTE["model"],
                 label="Model" if with_legend and spectrum_labels is None else None,

@@ -5,7 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from jinwu.spectral.galactic import load_galactic_absorption_cache
-from jinwu.ep import ta, ta_prepared
+from jinwu.ep import ta
+from jinwu.ep.epta import prepared as ta_prepared
 from jinwu.ep.fxt import FXTInput
 
 RA, DEC = 1.0, 2.0

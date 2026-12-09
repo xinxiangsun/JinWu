@@ -224,6 +224,35 @@ def _classify_parameter_error(param, param_val: float, *, errors_computed: bool 
     )
 
 
+def _one_kev_density(xspec, model, components):
+    """Evaluate the fitted additive XSPEC spectrum over a narrow observer-frame bin."""
+    from astropy import constants as const, units as u
+
+    lo, hi = (float(model.cflux.Emin.values[0]), float(model.cflux.Emax.values[0]))
+    low, high = 0.999, 1.001
+    grid = np.geomspace(min(lo, low), max(hi, high), 2049)
+    edges = np.unique(np.r_[grid[(grid < low) | (grid > high)], low, high, lo, hi])
+    # An edge of the normalization band may fall inside the 1-keV bin.
+    inside = (edges[:-1] >= low) & (edges[1:] <= high)
+    source = np.zeros(len(edges) - 1)
+    energies = edges.tolist()
+    for name, component in components:
+        parameters = [float(getattr(component, parameter).values[0])
+                      for parameter in component.parameterNames if parameter.lower() != "norm"]
+        photons = []
+        xspec.callModelFunction(name.split("_")[0], energies, parameters, photons)
+        source += np.asarray(photons) * float(component.norm.values[0])
+    photons = source.tolist()
+    xspec.callModelFunction("cflux", energies, [lo, hi, float(model.cflux.lg10Flux.values[0])], photons)
+    average_photon_density = float(np.sum(np.asarray(photons)[inside]) / (high - low))
+    density = average_photon_density / (u.keV * u.cm**2 * u.s)
+    value = (density * (1 * u.keV) * const.h).to_value(u.uJy)
+    if not math.isfinite(value) or value <= 0:
+        raise ValueError("additive spectrum has no positive density in the 1 keV bin")
+    return {"fnu_uJy": float(value), "energy_keV": 1.0, "bin_keV": [low, high],
+            "method": "XSPEC additive components and cflux on a log energy grid"}
+
+
 def _generate_xspec_result(
     model,
     spectrum,
@@ -336,7 +365,7 @@ def _generate_xspec_result(
         'energy_range_keV': (emin, emax) if emin is not None and emax is not None else None,
     }
     if hasattr(model, "cflux"):
-        _cflux_source_components(model, model.expression)
+        components = _cflux_source_components(model, model.expression)
         flux_parameter = result["parameters"].get("cflux.lg10Flux", {})
         log_flux = flux_parameter.get("value")
         unabsorbed = 10.0 ** float(log_flux) if log_flux is not None else None
@@ -350,6 +379,15 @@ def _generate_xspec_result(
             "definition": "flux of the additive spectrum enclosed by cflux; absorption outside cflux removed",
             "error_status": flux_parameter.get("error_status", "fixed" if flux_parameter.get("frozen") else "unavailable"),
         }
+        # Analytic continua remain recoverable from the fit parameters alone.
+        # Save the native evaluation for spectra such as APEC that require the
+        # active XSPEC calibration environment and may have narrow features.
+        names = tuple(name.lower().split("_")[0] for name, _ in components)
+        if names not in {("powerlaw",), ("bknpower",)} and hasattr(xspec, "callModelFunction"):
+            try:
+                result["fnu_1keV"] = _one_kev_density(xspec, model, components)
+            except Exception as exc:
+                result["fnu_1keV"] = {"reason": str(exc)}
 
     if flux_erg is not None and emin is not None and emax is not None:
         lines.append(f"Absorbed Flux ({emin:.1f}-{emax:.1f} keV): {flux_erg:.4e} erg/cm²/s")

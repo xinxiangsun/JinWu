@@ -238,12 +238,12 @@ def test_archive_rejects_unsafe_members(tmp_path, invalid_member):
 def _write_events(path, times, pi):
     epoch = Time(0, format="ep").tt.to_value("mjd", subfmt="long")
     fraction, day = np.modf(epoch)
-    gti = _gti([98.5, 102.5], [101.5, 109.5], TIMEZERO=1.5)
+    gti = _gti([98.5, 102.5], [101.5, 109.5], TIMEZERI=1, TIMEZERF=0.5)
     events = _table("EVENTS", [("TIME", "D", np.asarray(times) - 2.0, "s"),
                                ("PI", "J", pi, None)], TIMEZERO=2.0, EXPOSURE=10.0)
     _write_fits(path, events, gti, primary_header={
         **IDENTITY, "OBJECT": "EP-test", "TIMEUNIT": "s", "TIMESYS": "TT",
-        "MJDREFI": int(day), "MJDREFF": float(fraction),
+        "MJDREFI": int(day), "MJDREFF": float(fraction), "TIMEZERI": 100,
     })
 
 
@@ -294,6 +294,8 @@ def test_explicit_events_write_ogip_spectra_and_clipped_gti(tmp_path, config_for
             pha = Path(segment[f"{role}_pha"])
             with fits.open(pha) as hdus:
                 spectrum, good_time = hdus["SPECTRUM"], hdus["GTI"]
+                assert spectrum.columns["COUNTS"].format == "J"
+                assert good_time.columns["START"].unit == good_time.columns["STOP"].unit == "s"
                 np.testing.assert_array_equal(spectrum.data["CHANNEL"], CHANNELS)
                 np.testing.assert_array_equal(spectrum.data["COUNTS"], counts)
                 np.testing.assert_array_equal(spectrum.data["QUALITY"], quality)

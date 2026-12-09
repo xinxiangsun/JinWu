@@ -7,7 +7,7 @@ UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
 
 .. code-block:: python
 
-   from jinwu.ep import TApipeline
+   from jinwu.ep.epta import TApipeline
 
    name = "EP261122b"
    obsid = "01709322835"
@@ -29,6 +29,48 @@ UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
 ``WXTEventInput(source_event=..., background_event=..., source_pha=..., background_pha=...,
 rmf=..., arf=..., intervals=..., response_compatible=True)`` 赋给 ``wxt_events``。
 多个时段的边界相对于 EP MET，或以 ``time_basis="trigger"`` 表示相对于 UTC T0 秒数。
+
+Notebook 值班与历次结果
+-----------------------
+
+:download:`下载 EPTA 值班 Notebook <../examples/epta_duty.ipynb>`。每个源使用同一个
+工作目录。最早只有 WXT 时，用 ``TApipeline.for_target(...).run()`` 建立首版。
+新资料到达后，调用 ``ta.update(fxt_obsids=..., fxt_data_root=...)``，或一次传入光学
+坐标、``OpticalObservation``、采用的红移及其出处。交班后用
+``TApipeline.open(workdir)`` 重新打开。``ta.history()`` 查看各版输入和状态，
+``ta.latest`` 返回最近完成版。``ta.run(resume=True)`` 接续未完成的更新。
+旧单元格可重复运行。显式恢复先前记录的红移或坐标时，调用
+``ta.update(..., force_revision=True)`` 保存新的版本。
+
+每版的 ``flux_density.png`` 和 ``flux_density.ecsv`` 使用观测者系相对 T0 的时间。
+WXT/FXT 给出去吸收的 1 keV 谱密度，光学按实际滤镜标明。
+``jinwu.photometry.OpticalObservation`` 保留原报星等或 Fν、误差、上限及出处。
+AB 换算使用有出处的同滤镜转换值或零点。默认保留原报的消光口径，
+显式传入 ``correct_galactic_extinction=True`` 才应用有出处的逐滤镜银河消光。
+光学候选坐标可单独更新，与 X 射线提取坐标独立。
+更新对应体坐标后，尚未关联的测光仍在图表中标明。
+
+光学定位图与宿主候选
+--------------------
+
+TA 默认启用天区分析。配置中的 ``sky.localizations`` 为带出处的 ICRS
+位置列表。每项提供 ``kind``、``ra_deg``、``dec_deg`` 和 ``source``。
+``kind`` 可取 ``wxt_ground``、``fxt_beidou``、``fxt_ground``，默认半径
+分别为 180、20、10 角秒。明确给出的 ``radius_arcsec`` 优先，可用
+``confidence`` 记录已知的置信度，例如 ``0.9``。缺少定位来源时在配置中补充定位表。
+``sky.counterparts`` 支持已有对应体的名称、坐标和出处。
+
+天区联网依赖通过 ``pip install 'jinwu-ep[epta]'`` 安装。底图优先使用
+Pan-STARRS DR1 的 i/r/g 彩色图，无可用覆盖时依次使用 SDSS DR9 彩色图和
+DSS2 红波段。可用 ``sky.survey`` 显式指定 HiPS 巡天，或指定
+``sky.image_fits`` 和 ``sky.catalog_files`` 使用当地的 WCS FITS 与目录表。
+宿主候选和近邻恒星分别输出 PNG。每张图保留定位圈和已知光学对应体，
+最多标出距离最精确 X 射线位置最近的五个对象。这里的距离指天球角距离。
+Gaia 恒星标记使用有明确的 DSC-Combmod 恒星概率且概率至少为 0.9 的记录。
+候选 ECSV 逐圈保留所有匹配以及分类证据。原始目录响应和服务状态
+保存在天区报告中。计划外观测和无网环境可设 ``sky.enabled=false``。
+宿主物理关联须结合独立观测证据。天区阶段可用 ``jinwu.ep.epta.sky.run_sky``
+在原输出的 ``sky/`` 下单独重试。
 
 CLI 文件兼容入口
 ----------------

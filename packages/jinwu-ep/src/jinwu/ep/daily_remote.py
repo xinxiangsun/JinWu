@@ -93,34 +93,6 @@ def _job_command(args):
     return 0
 
 
-def register_remote_parsers(subparsers):
-    submit = subparsers.add_parser("submit", help="Submit WXT or FXT work via eptools")
-    submit.add_argument("config", type=Path, help="Event JSON or TOML with remote.wxt and/or remote.fxt")
-    submit.add_argument("--pipeline", choices=PIPELINES)
-    submit.add_argument("--dry-run", action="store_true", help="Validate and print the request without connecting")
-    submit.set_defaults(handler=_submit)
-    descriptions = {
-        "status": "Read the current state of a remote job",
-        "download": "Download and check files listed in the job manifest",
-        "resume": "Resume a remote job after review",
-        "captcha": "Enter a remote job's data-center captcha",
-    }
-    for command, description in descriptions.items():
-        parser = subparsers.add_parser(command, help=description)
-        parser.add_argument("pipeline", choices=PIPELINES)
-        parser.add_argument("job_id", help="Job UUID printed by submit")
-        parser.set_defaults(handler=_job_command)
-        if command == "download":
-            parser.add_argument("--output", type=Path)
-        elif command == "resume":
-            parser.add_argument("--review-file", type=Path)
-    for command in ("submit", *descriptions):
-        parser = subparsers.choices[command]
-        parser.add_argument("--ssh-password", action="store_true", help="Prompt for the selected SSH host password")
-        parser.add_argument("--local-root", type=Path, help="Override the default eptools result root")
-        parser.add_argument("--remote-config", type=Path, help="JSON file with SSH profiles and remote job roots")
-
-
 def _job_uuid(value):
     try:
         identifier = str(UUID(value))

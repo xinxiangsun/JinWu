@@ -12,6 +12,9 @@ from astropy.io import fits
 from jinwu.ogip.data import EventData
 from jinwu.gti import exposure_per_bins, merge_gti
 from jinwu.instruments import DataFile, Manifest, SpectrumBundle
+from jinwu.io.fits import inherit_time_header, mjdref_components
+from jinwu.io.spectrum import write_pha
+from jinwu.ogip.spectrum import PhaData
 from jinwu.workflows.products import (
     NetLightcurve, collect_runtime_environment, plot_net_lightcurve, save_net_lightcurve,
 )
@@ -24,28 +27,13 @@ from .daily_common import EVENT_INPUT_PATHS, resolve_path
 _EP_EPOCH_TT = Time(0, format="ep").tt
 
 
-def _inherit_header(parent, extension):
-    header = parent.copy()
-    # A new reference or offset replaces the entire combined/split keyword group.
-    for keywords in (("MJDREF", "MJDREFI", "MJDREFF"), ("TIMEZERO", "TIMEZERI", "TIMEZERF")):
-        if any(key in extension for key in keywords):
-            for key in keywords:
-                header.pop(key, None)
-    header.update(extension)
-    return header
-
-
 def _ep_met_offset(header):
     if str(header["TIMEUNIT"]).strip().lower() not in {"s", "sec", "second"}:
         raise ValueError("EP event TIMEUNIT must be seconds")
     scale = header["TIMESYS"].strip().lower()
     if scale not in {"tt", "tai", "utc"}:
         raise ValueError("EP event TIMESYS must be TT, TAI, or UTC elapsed seconds")
-    if "MJDREFI" in header or "MJDREFF" in header:
-        epoch_values = (float(header.get("MJDREFI", 0)), float(header.get("MJDREFF", 0)))
-    else:
-        epoch_values = (float(header["MJDREF"]),)
-    epoch = Time(*epoch_values, format="mjd", scale=scale)
+    epoch = Time(*mjdref_components(header), format="mjd", scale=scale)
     # Match the mission epoch up to rounding in FITS reference keywords. FITS
     # elapsed SI seconds then stay continuous even with a UTC reference epoch.
     if abs((epoch - _EP_EPOCH_TT).to_value("s")) > 1e-6:
@@ -58,8 +46,8 @@ def _ep_met_offset(header):
 def _read_region_events(path) -> EventData:
     with fits.open(path) as hdus:
         events, gti = hdus["EVENTS"], hdus["GTI"]
-        header = _inherit_header(hdus[0].header, events.header)
-        gti_header = _inherit_header(header, gti.header)
+        header = inherit_time_header(hdus[0].header, events.header)
+        gti_header = inherit_time_header(header, gti.header)
         offset = _ep_met_offset(header)
         gti_offset = _ep_met_offset(gti_header)
         raw_time = np.asarray(events.data["TIME"], dtype=float)
@@ -124,35 +112,21 @@ def _write_segment_pha(path, events, channels, selected_pi, scaling, gti, interv
     # Use integer channel counters on the entire RMF grid, including empty channels.
     indices = np.searchsorted(channels, selected_pi)
     counts = np.bincount(indices, minlength=len(channels))
-    spectrum = fits.BinTableHDU.from_columns([
-        fits.Column(name="CHANNEL", format="J", array=channels),
-        fits.Column(name="COUNTS", format="J", array=counts),
-        fits.Column(name="QUALITY", format="I", array=scaling[2]),
-    ], name="SPECTRUM")
-    header = spectrum.header
-    for key in ("TELESCOP", "INSTRUME", "DETNAM", "OBS_ID", "OBJECT"):
-        if key in events.header:
-            header[key] = events.header[key]
+    header = {key: events.header[key] for key in ("TELESCOP", "INSTRUME", "DETNAM", "OBS_ID", "OBJECT")
+              if key in events.header}
     exposure = float((gti[1] - gti[0]).sum())
     epoch_fraction, epoch_days = np.modf(_EP_EPOCH_TT.to_value("mjd", subfmt="long"))
     header.update({
         "MJDREFI": int(epoch_days), "MJDREFF": float(epoch_fraction), "TIMESYS": "TT",
-        "EXPOSURE": exposure, "BACKSCAL": scaling[0], "AREASCAL": scaling[1],
         "TSTART": start, "TSTOP": stop, "TIMEZERO": 0.0, "TIMEUNIT": "s", "CHANTYPE": "PI",
-        "DETCHANS": len(channels), "TLMIN1": int(channels[0]), "TLMAX1": int(channels[-1]),
-        "HDUCLASS": "OGIP", "HDUCLAS1": "SPECTRUM", "HDUCLAS2": "TOTAL",
+        "HDUCLAS2": "TOTAL",
         "HDUCLAS3": "COUNT", "HDUCLAS4": "TYPE:I", "HDUVERS": "1.2.1",
         "POISSERR": True, "STAT_ERR": 0, "SYS_ERR": 0, "GROUPING": 0,
         "CORRFILE": "NONE", "CORRSCAL": 0.0, **associations,
     })
-    gti_hdu = fits.BinTableHDU.from_columns([
-        fits.Column(name="START", format="D", unit="s", array=gti[0]),
-        fits.Column(name="STOP", format="D", unit="s", array=gti[1]),
-    ], name="GTI")
-    for key in ("TSTART", "TSTOP", "EXPOSURE", "MJDREFI", "MJDREFF", "TIMESYS", "TIMEZERO", "TIMEUNIT"):
-        if key in header:
-            gti_hdu.header[key] = header[key]
-    fits.HDUList([fits.PrimaryHDU(), spectrum, gti_hdu]).writeto(path, checksum=True)
+    pha = PhaData(path=Path(path), header=header, meta=None, headers_dump=None, channels=channels,
+                  counts=counts, backscal=scaling[0], areascal=scaling[1], quality=scaling[2], exposure=exposure)
+    write_pha(pha, path, integer_counts=True, gti=gti, checksum=True)
     return int(counts.sum())
 
 
@@ -190,8 +164,7 @@ def _fit_review(fit):
 
 def _run_events(config, target, base, output):
     from jinwu.instruments.config import instrument
-    from .daily_fit import fit_daily_models, resolve_daily_fit_options
-    from jinwu.spectral.spectrum_prep import prepare_spectra
+    from .daily_fit import resolve_daily_fit_options
 
     file_keys = EVENT_INPUT_PATHS
     required = {*file_keys, "intervals", "response_compatible"}
@@ -225,7 +198,7 @@ def _run_events(config, target, base, output):
     if not np.isfinite(binsize) or binsize <= 0 or type(group_min) is not int or group_min < 1:
         raise ValueError("Use positive bin_seconds and integer group_min")
     nh = config.get("nh_1e22")
-    redshift = float(target.get("redshift", 0.0))
+    redshift = float(target.get("redshift") or 0.0)
     if not np.isfinite(redshift) or redshift < 0 or (nh is not None and (not np.isfinite(nh) or nh < 0)):
         raise ValueError("Galactic NH and redshift must be finite nonnegative")
     models, reference_model, selection_metric = resolve_daily_fit_options(
@@ -295,7 +268,7 @@ def _run_events(config, target, base, output):
         "absorption": None if nh is None else {
             "additional_absorber_redshift": redshift,
             "additional_absorber_interpretation": (
-                "column at provided redshift" if "redshift" in target
+                "column at provided redshift" if target.get("redshift") is not None
                 else "observer-frame equivalent additional column; redshift unknown"
             ),
             "free_single_interpretation": "observer-frame total equivalent column",
@@ -342,56 +315,145 @@ def _run_events(config, target, base, output):
         }
         report["segments"][name] = row
         write_json(report_path, report)
-        if nh is not None:
-            def product(path, role):
-                return DataFile(path, role, "explicit_event_interval", "EP", kind)
-
-            # Keep the full-channel PHA unchanged and limit the grouping input
-            # so out-of-band counts cannot pull an in-band group across an edge.
-            fit_source = directory / "fit_source.pha"
-            with fits.open(pha_paths[0]) as hdus:
-                quality = hdus["SPECTRUM"].data["QUALITY"]
-                quality[~in_band & (quality == 0)] = 5
-                hdus.writeto(fit_source, checksum=True)
-            row["fit_source_pha"] = fit_source
-            bundle = SpectrumBundle(
-                product(fit_source, "source_pha"), product(pha_paths[1], "background_pha"),
-                product(arf, "arf"), product(rmf, "rmf"), None, header.get("OBS_ID"),
-                source_id=name,
-            )
-            manifest = Manifest(directory, "EP", kind, "explicit", bundles=[bundle])
-            try:
-                prepared = prepare_spectra(
-                    manifest, outdir=directory / "prepared", group_min=group_min,
-                    group_channel_range=tuple(map(int, channels[in_band][[0, -1]])), fit_energy_range_keV=band,
-                )
-                if not prepared.ready:
-                    raise RuntimeError("; ".join(prepared.diagnostics))
-                comparison = fit_daily_models(
-                    prepared.spectra[0], outdir=directory / "fit",
-                    galactic_nh_1e22=nh, redshift=redshift, models=models,
-                    reference_model=reference_model, selection_metric=selection_metric,
-                    flux_band_keV=band, plot_required=True,
-                    srcname=target.get("name"), instname=f"{actual_instrument} {name}",
-                )
-            except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
-                row.update(
-                    fit_status="failed", fit_error=f"{type(exc).__name__}: {exc}",
-                    reference_fit_review=_fit_review(None), adopted_fit_review=_fit_review(None),
-                )
-            else:
-                row.update(
-                    fit_status="partial" if comparison.failures else "completed",
-                    model_comparison=comparison.to_dict(),
-                    reference_fit_review=_fit_review(comparison.reference_fit),
-                    adopted_fit_review=_fit_review(comparison.adopted_fit),
-                    reference_flux=(
-                        comparison.reference_fit.get("flux_unabs") if comparison.reference_fit else None
-                    ),
-                    adopted_flux=comparison.adopted_fit.get("flux_unabs"),
-                )
-            write_json(report_path, report)
+    if nh is not None:
+        _fit_event_segments(report, output, output)
     fit_failed = any(row["fit_status"] in {"failed", "partial"} for row in report["segments"].values())
     report["status"] = "partial" if fit_failed else "completed"
     print(write_json(report_path, report))
     return int(fit_failed)
+
+
+def _fit_event_segments(report, output, product_root, cache_root=None):
+    from .daily_fit import fit_daily_models
+    from jinwu.spectral.spectrum_prep import prepare_spectra
+
+    band = tuple(report["energy_band_keV"])
+    rmf, arf = product_root / "response.rmf", product_root / "effective_area.arf"
+    with fits.open(rmf) as hdus:
+        ebounds = hdus["EBOUNDS"].data
+        energy_min, energy_max = ebounds["E_MIN"], ebounds["E_MAX"]
+        in_band = ((energy_min >= np.asarray(band[0], dtype=energy_min.dtype))
+                   & (energy_max <= np.asarray(band[1], dtype=energy_max.dtype)))
+        channels = np.asarray(ebounds["CHANNEL"], dtype=int)
+    actual_instrument = report["instrument"]
+    kind = "FXT" if actual_instrument in {"FXT", "FXTA", "FXTB"} else actual_instrument
+    group_min, nh = report["group_min"], report["nh_1e22"]
+    redshift = report["absorption"]["additional_absorber_redshift"]
+    models, reference_model, selection_metric = (
+        report["fit_candidates"], report["fit_reference_model"], report["fit_selection_metric"],
+    )
+    report_path = output / "event_result.json"
+    for name, row in report["segments"].items():
+        directory = output / name
+        directory.mkdir(exist_ok=True)
+
+        def product(path, role):
+            return DataFile(path, role, "explicit_event_interval", "EP", kind)
+
+        # Keep the full-channel PHA unchanged and limit the grouping input
+        # so out-of-band counts cannot pull an in-band group across an edge.
+        def group(prepared_dir):
+            prepared_dir.mkdir(parents=True, exist_ok=True)
+            fit_source = prepared_dir / "fit_source.pha"
+            with fits.open(row["source_pha"]) as hdus:
+                quality = hdus["SPECTRUM"].data["QUALITY"]
+                quality[~in_band & (quality == 0)] = 5
+                hdus.writeto(fit_source, checksum=True)
+            bundle = SpectrumBundle(
+                product(fit_source, "source_pha"), product(Path(row["background_pha"]), "background_pha"),
+                product(arf, "arf"), product(rmf, "rmf"), None, report["obsid"],
+                source_id=name,
+            )
+            manifest = Manifest(prepared_dir, "EP", kind, "explicit", bundles=[bundle])
+            prepared = prepare_spectra(
+                manifest, outdir=prepared_dir / "prepared", group_min=group_min,
+                group_channel_range=tuple(map(int, channels[in_band][[0, -1]])), fit_energy_range_keV=band,
+            )
+            if not prepared.ready:
+                raise RuntimeError("; ".join(prepared.diagnostics))
+            return prepared.spectra[0]
+
+        try:
+            fit_options = {}
+            if cache_root is None:
+                spectrum = group(directory)
+            else:
+                import json
+                from .daily_state import run_product_stage
+                from .fit_cache import candidate_fitter, prepared_spectrum
+                from jinwu.workflows.pipeline import module_source_path
+
+                grouping_directory = cache_root / "wxt_event_groups" / product_root.name / name
+
+                def operation(attempt):
+                    write_json(attempt / "spectrum.json", group(attempt))
+
+                grouped = run_product_stage(
+                    grouping_directory, inputs=[Path(row["source_pha"]), Path(row["background_pha"]), arf, rmf],
+                    code=(Path(__file__), module_source_path(prepare_spectra)),
+                    settings={"band": band, "group_min": group_min}, report_name="spectrum.json", operation=operation,
+                )
+                spectrum = prepared_spectrum(json.loads(grouped.read_text()))
+                fit_options["candidate_fitter"] = candidate_fitter(cache_root / "wxt_event_candidates")
+            row["fit_source_pha"] = spectrum.source_pha
+            comparison = fit_daily_models(
+                spectrum, outdir=directory / "fit",
+                galactic_nh_1e22=nh, redshift=redshift, models=models,
+                reference_model=reference_model, selection_metric=selection_metric,
+                flux_band_keV=band, plot_required=True,
+                srcname=report["target"], instname=f"{actual_instrument} {name}", **fit_options,
+            )
+        except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
+            row.update(
+                fit_status="failed", fit_error=f"{type(exc).__name__}: {exc}",
+                reference_fit_review=_fit_review(None), adopted_fit_review=_fit_review(None),
+            )
+        else:
+            row.update(
+                fit_status="partial" if comparison.failures else "completed",
+                model_comparison=comparison.to_dict(),
+                reference_fit_review=_fit_review(comparison.reference_fit),
+                adopted_fit_review=_fit_review(comparison.adopted_fit),
+                reference_flux=(
+                    comparison.reference_fit.get("flux_unabs") if comparison.reference_fit else None
+                ),
+                adopted_flux=comparison.adopted_fit.get("flux_unabs"),
+            )
+        write_json(report_path, report)
+
+
+def refit_event_products(extracted_report, output, config, target, *, cache_root=None):
+    """Fit an existing explicit-event product without extracting it again."""
+    import json
+    from .daily_fit import resolve_daily_fit_options
+
+    nh = config.get("nh_1e22")
+    original = Path(extracted_report)
+    report = json.loads(original.read_text(encoding="utf-8"))
+    if nh is None:
+        raise ValueError("The event fit requires a Galactic column")
+    redshift = float(target.get("redshift") or 0.0)
+    if not np.isfinite([nh, redshift]).all() or min(nh, redshift) < 0:
+        raise ValueError("Galactic NH and redshift must be finite nonnegative")
+    models, reference_model, selection_metric = resolve_daily_fit_options(
+        config.get("models"), config.get("reference_model"), config.get("selection_metric", "aic"),
+    )
+    report.update(
+        status="partial", grouping_tool="ftgrouppha", redshift=target.get("redshift"), nh_1e22=nh,
+        fit_candidates=models, fit_reference_model=reference_model, fit_selection_metric=selection_metric,
+        fit_statistic="W-stat (XSPEC cstat with Poisson background)", extraction_report=str(original),
+        absorption={
+            "additional_absorber_redshift": redshift,
+            "additional_absorber_interpretation": (
+                "column at provided redshift" if target.get("redshift") is not None
+                else "observer-frame equivalent additional column; redshift unknown"
+            ),
+            "free_single_interpretation": "observer-frame total equivalent column",
+        },
+    )
+    output.mkdir(parents=True, exist_ok=False)
+    write_json(output / "event_result.json", report)
+    _fit_event_segments(report, output, original.parent, cache_root)
+    fit_failed = any(row["fit_status"] in {"failed", "partial"} for row in report["segments"].values())
+    report["status"] = "partial" if fit_failed else "completed"
+    write_json(output / "event_result.json", report)

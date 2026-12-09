@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from .remote_config import RemoteConfigInput
+from .daily_common import target_config
 from .daily_service import run_config
 
 __all__ = ["observe"]
@@ -75,30 +76,16 @@ def observe(
     if detectors and (instrument != "wxt" or len(detectors) != len(obsids)):
         raise ValueError("For WXT, supply one CMOS for each observation ID when selecting CMOS explicitly")
 
-    target = {"name": name or obsids[0], "ra_deg": float(ra_deg), "dec_deg": float(dec_deg)}
-    for key, value in (("trigger_time_utc", trigger_time_utc), ("redshift", redshift)):
-        if value is not None:
-            target[key] = value
-    observation = {f"{instrument}_obsids": obsids, "infer_target": name is None}
-    for key, value in (
-        ("data_root", str(data_root) if data_root is not None else None),
-        ("galactic_nh_1e22", galactic_nh_1e22), ("group_min", group_min),
-        ("flux_bin_seconds", flux_bin_seconds),
-    ):
-        if value is not None:
-            observation[key] = value
-    if detectors:
-        observation["wxt_cmos"] = dict(zip(obsids, map(str, detectors)))
-    if job_id:
-        observation["jobs"] = {instrument: job_id}
-
-    spectral = {"models": spectral_models, "reference_model": reference_model,
-                "selection_metric": selection_metric}
-    if not lightcurve_model and any(value is not None for value in (observable, time_min_s, time_max_s)):
-        raise ValueError("Select a light-curve model when configuring its fit")
-    lightcurve = {"model": lightcurve_model, "observable": observable or "flux",
-                  "time_min_s": time_min_s, "time_max_s": time_max_s} if lightcurve_model else {}
-    config = {"target": target, "observation": observation, "fit": spectral, "lightcurve": lightcurve}
+    config = target_config(
+        name=name or obsids[0], ra_deg=float(ra_deg), dec_deg=float(dec_deg), data_root=data_root,
+        trigger_time_utc=trigger_time_utc, redshift=redshift, wxt_cmos=detectors or None,
+        galactic_nh_1e22=galactic_nh_1e22, group_min=group_min, flux_bin_seconds=flux_bin_seconds,
+        spectral_models=spectral_models, reference_model=reference_model, selection_metric=selection_metric,
+        lightcurve_model=lightcurve_model, observable=observable or ("flux" if lightcurve_model else None),
+        time_min_s=time_min_s, time_max_s=time_max_s,
+        **{f"{instrument}_obsids": obsids, f"{instrument}_job_id": job_id},
+    )
+    config["observation"]["infer_target"] = name is None
     return run_config(
         config, output=output, cloud=cloud, submit_missing=submit_missing,
         wait=wait, ssh_password=ssh_password, resume=resume, remote_config=remote_config,

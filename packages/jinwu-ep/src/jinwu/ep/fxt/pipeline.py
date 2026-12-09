@@ -9,6 +9,7 @@ No calibration, pile-up correction, or spectral shape is invented.
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields, replace
+import json
 import os
 from pathlib import Path
 from typing import Any, Mapping, Self, Sequence
@@ -25,10 +26,11 @@ from jinwu.spectral.galactic import resolve_galactic_absorption
 from jinwu.gti import exposure_per_bins, merge_gti
 from jinwu.instruments import Catalog, DataFile, FXTScanner, Manifest, SpectrumBundle, scan
 from jinwu.io import channel_mask_from_ebounds, read_pha, read_rmf
+from jinwu.io.fits import inherit_time_header, mjdref_components
 from jinwu.workflows.pipeline import PipelineInput, register_pipeline
 from jinwu.workflows.products import (
     FluxCurveResult, FluxPoint, NetLightcurve, build_net_lightcurve, collect_runtime_environment,
-    plot_net_lightcurve, save_flux_curve, save_net_lightcurve,
+    load_net_lightcurve, plot_net_lightcurve, save_flux_curve, save_net_lightcurve,
 )
 from jinwu.statistics.significance import li_ma_snr
 from jinwu.spectral.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum, prepare_spectra
@@ -38,10 +40,7 @@ from jinwu.spectral.upperlimit import (
 )
 from jinwu.integrations.xselect import extract_products_with_xselect
 from jinwu.ftools.xselect_mdb import xselect_mdb_environment
-from jinwu.utils.provenance import write_json
-
-from ..constants import EP_FLUX_BAND_KEV
-from ..fit_kwargs import model_fit_options
+from jinwu.utils.provenance import jsonable, write_json
 
 from ..constants import EP_FLUX_BAND_KEV
 from ..fit_kwargs import model_fit_options
@@ -95,6 +94,8 @@ class FXTResult:
     count_rows: list[dict[str, Any]] = field(default_factory=list)
     products: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    t0_ep_s: float = 0.0
+    count_band_keV: tuple[float, float] | None = None
 
 
 def _header(path: Path) -> fits.Header:
@@ -120,14 +121,11 @@ def _time_offset(header: fits.Header) -> float:
     """Verify the FITS clock against the registered EP epoch, including TT."""
     if str(header.get("TIMEUNIT", "s")).lower() not in {"s", "sec", "second"}:
         raise ValueError("FXT input TIMEUNIT must be seconds")
-    if "MJDREFI" in header or "MJDREFF" in header:
-        epoch = Time(float(header.get("MJDREFI", 0)), float(header.get("MJDREFF", 0)),
-                     format="mjd", scale=str(header.get("TIMESYS", "tt")).lower())
-    elif "MJDREF" in header:
-        epoch = Time(float(header["MJDREF"]), format="mjd",
-                     scale=str(header.get("TIMESYS", "tt")).lower())
-    else:
-        raise ValueError("Missing FITS MJDREF; cannot establish EP time")
+    try:
+        reference = mjdref_components(header)
+    except KeyError as exc:
+        raise ValueError("Missing FITS MJDREF; cannot establish EP time") from exc
+    epoch = Time(*reference, format="mjd", scale=str(header.get("TIMESYS", "tt")).lower())
     offset = float((epoch - Time(0, format="ep")).to_value("s"))
     if abs(offset) > 1e-3:
         raise ValueError("FXT FITS reference does not match the registered EP epoch")
@@ -427,12 +425,7 @@ class FXTPipeline:
                 header = hdul[0].header.copy()
                 header.update(hdul["EVENTS"].header)
                 gti = hdul["GTI"]
-                clock = header.copy()
-                for keys in (("MJDREF", "MJDREFI", "MJDREFF"), ("TIMEZERO", "TIMEZERI", "TIMEZERF")):
-                    if any(key in gti.header for key in keys):
-                        for key in keys:
-                            clock.pop(key, None)
-                clock.update(gti.header)
+                clock = inherit_time_header(header, gti.header)
                 gti_offset = _time_offset(clock)
                 if abs(gti_offset - _time_offset(header)) > 1e-7:
                     raise ValueError(f"FXT event and GTI TIMEZERO differ: {path}")
@@ -527,29 +520,76 @@ class FXTPipeline:
         return estimate_upper_limit(observations, model=model, instrument_config=config,
                                     interval=interval, energy_band=self.fit_band, output_dir=outdir)
 
-    def run(self, *, overwrite: bool = False) -> FXTResult:
+    def _output_workspace(self) -> Path:
+        output = self.input.resolved_output_root()
+        if output.is_relative_to(self.input.resolved_root()):
+            raise ValueError("FXT output must be outside the input product directory")
+        return output
+
+    @staticmethod
+    def _catalog_spectra(catalog):
+        return [
+            {role: str(item.path.resolve()) for role in ("source_pha", "background_pha", "arf", "rmf", "rsp", "rsp2")
+             if (item := getattr(bundle, role, None)) is not None}
+            for bundle in sorted(catalog.bundles, key=lambda item: (item.obsid or "", item.module or ""))
+        ] if catalog is not None else None
+
+    def _validate_standard(self, standard, t0):
+        """Check that the prepared observations match this request in physical time."""
+        try:
+            report = json.loads(Path(standard.products["report"]).read_text(encoding="utf-8"))
+            before = report["input"]
+        except (KeyError, OSError, ValueError) as exc:
+            raise ValueError("FXT standard products require a readable fxt_products.json report") from exc
+        if report.get("stage") != "standard_products":
+            raise ValueError("Expected FXT standard products rather than an analysis result")
+        if standard.count_band_keV != self.fit_band:
+            raise ValueError("FXT fit band differs from the standard products; use matching fit_energy_range")
+        requested = set(self.input.obsids)
+        selected = {epoch["obsid"] for epoch in standard.epoch_results}
+        if (requested and requested != selected) or set(self.input.nondetection_obsids) - selected:
+            raise ValueError("FXT standard products do not match the requested observation IDs")
+        current = jsonable(self.input)
+        identity_fields = ("target_id", "ra_deg", "dec_deg", "spectra", "event_files", "source_regions",
+                           "background_regions", "segment_seconds", "response_compatible", "pileup_reviewed")
+        if (self.input.resolved_root() != Path(before["root"]).expanduser().resolve()
+                or any(before[field] != current[field] for field in identity_fields)
+                or (self._catalog is not None and report.get("catalog_spectra") != self._catalog_spectra(self._catalog))):
+            raise ValueError("FXT standard products do not match the requested source or extraction settings")
+
+        def physical_windows(settings, reference):
+            intervals = {obsid: [(start + reference, stop + reference) for start, stop in segments]
+                         for obsid, segments in settings["intervals"].items()}
+            window = settings["segment_window_s"]
+            return intervals, [] if window is None else [tuple(value + reference for value in window)]
+
+        def same_windows(left, right):
+            # Match the absolute tolerance used to align EP GTIs, independent of the MET scale.
+            return len(left) == len(right) and np.allclose(left, right, rtol=0, atol=1e-7)
+
+        old_intervals, old_window = physical_windows(before, standard.t0_ep_s)
+        new_intervals, new_window = physical_windows(current, t0)
+        if (old_intervals.keys() != new_intervals.keys() or not same_windows(old_window, new_window)
+                or any(not same_windows(old, new_intervals[obsid]) for obsid, old in old_intervals.items())):
+            raise ValueError("FXT extraction intervals changed in mission time; regenerate the standard products")
+
+    def standard_products(self, *, overwrite: bool = False) -> FXTResult:
         """Write derived products outside the input tree; return per-epoch status.
 
-        Source/background count curves remain separate by module. Flux rows are
-        seconds since the supplied UTC T0, or EP MET with ``time_reference='ep'``.
+        Source/background count curves remain separate by module and use
+        seconds since the supplied UTC T0, or EP MET when it is absent.
         ``overwrite`` only applies to this explicitly selected output directory.
         """
-        root, output = self.input.resolved_root(), self.input.resolved_output_root()
-        if output == root or output.is_relative_to(root):
-            raise ValueError("FXT output must be outside the input product directory")
-        report = output / "fxt_result.json"
+        output = self._output_workspace()
+        report = output / "fxt_products.json"
         if report.exists() and not overwrite:
             raise FileExistsError(f"Preserve existing results: {report}; select a new output directory")
         catalog = None if self.input.spectra else self._catalog_for_run()
         output.mkdir(parents=True, exist_ok=True)
-        result = FXTResult(output, "missing_inputs")
+        result = FXTResult(output, "missing_inputs", count_band_keV=self.fit_band)
         t0 = float(Time(self.input.trigger_time_utc, format="isot", scale="utc").ep) if self.input.trigger_time_utc else 0.0
         time_reference = "seconds_since_t0" if self.input.trigger_time_utc else "ep"
-        nh = self.galactic_nh
-        if nh is None:
-            nh_result = resolve_galactic_absorption(self.input.ra_deg, self.input.dec_deg,
-                                                  cache_path=output / "galactic_absorption.json")
-            nh = nh_result.tbabs_nh_1e22
+        result.t0_ep_s = t0
         spectra, manifests = self._discover(output, overwrite, catalog=catalog)
         by_obsid = {}
         for spectrum in spectra:
@@ -562,7 +602,6 @@ class FXTPipeline:
         unknown = set(self.input.intervals).union(self.input.nondetection_obsids) - set(by_obsid)
         if unknown:
             raise ValueError(f"Requested FXT observations have no spectra: {sorted(unknown)}")
-        flux_points = []
         for obsid, original in sorted(by_obsid.items()):
             intervals = self.input.intervals.get(obsid)
             automatic = intervals is None and self.input.segment_seconds is not None
@@ -618,7 +657,7 @@ class FXTPipeline:
                     start, stop = min(a for a, b in bounds), max(b for a, b in bounds)
                     if len(selected) == 1:
                         epoch["warnings"].append("Only one FXT module is available")
-                    observations, counts = zip(*[_count_observation(item, self.fit_band) for item in selected])
+                    counts = [_count_observation(item, self.fit_band)[1] for item in selected]
                     for row in counts:
                         row.update(segment=segment, t_start=start - t0, t_stop=stop - t0,
                                    t_center=(start + stop) / 2 - t0, time_reference=time_reference,
@@ -630,58 +669,7 @@ class FXTPipeline:
                                  time_reference=time_reference, module_counts=list(counts),
                                  input_products=[_provenance(item) for item in selected],
                                  response_reuse_reviewed=self.input.response_compatible if relative_interval is not None else None)
-                    row = {"instrument": "FXT", "obsid": obsid, "segment": segment,
-                           "t_start": start - t0, "t_stop": stop - t0, "t_center": (start + stop) / 2 - t0,
-                           "exposure_s": exposure, "time_reference": time_reference,
-                           "t0_utc": self.input.trigger_time_utc, "flux_band_keV": self.flux_band,
-                           "flux_frame": "observer", "flux_kind": "unabsorbed", "flux_unit": "erg cm^-2 s^-1",
-                           "galactic_nh_1e22": nh, "redshift": self.input.redshift,
-                           "pileup_status": epoch["pileup_status"]}
-                    if obsid in self.input.nondetection_obsids:
-                        upper = self._upper_limit(observations, (start, stop), destination / "upper_limit", nh)
-                        limit = upper.observed_upper_bound
-                        if limit is None or limit.flux_upper is None:
-                            raise ValueError("Upper-limit engine returned no flux upper bound")
-                        row.update(flux=limit.flux_upper, error_minus=None, error_plus=None,
-                                   is_upper_limit=True, confidence=limit.level.confidence,
-                                   model=upper.model_name, model_key="fixed_powerlaw", status="conditional_on_shape",
-                                   shape=self.ul_shape, construction=limit.construction)
-                        epoch["upper_limit"] = upper.artifacts
-                    else:
-                        joint = PreparedJointSpectrum(tuple(selected), obsid, tuple(item.module for item in selected))
-                        comparison = fit_xray_models(
-                            joint, outdir=destination / "fit", candidate_keys=self.candidates,
-                            selection_metric=self.metric, galactic_nh_1e22=nh, redshift=self.input.redshift,
-                            emin=self.fit_band[0], emax=self.fit_band[1], flux_band_keV=self.flux_band,
-                            **self.fit_options,
-                        )
-                        fit = comparison.adopted_fit
-                        flux = fit.get("flux_unabs")
-                        if not flux or not np.isfinite(float(flux["erg_cm2_s"])):
-                            raise ValueError("Adopted fit has no validated unabsorbed common-band flux")
-                        row.update(flux=float(flux["erg_cm2_s"]), error_minus=flux.get("error_lo"),
-                                   error_plus=flux.get("error_hi"), is_upper_limit=False,
-                                   confidence=fit.get("xspec_settings", {}).get("profile_confidence"),
-                                   error_kind=fit.get("xspec_settings", {}).get("profile_error_kind"),
-                                   error_status=flux.get("error_status"),
-                                   shape_status=fit.get("shape_status", {}).get("status"),
-                                   model=fit.get("model"), model_key=comparison.adopted_key, status="spectral_fit")
-                        if fit.get("model_family") in {"apec", "double_apec"}:
-                            row["redshift"] = 0.0
-                        epoch["comparison"] = comparison.to_dict()
-                        epoch["warnings"].extend(comparison.warnings)
-                        for model_key, candidate in epoch["comparison"].get("candidates", {}).items():
-                            for i, path in enumerate(candidate.get("fit_products", {}).get("plots", [])):
-                                result.products[f"{obsid}:{segment}:{model_key}:spectrum_plot_{i}"] = str(path)
-                        if row["shape_status"] and row["shape_status"] != "constrained":
-                            epoch["warnings"].append(f"Adopted spectral shape: {row['shape_status']}")
-                    result.flux_rows.append(row)
-                    flux_points.append(FluxPoint(
-                        f"{obsid}_{segment}", row["t_start"], row["t_stop"], row["t_center"], (stop - start) / 2,
-                        row["flux"], row["error_minus"], row["error_plus"], *self.flux_band,
-                        "upper_limit" if row["is_upper_limit"] else "spectral_fit", not row["is_upper_limit"],
-                        model=row["model"], model_key=row["model_key"], model_expression=row["model"],
-                    ))
+                    epoch["spectra"] = selected
                     epoch["status"] = "completed"
                     result.warnings.extend(f"{obsid}/{segment}: {warning}" for warning in epoch["warnings"])
                     # Reuse only source/background LC bins with exactly matching identity.
@@ -691,28 +679,7 @@ class FXTPipeline:
                 except Exception as exc:
                     epoch["error"] = f"{type(exc).__name__}: {exc}"
                     result.warnings.append(f"{obsid}/{segment}: {epoch['error']}")
-                write_json(destination / "epoch.json", epoch)
-        if result.flux_rows:
-            products = save_flux_curve(
-                FluxCurveResult(tuple(flux_points)), output / "flux_curve",
-                formats=self.curve_plot_formats, dpi=200, figsize=(7, 4.5),
-                title=f"{self.input.target_name} — FXT",
-                xlabel="Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]",
-                ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"
-                        "[erg cm$^{-2}$ s$^{-1}$]"),
-                xlog=all(row["t_start"] > 0 for row in result.flux_rows),
-                upper_limits=True, single_panel_without_quicklook=True,
-            )
-            result.products.update({
-                f"flux_plot_{key[5:]}" if key.startswith("plot_") else key: str(path)
-                for key, path in products.items()
-            })
-            # Common TA fields are preserved without Flattening tuple/list metadata.
-            write_json(output / "flux_rows.json", result.flux_rows)
-            result.products["flux_rows"] = str(output / "flux_rows.json")
-            Table(rows=[{key: value for key, value in row.items() if key != "shape"}
-                        for row in result.flux_rows]).write(output / "flux_rows.ecsv", overwrite=True)
-            result.products["flux_table"] = str(output / "flux_rows.ecsv")
+                write_json(destination / "products.json", epoch)
         completed = sum(epoch["status"] == "completed" for epoch in result.epoch_results)
         result.status = ("completed" if completed == len(result.epoch_results) else "partial") if completed else "failed"
         if not result.epoch_results:
@@ -720,10 +687,151 @@ class FXTPipeline:
         if not self.input.pileup_reviewed:
             result.warnings.append("Pile-up processing deferred for supplied L2/L3 products")
         result.products["report"] = str(report)
+        write_json(report, {"result": result, "input": replace(self.input, root=self.input.resolved_root()),
+                            "catalog_spectra": self._catalog_spectra(catalog), "environment": collect_runtime_environment(),
+                            "fit_band_keV": self.fit_band, "flux_band_keV": self.flux_band,
+                            "stage": "standard_products"})
+        return result
+
+    def run(self, *, overwrite: bool = False, standard: FXTResult | None = None) -> FXTResult:
+        """Fit prepared epoch products, preserving per-module backgrounds and responses."""
+        output = self._output_workspace()
+        report = output / "fxt_result.json"
+        if report.exists() and not overwrite:
+            raise FileExistsError(f"Preserve existing results: {report}; select a new output directory")
+        t0 = float(Time(self.input.trigger_time_utc, scale="utc").ep) if self.input.trigger_time_utc else 0.0
+        if standard is None:
+            standard = self.standard_products(overwrite=overwrite)
+        else:
+            self._validate_standard(standard, t0)
+        result = FXTResult(output, standard.status, products=dict(standard.products),
+                           warnings=list(standard.warnings), count_band_keV=standard.count_band_keV)
+        time_reference = "seconds_since_t0" if self.input.trigger_time_utc else "ep"
+        result.t0_ep_s = t0
+        result.count_rows = [
+            {**row, **{key: row[key] + standard.t0_ep_s - t0 for key in ("t_start", "t_stop", "t_center")},
+             "time_reference": time_reference, "t0_utc": self.input.trigger_time_utc}
+            for row in standard.count_rows
+        ]
+        if any(row["t0_utc"] != self.input.trigger_time_utc for row in standard.count_rows):
+            self._reanchor_count_plots(result, standard, t0)
+        nh = self.galactic_nh
+        if nh is None:
+            nh_result = resolve_galactic_absorption(self.input.ra_deg, self.input.dec_deg,
+                                                  cache_path=output / "galactic_absorption.json")
+            nh = nh_result.tbabs_nh_1e22
+        flux_points = []
+        for product in standard.epoch_results:
+            epoch = dict(product, warnings=list(product.get("warnings", [])))
+            result.epoch_results.append(epoch)
+            if epoch["status"] != "completed":
+                continue
+            selected = epoch.pop("spectra")
+            obsid, segment = epoch["obsid"], epoch["segment"]
+            destination = output / obsid / segment
+            start = epoch["t_start"] + standard.t0_ep_s
+            stop = epoch["t_stop"] + standard.t0_ep_s
+            epoch.update(t_start=start - t0, t_stop=stop - t0, time_reference=time_reference,
+                         module_counts=[row for row in result.count_rows
+                                        if row["obsid"] == obsid and row["segment"] == segment])
+            exposure = epoch["exposure_s"]
+            try:
+                row = {"instrument": "FXT", "obsid": obsid, "segment": segment,
+                       "t_start": start - t0, "t_stop": stop - t0, "t_center": (start + stop) / 2 - t0,
+                       "exposure_s": exposure, "time_reference": time_reference,
+                       "t0_utc": self.input.trigger_time_utc, "flux_band_keV": self.flux_band,
+                       "flux_frame": "observer", "flux_kind": "unabsorbed", "flux_unit": "erg cm^-2 s^-1",
+                       "galactic_nh_1e22": nh, "redshift": self.input.redshift,
+                       "pileup_status": epoch["pileup_status"]}
+                if obsid in self.input.nondetection_obsids:
+                    observations = [_count_observation(item, self.fit_band)[0] for item in selected]
+                    upper = self._upper_limit(observations, (start, stop), destination / "upper_limit", nh)
+                    limit = upper.observed_upper_bound
+                    if limit is None or limit.flux_upper is None:
+                        raise ValueError("Upper-limit engine returned no flux upper bound")
+                    row.update(flux=limit.flux_upper, error_minus=None, error_plus=None,
+                               is_upper_limit=True, confidence=limit.level.confidence,
+                               model=upper.model_name, model_key="fixed_powerlaw", status="conditional_on_shape",
+                               shape=self.ul_shape, construction=limit.construction)
+                    epoch["upper_limit"] = upper.artifacts
+                else:
+                    joint = PreparedJointSpectrum(tuple(selected), obsid, tuple(item.module for item in selected))
+                    comparison = fit_xray_models(
+                        joint, outdir=destination / "fit", candidate_keys=self.candidates,
+                        selection_metric=self.metric, galactic_nh_1e22=nh, redshift=self.input.redshift,
+                        emin=self.fit_band[0], emax=self.fit_band[1], flux_band_keV=self.flux_band,
+                        **self.fit_options,
+                    )
+                    fit = comparison.adopted_fit
+                    flux = fit.get("flux_unabs")
+                    if not flux or not np.isfinite(float(flux["erg_cm2_s"])):
+                        raise ValueError("Adopted fit has no validated unabsorbed common-band flux")
+                    row.update(flux=float(flux["erg_cm2_s"]), error_minus=flux.get("error_lo"),
+                               error_plus=flux.get("error_hi"), is_upper_limit=False,
+                               confidence=fit.get("xspec_settings", {}).get("profile_confidence"),
+                               error_kind=fit.get("xspec_settings", {}).get("profile_error_kind"),
+                               error_status=flux.get("error_status"),
+                               shape_status=fit.get("shape_status", {}).get("status"),
+                               model=fit.get("model"), model_key=comparison.adopted_key, status="spectral_fit")
+                    if fit.get("model_family") in {"apec", "double_apec"}:
+                        row["redshift"] = 0.0
+                    epoch["comparison"] = comparison.to_dict()
+                    epoch["warnings"].extend(comparison.warnings)
+                    for model_key, candidate in epoch["comparison"].get("candidates", {}).items():
+                        for i, path in enumerate(candidate.get("fit_products", {}).get("plots", [])):
+                            result.products[f"{obsid}:{segment}:{model_key}:spectrum_plot_{i}"] = str(path)
+                    if row["shape_status"] and row["shape_status"] != "constrained":
+                        epoch["warnings"].append(f"Adopted spectral shape: {row['shape_status']}")
+                result.warnings.extend(f"{obsid}/{segment}: {warning}" for warning in epoch["warnings"]
+                                       if warning not in product.get("warnings", []))
+                result.flux_rows.append(row)
+                flux_points.append(self._flux_point(row))
+            except Exception as exc:
+                epoch.update(status="failed", error=f"{type(exc).__name__}: {exc}")
+                result.warnings.append(f"{obsid}/{segment}: {epoch['error']}")
+            write_json(destination / "epoch.json", epoch)
+        self._save_flux_products(result, flux_points)
+        if any(epoch["status"] != "completed" for epoch in result.epoch_results):
+            result.status = "partial" if result.flux_rows else "failed"
+        result.products["report"] = str(report)
         write_json(report, {"result": result, "input": self.input, "environment": collect_runtime_environment(),
                             "fit_band_keV": self.fit_band, "flux_band_keV": self.flux_band,
                             "candidate_keys": self.candidates, "galactic_nh_1e22": nh})
         return result
+
+    def _flux_point(self, row):
+        upper = row["is_upper_limit"]
+        return FluxPoint(
+            f"{row['obsid']}_{row['segment']}", row["t_start"], row["t_stop"], row["t_center"],
+            (row["t_stop"] - row["t_start"]) / 2, row["flux"], row["error_minus"], row["error_plus"],
+            *self.flux_band, "upper_limit" if upper else "spectral_fit", not upper,
+            model=row["model"], model_key=row["model_key"], model_expression=row["model"],
+        )
+
+    def _save_flux_products(self, result, flux_points):
+        if not flux_points:
+            return
+        output = result.workspace
+        products = save_flux_curve(
+            FluxCurveResult(tuple(flux_points)), output / "flux_curve",
+            formats=self.curve_plot_formats, dpi=200, figsize=(7, 4.5),
+            title=f"{self.input.target_name} — FXT",
+            xlabel="Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]",
+            ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"
+                    "[erg cm$^{-2}$ s$^{-1}$]"),
+            xlog=all(row["t_start"] > 0 for row in result.flux_rows),
+            upper_limits=True, single_panel_without_quicklook=True,
+        )
+        result.products.update({
+            f"flux_plot_{key[5:]}" if key.startswith("plot_") else key: str(path)
+            for key, path in products.items()
+        })
+        # Common TA fields are preserved without Flattening tuple/list metadata.
+        write_json(output / "flux_rows.json", result.flux_rows)
+        result.products["flux_rows"] = str(output / "flux_rows.json")
+        Table(rows=[{key: value for key, value in row.items() if key != "shape"}
+                    for row in result.flux_rows]).write(output / "flux_rows.ecsv", overwrite=True)
+        result.products["flux_table"] = str(output / "flux_rows.ecsv")
 
     def _count_curve(self, spectrum, alpha_rate, manifests, destination, result, t0):
         files = [file for manifest in manifests for file in manifest.files
@@ -757,6 +865,28 @@ class FXTPipeline:
                 result.products[f"{spectrum.obsid}:{spectrum.module}:count_{path.suffix[1:]}"] = str(path)
         except Exception as exc:
             result.warnings.append(f"{spectrum.obsid}/{spectrum.module}: count LC unavailable: {exc}")
+
+    def _reanchor_count_plots(self, result, standard, t0):
+        """Render the requested clock from the original MET curves without re-extraction."""
+        for key, path in standard.products.items():
+            if not key.endswith((":count_net_ecsv", ":epoch_count_net_ecsv")):
+                continue
+            path = Path(path)
+            obsid, module = key.split(":")[0], key.split(":")[-2]
+            count_key = key.removesuffix("_net_ecsv")
+            epoch = key.endswith(":epoch_count_net_ecsv")
+            prefix = f"{count_key}_plot_" if epoch else f"{count_key}_"
+            title = f"{obsid} {module}" + (" observation bin" if epoch else "")
+            base = result.workspace / "count_plots" / path.relative_to(standard.workspace).with_suffix("")
+            for old in tuple(result.products):
+                if old.startswith(prefix) and not old.startswith(f"{count_key}_net_"):
+                    result.products.pop(old)
+            for plot in plot_net_lightcurve(
+                load_net_lightcurve(path), base, title=title, formats=self.curve_plot_formats,
+                timezero=t0 if self.input.trigger_time_utc else None,
+                timezero_obj=Time(self.input.trigger_time_utc, scale="utc") if self.input.trigger_time_utc else None,
+            ):
+                result.products[f"{prefix}{plot.suffix[1:]}"] = str(plot)
 
     def _epoch_count_curve(self, row, destination, result, t0):
         """An observation-bin count LC is available even when no L3 LC exists."""

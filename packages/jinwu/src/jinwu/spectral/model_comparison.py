@@ -303,7 +303,7 @@ def _compact_xray_fit(result: Mapping[str, Any]) -> dict[str, Any]:
     keys = (
         "model_key", "model_family", "absorption_mode", "model", "parameters",
         "statistics", "effective_statistic", "free_parameter_count", "energy_range", "energy_ranges",
-        "flux_abs", "flux_unabs", "flux_band_keV", "rate", "fit_products", "report_txt", "plot_fit", "plot_fits",
+        "flux_abs", "flux_unabs", "flux_band_keV", "fnu_1keV", "rate", "fit_products", "report_txt", "plot_fit", "plot_fits",
         "warnings", "xspec_settings", "derived_parameters", "metrics",
         "per_group", "data_groups", "shared_absorption_only", "channel_count", "noticed_channel_count",
         "channel_count_definition", "information_criterion_kind", "shape_status",

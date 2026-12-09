@@ -244,3 +244,14 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `pipeline(config, catalog, target_name=..., ...)` | `packages/jinwu/src/jinwu/workflows/pipeline.py` | 将扫描结果交给 FXT、WXT 或 GBM，按 `target_name` 标记分析目标 | 是 |
 | `Catalog.select_source(source_label=...)` | `packages/jinwu/src/jinwu/instruments/base.py` | 用观测产品中的局部源标签选择谱组及共享文件 | 是 |
 | `GBMSpectra` | `packages/jinwu/src/jinwu/instruments/config.py` | 扫描 GBM 已有源谱、背景及响应，使用既有 GBM 固定谱形轮廓似然 | 是 |
+
+| `EPPipeline` / `EPProducts` | `jinwu.ep.pipeline` | 按观测号或本地输入准备 WXT/FXT 标准产品，供 TA 复用 | 是 |
+| `target_config` / `observation_input` | `jinwu.ep.daily_common` / `jinwu.ep.pipeline` | 共用目标和观测配置、相对路径及仪器输入转换 | 是 |
+| `stage_larry_archive` / `load_larry_products` | `jinwu.ep.daily_archive` / `jinwu.ep.daily_products` | 复用 Larry ZIP 解包及 T100 谱、计数光变一致性检查 | 是 |
+| `inherit_time_header` / `mjdref_components` | `jinwu.io.fits` | 保留 FITS 分拆参考时刻精度和扩展头覆盖语义 | 是 |
+| `HostGalaxyFinder.query_catalog` | `jinwu.localization.host` | 抓取指定天区原始目录表并记录查询结果状态 | 是 |
+| `run_sky` | `jinwu.ep.epta.sky` | 保存光学定位 PNG、带归属误差圈的候选表和查询记录 | 是 |
+
+| `OpticalObservation` | `jinwu.photometry` | 保存原报光学测量、逐点出处，换算 AB 与 Fν 并支持值班接续 | 是 |
+| `save_flux_density` / `one_kev_flux_density` | `jinwu.ep.epta.flux_density` | 保存逐点光学和 1 keV 通量密度，与已有谱模型和置信口径对应 | 是 |
+| `TApipeline.open` / `update` / `history` | `jinwu.ep.epta.pipeline` | 写入新的观测和测光，在 Notebook 继续同一源并保留版本 | 是 |

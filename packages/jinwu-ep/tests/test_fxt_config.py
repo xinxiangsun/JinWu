@@ -1,9 +1,11 @@
 from dataclasses import asdict, replace
+from math import inf, nextafter
 
 import pytest
 
 from jinwu.instruments.config import FXT
-from jinwu.ep.fxt import FXTInput, FXTPipeline
+from jinwu.ep.fxt import FXTInput, FXTPipeline, FXTResult
+from jinwu.utils.provenance import write_json
 
 
 @pytest.mark.parametrize(
@@ -33,6 +35,71 @@ def test_fxt_default_fit_band_is_owned_by_the_preset(tmp_path):
     assert data.target_name == data.target_id == "test"
     assert pipeline.config.energy_range_keV == (0.3, 10.0)
     assert pipeline.fit_band == pipeline.config.spectrum.fit_energy_range_keV == (0.3, 10.0)
+
+
+def test_fxt_rejects_wrong_standard_products_before_fitting(tmp_path):
+    root = tmp_path / "raw"
+    workspace = tmp_path / "prepared"
+    obsid = "01709322835"
+    source = FXTInput(target_id="target", root=root, ra_deg=1.0, dec_deg=2.0, obsids=(obsid,),
+                      intervals={obsid: [(60, 70)]}, response_compatible=True, output_root=tmp_path / "fit")
+    report = write_json(workspace / "fxt_products.json", {"stage": "standard_products", "input": source})
+    standard = FXTResult(workspace, "completed", epoch_results=[{"obsid": obsid}],
+                         count_band_keV=(0.3, 10.0), products={"report": str(report)})
+    for changes, reason in [
+        ({"output_root": root / "results"}, "outside the input product directory"),
+        ({"obsids": ("01709322836",)}, "requested observation IDs"),
+        ({"target_id": "other"}, "requested source"),
+        ({"trigger_time_utc": "2026-01-19T00:13:48"}, "intervals changed in mission time"),
+    ]:
+        with pytest.raises(ValueError, match=reason):
+            FXTPipeline(replace(source, **changes)).run(standard=standard)
+    assert not root.exists()
+
+
+def test_fxt_reanchors_prepared_count_plots_without_changing_the_extraction(tmp_path, monkeypatch):
+    from astropy.table import Table
+    from jinwu.ep.fxt import pipeline as module
+    from jinwu.time import Time
+
+    obsid = "01709322835"
+    trigger = "2026-01-19T00:13:48"
+    t0 = float(Time(trigger, scale="utc").ep)
+    workspace = tmp_path / "prepared"
+    source = FXTInput(target_id="target", root=tmp_path / "raw", ra_deg=1.0, dec_deg=2.0, obsids=(obsid,),
+                      intervals={obsid: [(nextafter(t0 + 60, inf), t0 + 70)]}, response_compatible=True)
+    report = write_json(workspace / "fxt_products.json", {"stage": "standard_products", "input": source})
+    prefix = f"{obsid}:seg000:FXTA:epoch_count"
+    curve = workspace / "counts.ecsv"
+    original_plot = workspace / "counts.png"
+    table = Table({"time": [t0 + 65], "bin_width": [10.0], "fractional_exposure": [1.0],
+                   "source_rate": [1.0], "source_error": [0.1], "background_rate": [0.2],
+                   "background_error": [0.1], "net_rate": [0.8], "net_error": [0.14]}, meta={"alpha": 1.0})
+    table.write(curve, format="ascii.ecsv")
+    original_plot.write_text("absolute MET")
+    row = {"obsid": obsid, "segment": "seg000", "t_start": t0 + 60, "t_stop": t0 + 70,
+           "t_center": t0 + 65, "t0_utc": None}
+    standard = FXTResult(workspace, "partial", epoch_results=[{"obsid": obsid, "segment": "seg000", "status": "failed"}],
+                         count_rows=[row], count_band_keV=(0.3, 10.0), products={"report": str(report),
+                         f"{prefix}_net_ecsv": str(curve), f"{prefix}_plot_png": str(original_plot)})
+
+    def plot(curve_data, base, *, timezero, **kwargs):
+        assert curve_data.time[0] - timezero == 65
+        base.parent.mkdir(parents=True)
+        path = base.with_suffix(".png")
+        path.write_text("seconds since T0")
+        return (path,)
+
+    monkeypatch.setattr(module, "plot_net_lightcurve", plot)
+    output = tmp_path / "fit"
+    pipeline = FXTPipeline(replace(source, output_root=output, trigger_time_utc=trigger,
+                                   intervals={obsid: [(60, 70)]}), galactic_nh_1e22=0.1)
+    result = pipeline.run(standard=standard)
+    assert result.count_rows[0]["t_center"] == 65
+    assert result.count_rows[0]["time_reference"] == "seconds_since_t0"
+    assert result.products[f"{prefix}_net_ecsv"] == str(curve)
+    assert result.products[f"{prefix}_plot_png"].startswith(str(output))
+    assert original_plot.read_text() == "absolute MET"
 
 
 def test_fxt_discovery_prepares_only_the_requested_observation(tmp_path, monkeypatch):

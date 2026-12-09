@@ -365,6 +365,10 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         """推导阶段清单路径 / Return workspace/.pipeline/<name>.json without creating it."""
         return self._manifest_dir / f"{name}.json"
 
+    def input_fingerprint_data(self) -> Any:
+        """Return inputs consumed across all stages; add stage-only fields to stage config."""
+        return self.input
+
     def _input_fingerprint(self) -> str:
         """建立整次运行身份 / Hash run input, implementation identity and optional config.
 
@@ -379,7 +383,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         if implementation is not None and Path(implementation).is_file():
             implementation_hash = _file_fingerprint(Path(implementation))
         payload: dict[str, Any] = {
-            "input": self.input,
+            "input": self.input_fingerprint_data(),
             "pipeline_class": f"{type(self).__module__}.{type(self).__qualname__}",
             "implementation_sha256": implementation_hash,
         }

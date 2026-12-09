@@ -26,7 +26,7 @@ jobs:
           python-version: ${{ matrix.python-version }}
       - name: Check public checkout excludes private research files
         run: |
-          private_paths=$(git ls-files -- ':(glob)**/examples/**' ':(glob)**/example/**' '*.ipynb' 'artifacts/**' 'reviews/**' 'scripts/**' 'conda-pypi-output/**' 'implementation_plan.md' 'ARCHITECTURE_ROADMAP.md' 'docs/locale/**' '*.mo' ':(glob)**/VALIDATION.md')
+          private_paths=$(git ls-files -- ':(glob)**/examples/**' ':(glob)**/example/**' '*.ipynb' 'artifacts/**' 'reviews/**' 'scripts/**' 'conda-pypi-output/**' 'implementation_plan.md' 'ARCHITECTURE_ROADMAP.md' 'docs/locale/**' '*.mo' ':(glob)**/VALIDATION.md' ':(exclude,top,literal)docs/examples/epta_duty.ipynb')
           if [ -n "$private_paths" ]; then
             echo "Private research or development files are tracked; remove them from the public checkout."
             exit 1

@@ -61,6 +61,8 @@ external_sources/
 examples/
 example/
 *.ipynb
+!/docs/examples/
+!/docs/examples/epta_duty.ipynb
 artifacts/
 reviews/
 scripts/

@@ -8,6 +8,8 @@ import shutil
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
+from jinwu.utils.provenance import sha256_file
+
 LARRY_PRODUCT_SUFFIXES = {".csv", ".npz", ".pha", ".rmf", ".arf"}
 
 @contextmanager
@@ -34,6 +36,22 @@ def open_archive(path):
             with archive.open(entry) as src, destination.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
         yield root
+
+
+def stage_larry_archive(path, output):
+    """Keep an extracted, content-addressed copy for downstream consumers."""
+    path = Path(path)
+    if path.is_dir():
+        return path
+    output = Path(output)
+    output.mkdir(parents=True, exist_ok=True)
+    destination = output / sha256_file(path)
+    if not destination.is_dir():
+        with open_archive(path) as source, TemporaryDirectory(dir=output) as temporary:
+            staging = Path(temporary) / "archive"
+            shutil.copytree(source, staging)
+            staging.rename(destination)
+    return destination
 
 
 def iter_larry_cases(root, *, exclude_observation_state=False):

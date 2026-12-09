@@ -443,3 +443,29 @@ cloud = false
     state = json.loads((tmp_path / "results" / ".observation" / "wxt.json").read_text())
     assert state["connection"]["hostname"] == "wxt.example.org"
     assert calls == {"submit": 1, "attach": 1, "download": 1}
+
+
+def test_standard_entry_and_ta_have_distinct_default_products(tmp_path):
+    from jinwu.ep import EPPipeline, TApipeline as legacy_ta
+    from jinwu.ep.epta import TApipeline
+    from jinwu.instruments.config import FXT, WXT
+
+    archive = tmp_path / "empty-archive"
+    archive.mkdir()
+    target = dict(name="EPtest", ra_deg=1, dec_deg=2, data_root=archive, wxt_obsids="01709322835")
+    standards = EPPipeline.for_target(**target, output=tmp_path / "standard").run()
+    assert standards.status == "waiting_for_input"
+    saved = json.loads(standards.report.read_text())
+    assert saved["pending"][0]["state"] == "missing_local_products"
+    assert "instrument_fits" not in saved
+    assert not (standards.report.parent / "sky").exists()
+
+    report = TApipeline.for_target(**target, output=tmp_path / "analysis",
+                                   reference_model="bknpower_nh0").run(cloud=False)
+    for instrument in (WXT(), FXT()):
+        plan = report["request"]["instrument_fits"][instrument.name]
+        assert plan["models"] == list(instrument.fitting.candidate_keys)
+    assert report["request"]["instrument_fits"]["WXT"]["reference_model"] == "bknpower_nh0"
+    assert report["request"]["instrument_fits"]["FXT"]["reference_model"] == "powerlaw_nh0"
+    assert report["sky"]["status"] == "missing_localization"
+    assert legacy_ta is TApipeline

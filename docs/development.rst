@@ -33,14 +33,13 @@ MLE 和 BXA 共用 PyXspec 的谱与模型准备，并各自配置统计量、�
 EP 日常应用层
 --------------
 
-``TApipeline``、``observe`` 和 ``jinwu-ep run`` 通过 ``daily_service.run_config``
-执行目标及观测配置。``daily_observation`` 查找本地资料或取得 eptools 任务产品，
-``daily_archive`` 只读 Larry ZIP、目录和元数据，供观测定位和归档分析复用。
-``ta_prepared`` 运行已选好的 WXT/FXT 输入，保留每台仪器的归约和响应约定。
-这些入口使用 JinWu 的谱拟合、时间和产品能力。
+``jinwu.ep.EPPipeline`` 调用 WXT/FXT 仪器流程生成标准产品。``jinwu.ep.epta.TApipeline``
+复用产品和阶段缓存，执行按源组织的拟合、演化汇总及天区关联。``cli.py`` 集中处理
+``jinwu-ep`` 命令的解析、输出和退出状态。``daily_observation`` 负责观测定位和
+eptools 产品接入。旧 ``daily_service.run_config`` 配置继续由同一套提取、拟合和绘图实现处理。
 
-当前 EP 日常流程的共享时间模型需要 JinWu 0.3.7 或之后的 0.3.x 版本。配套发布时通过已安装 wheel
-检查版本匹配，并验证旧共享包与新 EP 包会被依赖解析器拦截。
+EP 和共享 JinWu 的开发 wheel 应成对安装。EP 的最低依赖版本覆盖共享 PHA/GTI 写出、
+XSPEC 绘图和星表查询接口。用已安装的 wheel 验证脚本入口和可选依赖。
 
 构建本手册
 ------------

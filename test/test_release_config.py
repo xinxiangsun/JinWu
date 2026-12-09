@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -53,8 +54,8 @@ def test_make_release_stages_jinwurs_conda_recipe():
     assert "packages/jinwurs/conda-recipe/meta.yaml" in " ".join(command)
 
 
-def _workflow_step_script(name: str) -> str:
-    lines = (ROOT / ".github/workflows/publish.yml").read_text(encoding="utf-8").splitlines()
+def _workflow_step_script(name: str, workflow: str = "publish.yml") -> str:
+    lines = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8").splitlines()
     marker = f"      - name: {name}"
     start = lines.index(marker) + 2
     script: list[str] = []
@@ -66,6 +67,25 @@ def _workflow_step_script(name: str) -> str:
         else:
             break
     return "\n".join(script)
+
+
+@pytest.mark.parametrize("workflow", ["ci.yml", "publish.yml"])
+def test_public_checkout_gate_allows_only_the_documented_notebook(tmp_path, workflow):
+    example = Path("docs/examples/epta_duty.ipynb")
+    notebook = json.loads((ROOT / example).read_text(encoding="utf-8"))
+    assert all(not cell["outputs"] and cell["execution_count"] is None
+               for cell in notebook["cells"] if cell["cell_type"] == "code")
+    (tmp_path / example.parent).mkdir(parents=True)
+    (tmp_path / example).touch()
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", "--", str(example)], cwd=tmp_path, check=True)
+    gate = ["bash", "-c", _workflow_step_script("Check public checkout excludes private research files", workflow)]
+    subprocess.run(gate, cwd=tmp_path, check=True)
+
+    private = example.with_name("private.ipynb")
+    (tmp_path / private).touch()
+    subprocess.run(["git", "add", "--", str(private)], cwd=tmp_path, check=True)
+    assert subprocess.run(gate, cwd=tmp_path, capture_output=True).returncode == 1
 
 
 def test_publish_wheel_gate_includes_swift_contract_tests():

@@ -242,25 +242,56 @@ def _load_light_curve(path, bounds, audit, alpha):
     }
 
 
-def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_options):
-    from astropy.io import fits
+def _prepare_larry_spectrum(paths, output, name, obsid, min_counts, channel_range):
     from jinwu.spectral.spectrum_prep import PreparedSpectrum
     from jinwu.ftools.ftgrouppha import ftgrouppha
 
-    output.mkdir()
+    output.mkdir(parents=True)
     local_paths = {key: output / path.name for key, path in paths.items()}
     for key, path in paths.items():
         shutil.copyfile(path, local_paths[key])
 
-    channels, in_band = audit["channels"], audit["in_band"]
-    lo, hi = map(int, channels[in_band][[0, -1]])
     grouped_path = output / f"grouped_g{min_counts}.pha"
     grouping = ftgrouppha(
-        local_paths["source_pha"], grouped_path, min_counts, channel_range=(lo, hi),
+        local_paths["source_pha"], grouped_path, min_counts, channel_range=channel_range,
         bkg=local_paths["background_pha"], rmf=local_paths["rmf"], arf=local_paths["arf"], clobber=False,
     )
     if not grouping["success"]:
         raise RuntimeError(f"ftgrouppha failed for {paths['source_pha']}: {grouping}")
+    return PreparedSpectrum(
+        instrument="WXT", obsid=obsid, module=None, detector=None, source_id=name,
+        grouped_pha=grouped_path, group_min=min_counts, energy_range_keV=_BAND, **local_paths,
+    )
+
+
+def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, *, cache_root=None, **fit_options):
+    from astropy.io import fits
+
+    channels, in_band = audit["channels"], audit["in_band"]
+    lo, hi = map(int, channels[in_band][[0, -1]])
+    if cache_root is None:
+        prepared = _prepare_larry_spectrum(paths, output, name, audit["obsid"], min_counts, (lo, hi))
+    else:
+        from .daily_state import run_product_stage
+        from .fit_cache import candidate_fitter, prepared_spectrum
+        from jinwu.utils.provenance import write_json
+        from jinwu.ftools.ftgrouppha import ftgrouppha
+        from jinwu.workflows.pipeline import module_source_path
+
+        def operation(attempt):
+            spectrum = _prepare_larry_spectrum(paths, attempt, name, audit["obsid"], min_counts, (lo, hi))
+            write_json(attempt / "spectrum.json", spectrum)
+
+        grouped = run_product_stage(
+            cache_root / "larry_groups" / name, inputs=list(paths.values()),
+            code=(Path(__file__), module_source_path(ftgrouppha)),
+            settings={"channel_range": (lo, hi), "group_min": min_counts},
+            report_name="spectrum.json", operation=operation,
+        )
+        prepared = prepared_spectrum(json.loads(grouped.read_text()))
+        fit_options["candidate_fitter"] = candidate_fitter(cache_root / "larry_candidates")
+        output.mkdir()
+    grouped_path = prepared.grouped_pha
     grouped = fits.getdata(grouped_path, "SPECTRUM")
     selected = in_band & (grouped["QUALITY"] == 0)
     starts = np.flatnonzero(grouped["GROUPING"][selected] == 1)
@@ -269,10 +300,6 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
             or not np.array_equal(grouped["COUNTS"], audit["on"])
             or np.any(np.add.reduceat(audit["on"][selected], starts) < min_counts)):
         raise ValueError(f"ftgrouppha did not produce valid in-band groups for {paths['source_pha']}")
-    prepared = PreparedSpectrum(
-        instrument="WXT", obsid=audit["obsid"], module=None, detector=None, source_id=name,
-        grouped_pha=grouped_path, group_min=min_counts, energy_range_keV=_BAND, **local_paths,
-    )
     # QUALITY selects channels. Pad the secondary XSPEC filter past the
     # *native* channel bounds to avoid dropping endpoint groups.
     comparison = fit_daily_models(
@@ -295,7 +322,7 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, **fit_op
                 or candidate["noticed_channel_count"] != len(starts)
                 or not np.isclose(candidate["conversion"]["counts"], net_counts, rtol=0, atol=1e-3)):
             raise RuntimeError(f"XSPEC candidate {key} did not use the selected W-stat groups for {paths['source_pha']}")
-        figure = Path(candidate["fit_products"]["xcm"]).with_name("spectrum.png")
+        figure = Path(candidate["fit_products"]["result_json"]).with_name("spectrum.png")
         _plot_fit(candidate, figure, name, min_counts)
         plots[key] = str(figure.relative_to(output.parent))
     figure = output / "spectrum.png"
@@ -327,7 +354,7 @@ def _plot_fit(result, figure, name, min_counts):
     import matplotlib.pyplot as plt
     from matplotlib.ticker import FixedLocator, FuncFormatter
     from jinwu.plotting.plot import plotfit
-    from jinwu.plotting.plotstyle import PALETTE, save_figure
+    from jinwu.plotting.plotstyle import save_figure
     import xspec
 
     products = result["fit_products"]
@@ -344,29 +371,18 @@ def _plot_fit(result, figure, name, min_counts):
         raise RuntimeError(f"XSPEC replay disagrees with the fitted statistic: {products['xcm']}")
     _, fig = plotfit(name, "WXT", min_counts, result["model"], outputdir=figure.parent,
                      output_format="", figsize=(7.3, 6.4), statistic_label="W-stat")
-    for axis, panel in zip(fig.axes[:2], ("ldata", "eeufspec"), strict=True):
-        xspec.Plot(panel)
-        energy, model = np.asarray(xspec.Plot.x(1)), np.asarray(xspec.Plot.model(1))
-        good = np.isfinite(energy) & (energy > 0) & np.isfinite(model) & (model > 0)
-        if not np.any(good):
-            raise RuntimeError(f"No positive XSPEC model values for {panel}")
-        for line in axis.lines:
-            if line.get_linestyle() == "-":
-                line.remove()
-                break
-        axis.plot(energy[good], model[good], label="Model", color=PALETTE["model"])
-        axis.set_yscale("log")
-        axis.relim()
-        axis.autoscale_view(scalex=False)
-    for axis in fig.axes:
-        axis.set_xscale("log")
-        axis.set_xlim(_BAND[0] * 0.98, _BAND[1] * 1.02)
-    fig.axes[0].set_ylabel(r"Net rate density (ct s$^{-1}$ keV$^{-1}$)")
-    fig.axes[0].legend(loc="best")
-    fig.axes[-1].xaxis.set_major_locator(FixedLocator([0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0]))
-    fig.axes[-1].xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
-    save_figure(fig, figure, dpi=300)
-    plt.close(fig)
+    try:
+        for axis, panel in zip(fig.axes[:2], ("ldata", "eeufspec"), strict=True):
+            if not any(line.get_linestyle() == "-" for line in axis.lines):
+                raise RuntimeError(f"No positive XSPEC model values for {panel}")
+        fig.axes[0].set_xscale("log")
+        fig.axes[0].set_xlim(_BAND[0] * 0.98, _BAND[1] * 1.02)
+        fig.axes[0].set_ylabel(r"Net rate density (ct s$^{-1}$ keV$^{-1}$)")
+        fig.axes[-1].xaxis.set_major_locator(FixedLocator([0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0]))
+        fig.axes[-1].xaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+        save_figure(fig, figure, dpi=300)
+    finally:
+        plt.close(fig)
 
 
 def _fixed_starts(edges, seconds):
@@ -529,9 +545,25 @@ def _write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
+def load_larry_products(root, target):
+    """Load and audit a Larry T100 spectrum and the corresponding count data."""
+    from jinwu.time import Time
+
+    name, metadata, spectra, npz = _discover(root, target)
+    bounds = np.asarray(Time([metadata["T0"], metadata["T100"]], format="isot", scale="utc").ep)
+    if not np.all(np.isfinite(bounds)) or bounds[1] <= bounds[0]:
+        raise ValueError("Invalid Larry T0 and T100 times")
+    paths, audit = _t100_spectrum(spectra, bounds)
+    alpha = float(metadata["alpha"])
+    if alpha <= 0 or not np.isclose(alpha, audit["alpha"], rtol=5e-6, atol=0):
+        raise ValueError("Larry metadata alpha does not match the T100 PHA OGIP scaling")
+    native, native_info = _load_light_curve(npz, bounds, audit, alpha)
+    return name, metadata, spectra, npz, bounds, paths, audit, native, native_info
+
+
 def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=None, segment=None,
                  bin_width=5.0, flux_bin_width=None, trigger_offset=None,
-                 models=None, reference_model=None, selection_metric="aic"):
+                 models=None, reference_model=None, selection_metric="aic", cache_root=None):
     """Analyze a Larry WXT ZIP or extracted tree. Time widths and offsets are in seconds.
 
     The 0.5–4 keV observer-frame flux is unabsorbed and conditional on a
@@ -549,11 +581,13 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
     models, reference_model, selection_metric = resolve_daily_fit_options(models, reference_model, selection_metric)
     fit_options = {"models": models, "reference_model": reference_model, "selection_metric": selection_metric}
     style = {"bin_seconds": bin_width, "flux_bin_seconds": flux_bin_width, "trigger_offset_s": trigger_offset}
-    with open_archive(path) as root:
-        name, metadata, spectra, npz = _discover(root, target)
-        bounds = np.asarray(Time([metadata["T0"], metadata["T100"]], format="isot", scale="utc").ep)
-        if not np.all(np.isfinite(bounds)) or bounds[1] <= bounds[0]:
-            raise ValueError("Invalid Larry T0 and T100 times")
+    inputs = path
+    if cache_root is not None and path.is_file():
+        from .daily_archive import stage_larry_archive
+
+        inputs = stage_larry_archive(path, cache_root / "larry_archives")
+    with open_archive(inputs) as root:
+        name, metadata, spectra, npz, bounds, paths, audit, native, native_info = load_larry_products(root, target)
         if nh is None and metadata.get("nH_Galactic"):
             nh = float(metadata["nH_Galactic"])
         if nh is None or not np.isfinite(nh) or nh < 0:
@@ -570,21 +604,17 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
             style["trigger_offset_s"] = float(Time(metadata["T0_GCN"], format="isot", scale="utc").ep - bounds[0])
         if style["trigger_offset_s"] is not None and not np.isfinite(style["trigger_offset_s"]):
             raise ValueError("Trigger offset must be finite")
-        paths, audit = _t100_spectrum(spectra, bounds)
         alternate = _spectrum(spectra / segment) if segment is not None else paths
         alternate_audit = _inspect_spectrum(alternate) if alternate != paths else None
         if alternate_audit is not None and _same_window(alternate_audit, bounds):
             _verify_equivalent_spectra(paths, alternate)
             alternate_audit = None
         alpha = float(metadata["alpha"])
-        if alpha <= 0 or not np.isclose(alpha, audit["alpha"], rtol=5e-6, atol=0):
-            raise ValueError("Larry metadata alpha does not match the T100 PHA OGIP scaling")
-        native, native_info = _load_light_curve(npz, bounds, audit, alpha)
         count, flux = _light_curve_tables(native, alpha, bin_width, flux_bin_width)
 
         output.mkdir(parents=True, exist_ok=False)
         t100 = _fit_spectrum(paths, audit, output / "T100", f"{name}_T100", nh, source_redshift, min_counts,
-                             **fit_options)
+                             cache_root=cache_root, **fit_options)
         t100["input_files"] = {role: str(file.relative_to(root)) for role, file in paths.items()}
         t100["segment"] = paths["source_pha"].parent.name
         extra = None
@@ -647,41 +677,3 @@ def replot_products(path, output, *, bin_width=None, flux_bin_width=None, trigge
     result = _render_curves(native, summary, output, count, flux, style)
     _write_json(output / "light_curves.json", {"source_products": str(path), **result})
     return result
-
-
-def register_products_parser(subparsers):
-    """Register the supplied-product and light-curve rerender commands."""
-    products = subparsers.add_parser("products", help="Fit Larry WXT products and calibrate their light curves.")
-    replot = subparsers.add_parser("replot", help="Regenerate light curves from an existing products output.")
-    for parser in (products, replot):
-        parser.add_argument("path", type=Path, metavar="INPUT")
-        parser.add_argument("--output", "-o", required=True, type=Path, help="New output directory.")
-        parser.add_argument("--bin-seconds", dest="bin_width", type=float, help="Nominal count-rate bin width in seconds.")
-        parser.add_argument("--flux-bin-seconds", dest="flux_bin_width", type=float,
-                            help="Use fixed flux bins of this nominal width instead of Li–Ma > 3 bins.")
-        parser.add_argument("--trigger-offset", type=float, help="Trigger marker in seconds after T100 start.")
-    products.set_defaults(bin_width=5.0)
-    products.add_argument("--target", help="Target name when the input includes several sources.")
-    products.add_argument("--group-min", dest="min_counts", type=int, default=1, help="Minimum source counts per PHA group.")
-    products.add_argument("--nh", type=float, help="Override the fixed Galactic NH in 10^22 cm^-2.")
-    products.add_argument("--redshift", type=float, help="Override results.csv z for intrinsic absorbers (default if absent: 0).")
-    products.add_argument("--segment", help="Additionally fit all, peak or split_NNN, if distinct from T100.")
-    products.add_argument("--model", dest="models", action="append",
-                          help="XSPEC candidate key. Repeat to compare models (default: six daily candidates).")
-    products.add_argument("--reference-model",
-                          help="Requested model for flux calibration (default: fixed Galactic power law or first candidate).")
-    products.add_argument("--selection-metric", choices=("aic", "aicc", "bic"), default="aic",
-                          help="Information criterion for candidate comparison (default: aic).")
-
-    def run(args):
-        run_products(args.path, args.output, target=args.target, min_counts=args.min_counts,
-                     nh=args.nh, redshift=args.redshift, segment=args.segment, bin_width=args.bin_width,
-                     flux_bin_width=args.flux_bin_width, trigger_offset=args.trigger_offset,
-                     models=args.models, reference_model=args.reference_model, selection_metric=args.selection_metric)
-
-    def redraw(args):
-        replot_products(args.path, args.output, bin_width=args.bin_width,
-                        flux_bin_width=args.flux_bin_width, trigger_offset=args.trigger_offset)
-
-    products.set_defaults(handler=run)
-    replot.set_defaults(handler=redraw)
