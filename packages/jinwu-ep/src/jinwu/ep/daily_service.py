@@ -410,7 +410,7 @@ def _execute_observation(config, target, base, output, *,
     stage_code.extend(jinwu_dir / name for name in (
         "spectral/fit.py", "spectral/spectrum_prep.py", "integrations/heasoft.py",
         "integrations/heasoft_grouping.py", "integrations/xspec/session.py",
-        "ogip/base.py", "ogip/data.py", "ogip/io.py", "ogip/validation.py",
+        "io/__init__.py", "ogip/base.py", "ogip/data.py", "ogip/validation.py",
         "plotting/plot.py", "plotting/plotstyle.py", "workflows/products.py",
         "utils/provenance.py", "time.py",
     ))

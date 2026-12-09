@@ -2,7 +2,7 @@
 
 > jinwu 是跨项目**可复用库**（monorepo：`packages/jinwu` 为核心，`packages/jinwu-ep`、
 > `packages/jinwu-fermi`、`packages/jinwu-swift` 为按仪器拆分的发行包；editable 安装，
-> 改源码即时生效）。从领域模块导入公开对象，例如 `from jinwu.time import Time` 和 `from jinwu.ogip.io import read_pha`。
+> 改源码即时生效）。从领域模块导入公开对象，例如 `from jinwu.time import Time` 和 `from jinwu.io import read_pha`。
 > 本索引列出高频公共入口，供所有 AI 代理（Codex / Claude / Hermes）在写任何分析
 > 代码前快速定位："库里已有 X，别重复造"。
 >
@@ -25,12 +25,12 @@
 | `jinwu.utils.compression` | `extract_all_gz_recursive` / `gunzip` | 解压 |
 | `jinwu.time` | `TimeEP` / `TimeSwift` / `TimeFermi` / `TimeGECAM` / `TimeHXMT` / `TimeMAXI` / `TimeLIGO` 等 | 任务时间系统（EP 秒、MET、卫星时间转换），禁止手工 MJDREF |
 | | `extract_time_interval` / `check_time_overlap` / `get_overlap_duration` / `compare_time_intervals` | 时间区间运算 |
-| `jinwu.ogip.io` | `readfits(path, kind)` / `read_arf/rmf/pha/lc/evt` | OGIP 读取（自动识别类型） |
+| `jinwu.io` | `readfits(path, kind)` / `read_arf/rmf/pha/lc/evt` | OGIP 读取（自动识别类型） |
 | | `writefits` / `write_pha/arf/rmf/lc/evt` | OGIP 写入 |
 | | `guess_ogip_kind` / `band_from_arf_bins` / `channel_mask_from_ebounds` | 类型判定、能带工具 |
 | `jinwu.integrations.xselect` | `extract_products_with_xselect` / `extract_spectrum_with_xselect` / `XSelectSession` | xselect 产品提取 |
 | | `select_events` / `filter_time` / `filter_energy` / `filter_region` / `merge_gti` / `trim_events_to_gti` | 事件筛选与 GTI |
-| | `extract_spectrum` / `extract_curve` / `extract_image` / `accumulate_spectrum_from_events` | 从事件提取产品 |
+| | `extract_spectrum` / `extract_lightcurve` / `extract_image` / `accumulate_spectrum_from_events` | 从事件提取产品 |
 | | `write_curve` / `write_image` / `write_pha` | 产品写入 |
 | `jinwu.spectral.spectrum_prep` | `prepare_spectra` / `PreparedSpectrum` / `PreparedJointSpectrum` / `PreparedCatalog` | 谱准备、链接、联合 |
 | `jinwu.spectral.fit` | `fit_prepared` / `fit_xray_models` / `fit` / `run_xspec_chain` | XSPEC 拟合入口。`fit_prepared` 支持单谱与联合谱、逐谱统计量、共享归一化或相对交叉校准，以及显式 `model_energy_grid`；`fit_xray_models` 比较多候选。旧 `fit_spectrum`/`fit_spectrum_from_files` 已于 2026-08 移除 |
@@ -58,7 +58,7 @@
 from jinwu.integrations.nhtot import nhtot
 from jinwu.statistics.significance import li_ma_snr
 from jinwu.time import TimeEP, extract_time_interval
-from jinwu.ogip.io import readfits
+from jinwu.io import readfits
 from jinwu.integrations.xselect import extract_spectrum_with_xselect
 from jinwu.spectral.spectrum_prep import prepare_spectra
 from jinwu.spectral.fit import fit_prepared, fit_xray_models
@@ -78,8 +78,8 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `bayesian_blocks_exposure` | `jinwu.timing.binning` | 曝光加权分箱贝叶斯块（支持 0 计数箱，返回变点箱索引），移植自 HEASoft burstcube | 2026-08-30 |
 | `iterative_bayesian_blocks` / `txx_iterbkg` | `jinwu.timing.timescale` | 迭代背景自洽贝叶斯块与 Txx；零背景时显式记录实际曝光分块，保留有符号扣背景；未能夹定峰或未收敛时只输出诊断状态 | 2026-10-17 |
 | `txx`（拆分） | `jinwu.timing.timescale` | 时标计算从 `ops.py` 拆入独立模块；`jinwu.timing.timescale.txx` 及 `_txx54_*` 助手保持兼容重导出 | 2026-08-30 |
-| `PhaWriter`/`RmfWriter`/`ArfWriter`（关键字对齐） | `jinwu.ogip.io` | 写出对齐 HEASoft 6.37 heasp 约定：PHA 补 `TLMIN1/TLMAX1/DETCHANS`；RMF 补 `DETCHANS/NUMGRP/NUMELT` 与实际 `F_CHAN` 列对应的 `TLMINn` + header 透传；ARF 补 `HDUVERS` | 2026-08-30 |
-| 读端结构化解析 + 通道校验 | `jinwu.ogip.io` / `jinwu.ogip.data` | `PhaData.tlmin/tlmax/det_chans`、`RmfData.tlmin/det_chans`、`ArfData.hduvers` 读入即解析（缺失时回退推断）；`RmfData.validate()` 新增 `INCONSISTENT_CHANNELS` 校验（F_CHAN+N_CHAN vs TLMIN+DETCHANS，同 6.37 heasp） | 2026-08-30 |
+| `PhaWriter`/`RmfWriter`/`ArfWriter`（关键字对齐） | `jinwu.io` | 写出对齐 HEASoft 6.37 heasp 约定：PHA 补 `TLMIN1/TLMAX1/DETCHANS`；RMF 补 `DETCHANS/NUMGRP/NUMELT` 与实际 `F_CHAN` 列对应的 `TLMINn` + header 透传；ARF 补 `HDUVERS` | 2026-08-30 |
+| 读端结构化解析 + 通道校验 | `jinwu.io` / `jinwu.ogip.data` | `PhaData.tlmin/tlmax/det_chans`、`RmfData.tlmin/det_chans`、`ArfData.hduvers` 读入即解析（缺失时回退推断）；`RmfData.validate()` 新增 `INCONSISTENT_CHANNELS` 校验（F_CHAN+N_CHAN vs TLMIN+DETCHANS，同 6.37 heasp） | 2026-08-30 |
 | `check_response_compatibility` + validate 对齐 ftverify/heasp | `jinwu.ogip.validation` | 谱↔响应通道兼容性检查；`validate()` 全面对齐 HEASoft 6.37 校验：HDUCLAS1/HDUCLAS2/HDUVERS、PHA 通道三件套自洽、RMF DETCHANS↔EBOUNDS、GTI 自洽（BAD_GTI/UNSORTED_GTI） | 2026-08-30 |
 | `SwiftGRB` / `SwiftGRBDataConfig` / `SwiftGRBSegmentationConfig` | `jinwu.instruments.config` | 单 GRB Swift BAT+XRT 的公共产品、分段、拟合和执行预设（插件保持惰性导入） | 2026-08-31 |
 | `safe_extract_tar` | `jinwu.swift.grb.pipeline` | UKSSDC 外部产品归档的路径遍历与链接防护解包 | 2026-08-31 |
@@ -206,7 +206,8 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `plot_flux_points` | `packages/jinwu/src/jinwu/workflows/products.py` | 按 `FluxPoint` 的时间跨度、不对称误差及显式上限绘制同一标定的通量序列 | 是 |
 | `_checked_prepared_parameter_value` / `_set_prepared_parameter_bounds` | `packages/jinwu/src/jinwu/integrations/xspec/prepare.py` | 校验 XSPEC 初值及固定值是否在硬限内，设置显式边界后读回校验，供 MLE 模型初始化和 BXA 先验复用 | 是 |
 | `copy_fits` / `edit_fits_header` | `packages/jinwu/src/jinwu/ftools/fits_files.py` | 调用 HEASoft 复制和筛选已有 FITS，或在副本上更新头关键字并验证写出 | 是 |
-| `register_scanner` / `LayoutScanner.joint_bundles` | `packages/jinwu/src/jinwu/instruments/base.py` | 注册仪器目录扫描器并选择跨清单联合谱成员，扫描与谱准备共用 | 是 |
+| `ScanRules` / `register_instrument` | `packages/jinwu/src/jinwu/instruments/config.py` | 同时登记仪器配置、扫描模式、FITS 身份和文件配对规则 | 是 |
+| `register_scanner` / `LayoutScanner.select_joint_bundles` / `read_scan_header` | `packages/jinwu/src/jinwu/instruments/base.py` | 注册专用目录实现、选择本次扫描的联合谱成员、复用扫描期间读取的 FITS 头 | 是 |
 | `_prepare_xspec_fit` | `packages/jinwu/src/jinwu/integrations/xspec/prepare.py` | MLE 与 BXA 共用的 XSPEC 装谱、选道、模型初始化、冻结和组间链接入口 | 是 |
 | `code_dependency_files` | `packages/jinwu/src/jinwu/workflows/dependencies.py` | 将阶段声明的历史模块路径展开为实际执行的源码文件，用于基础流水线与 EP 日常流程的缓存指纹 | 是 |
 | `load_bundled_mdb` / `xselect_mdb_environment` | `packages/jinwu/src/jinwu/ftools/xselect_mdb.py` | 共用 XSELECT 任务库定位，供 Python 任务读取默认参数及 WXT/FXT 子进程访问 MDB | 是 |
@@ -225,3 +226,21 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `convert_pickle` | `packages/jinwu/src/jinwu/utils/legacy_pickle.py` | 将可信的旧版 JinWu pickle 转换到规范模块路径，写入新文件 | 是 |
 | `_min_counts_grouping` | `packages/jinwu/src/jinwu/ogip/grouping.py` | 为 PHA 分组和重分箱从一次 loadMin 扫描返回 OGIP 分组标志及未达阈值尾组起始索引 | 是 |
 | `_min_counts_quality` | `packages/jinwu/src/jinwu/ogip/grouping.py` | 为 PHA 分组和重分箱生成尾组质量标志，可与已有 QUALITY 逐道合并 | 是 |
+| `_render_spectrum` / `_render_lightcurve` / `_render_event_txx` | `packages/jinwu/src/jinwu/plotting/libogip.py` | 渲染已加载的 OGIP 输入，供数据对象、时标分析器及公开绘图入口共用 | 是 |
+| `_slice_lightcurve` / `_rebin_lightcurve` / `_rebin_events_to_lightcurve` | `packages/jinwu/src/jinwu/ogip/lightcurve.py`、`ogip/rebin.py` | 共享固定网格光变切片、重分箱和事件转计数光变，供 OGIP 数据对象、背景对齐及公开时间分析入口复用 | 是 |
+| `_write_pha_fits` | `packages/jinwu/src/jinwu/io/spectrum.py` | 将 PHA 字段序列化为 OGIP FITS，供公开 writer 与对象分组写出共用 | 是 |
+| `_decode_evt` | `packages/jinwu/src/jinwu/io/events.py` | 从事件 FITS 提取 OGIP 字段与时间参考，供公开读取器和对象方法共用 | 是 |
+| `_decode_lc` / `_guess_ogip_kind` | `packages/jinwu/src/jinwu/io/lightcurve.py`、`io/fits.py` | 共享光变 FITS 字段读取与产品判型，供公开 OGIP 读取器和时标分析复用 | 是 |
+| `_extract_pha` | `packages/jinwu/src/jinwu/ogip/xselect.py` | 供 XSELECT Python 与 fextract 兼容入口共用，按时间、区域及通道从事件提取 PHA | 是 |
+| `RspData.fold` | `packages/jinwu/src/jinwu/ogip/response.py` | 使用已含有效面积的响应，将区间积分光子通量折叠为逐道计数率 | 是 |
+| `read_rsp` / `read_rsp2` / `write_rsp` / `write_rsp2` | `packages/jinwu/src/jinwu/io/api.py` | FITS 读写单响应与按时段排列的有效面积响应 | 是 |
+| `event_lightcurve_on_grid` / `resolve_curve_events` | `packages/jinwu/src/jinwu/ogip/rebin.py` | 校验已有光变可重放的事件来源，按明确边界和 GTI 共享事件重计数，供光变重分箱和时标分析使用 | 是 |
+| `product_path` | `packages/jinwu/src/jinwu/io/product.py` | 统一选择显式产物路径或按事件、选区、角色、类型与箱宽构建默认保存名 | 是 |
+| `resolve_wxt_response` | `packages/jinwu/src/jinwu/instruments/ep.py` | WXT 公共扫描和 pointing 流水线共用的响应引用、产品目录与候选歧义处理 | 是 |
+| `find_product_files` | `packages/jinwu-fermi/src/jinwu/fermi/layout.py` | GBM 公共扫描和下载阶段共用的本地 TTE/CSPEC 查找，按探测器及扫描规则选择 | 是 |
+| `EventData.rebin` / `bin_event_rows` | `packages/jinwu/src/jinwu/ogip/events.py`、`ogip/selection.py` | 给原始事件行标记时间箱并保留 FITS 时间、GTI 和行载荷 | 是 |
+| `EventData.extract_lightcurve` / `XSelectSession.extract_lightcurve` | `packages/jinwu/src/jinwu/ogip/events.py` | 从事件或会话选择提取光变，默认调用 HEASoft XSELECT | 是 |
+| `PhaData.group` / `group_pha_file` | `packages/jinwu/src/jinwu/ogip/spectrum.py`、`integrations/heasoft_grouping.py` | 用 HEASoft ftgrouppha 在原有 PHA 通道上设置分组 | 是 |
+| `pipeline(config, catalog, target_name=..., ...)` | `packages/jinwu/src/jinwu/workflows/pipeline.py` | 将扫描结果交给 FXT、WXT 或 GBM，按 `target_name` 标记分析目标 | 是 |
+| `Catalog.select_source(source_label=...)` | `packages/jinwu/src/jinwu/instruments/base.py` | 用观测产品中的局部源标签选择谱组及共享文件 | 是 |
+| `GBMSpectra` | `packages/jinwu/src/jinwu/instruments/config.py` | 扫描 GBM 已有源谱、背景及响应，使用既有 GBM 固定谱形轮廓似然 | 是 |

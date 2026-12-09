@@ -16,21 +16,23 @@ WXT 输入与最小运行
 
 .. code-block:: python
 
-   from jinwu.instruments.config import instrument
-   from jinwu.ep.wxt import WXTPointingInput, WXTPointingPipeline
+   from jinwu.instruments import instrument, scan
+   from jinwu.workflows.pipeline import pipeline
 
-   inp = WXTPointingInput(
-       target_id='my_transient', root='/data/wxt_observation',
-       output_root='/analysis/my_transient_wxt',
+   cfg = instrument("WXT")
+   catalog = scan("/data/wxt_observation", config=cfg)
+   job = pipeline(
+       cfg, catalog,
+       target_name="my_transient", output_root="/analysis/my_transient_wxt",
        ra_deg=159.386, dec_deg=56.171,
-       obsid='your_obsid', source_id='s1', auto_approve_regions=False,
+       obsid="your_obsid", source_label="s1", auto_approve_regions=False,
    )
-   job = WXTPointingPipeline(inp, config=instrument('WXT'))
    result = job.run(until='exposure_arm_qc', resume=False)
    print(result.status, result.workspace)
 
-``root`` 应包含可匹配的 cleaned event、RMF、ARF 与曝光图；
-具体布局由 ``discover_wxt_files`` / scanner 判断。多 detector 或多个候选源时显式选择。
+扫描目录应包含可匹配的 cleaned event、RMF、ARF 与曝光图。目录中有多个候选时，
+用 ``obsid``、``detector`` 或 ``source_label`` 选择对应产品。
+``target_name`` 用于标记科学目标，``source_label="s1"`` 对应产品文件里的源标签。
 可提供 ``source_region``、``background_region``、``trigger_time_utc`` 和 ``redshift``。
 示例坐标是格式演示，不能与任意文件组合进行科学分析。
 
@@ -118,14 +120,14 @@ FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 .. code-block:: python
 
    from dataclasses import replace
-   from jinwu.instruments.config import FXT
-   from jinwu.ep.fxt import FXTInput, FXTPipeline
+   from jinwu.instruments import instrument, scan
+   from jinwu.workflows.pipeline import pipeline
 
-   config = FXT()
-   config.spectrum = replace(config.spectrum, fit_energy_range_keV=(0.5, 10.0))
-   inputs = FXTInput(target_id="source", root="/data/fxt_observation",
-                     ra_deg=158.08, dec_deg=65.50)
-   pipeline = FXTPipeline(inputs, config=config)
+   cfg = instrument("FXT")
+   cfg.spectrum = replace(cfg.spectrum, fit_energy_range_keV=(0.5, 10.0))
+   catalog = scan("/data/fxt_observation", config=cfg)
+   job = pipeline(cfg, catalog, target_name="my_transient",
+                  ra_deg=158.08, dec_deg=65.50)
 
 若传入 ``fit_energy_range``，该次运行使用显式参数。若谱配置的拟合能段为 ``None``，
 使用仪器名义能段。有效能段传给谱准备、计数、XSPEC 和通量上限。

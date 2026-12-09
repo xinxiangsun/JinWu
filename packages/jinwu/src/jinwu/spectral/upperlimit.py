@@ -301,7 +301,7 @@ class CallablePhotonModelPredictor:
         if int(self.quadrature_order) < 2:
             raise ValueError("quadrature_order must be at least 2")
 
-        from jinwu.ogip.io import read_arf, read_rmf
+        from jinwu.io import read_arf, read_rmf
 
         response = read_rmf(observation.response_path)
         matrix = np.asarray(response.dense_matrix, dtype=float)
@@ -2248,7 +2248,7 @@ def _read_fakeit_expected_counts(
     *,
     response_path: str | Path,
 ) -> tuple[np.ndarray, np.ndarray | None, np.ndarray | None]:
-    from jinwu.ogip.io import read_pha, read_rmf
+    from jinwu.io import read_pha, read_rmf
 
     pha = read_pha(path)
     values = np.asarray(pha.counts, dtype=float)
@@ -2301,7 +2301,7 @@ def _select_template_channels(
     if e_min.shape != counts.shape or e_max.shape != counts.shape:
         raise ValueError("Response EBOUNDS shape does not match predicted channel counts")
     from jinwu.ogip.base import EnergyBand
-    from jinwu.ogip.io import channel_mask_from_ebounds
+    from jinwu.io import channel_mask_from_ebounds
 
     emin, emax = energy_band
     channels = np.arange(counts.size, dtype=int)

@@ -18,7 +18,7 @@ _OWNERS = {
     "jinwu.core.data": ("ogip.data",),
     "jinwu.core.datasets": ("ogip.datasets",),
     "jinwu.core.ogip": ("ogip.validation",),
-    "jinwu.core.io": ("ogip.io",),
+    "jinwu.core.io": ("io",),
     "jinwu.core.gti": ("gti", "ogip.operations"),
     "jinwu.core.units": ("photometry",),
     "jinwu.core.instruments": ("instruments.base", "instruments.ep"),

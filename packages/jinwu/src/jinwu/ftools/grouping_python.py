@@ -8,7 +8,7 @@ import numpy as np
 
 from jinwu.ogip.data import PhaData
 from jinwu.ogip.grouping import group_min_counts_python, group_pha_python
-from jinwu.ogip.io import read_pha, write_pha as write_pha_core
+from jinwu.io import read_pha, write_pha as write_pha_core
 
 __all__ = ["grppha_python", "group_min_counts_python", "write_grouped_pha"]
 

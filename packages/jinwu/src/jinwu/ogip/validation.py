@@ -45,7 +45,7 @@ class ValidationMessage:
 @dataclass(slots=True)
 class ValidationReport:
     kind: str
-    path: Path
+    path: Path | None
     ok: bool
     messages: List[ValidationMessage] = field(default_factory=list)
 
@@ -109,7 +109,7 @@ def _read_gti_table(hdul: Any, *, continue_on_empty: bool = False) -> Optional[l
 
 @dataclass(slots=True, eq=False)
 class OgipFitsBase:
-    path: Path
+    path: Path | None
     header: Dict[str, Any]
     meta: Any  # OgipMeta (延迟导入避免循环)
     headers_dump: Any  # FitsHeaderDump
@@ -121,12 +121,12 @@ class OgipFitsBase:
         只检查 path.exists() 与 header 是否为 None，不重新读取文件。
         返回 ValidationReport 并更新 _validation；ok 仅表示无 ERROR。
         子类可扩展检查，基础通过不证明完整 OGIP 或科学兼容性。
-        Check only path existence and whether header is None, without rereading
+        Check any associated path and whether header is None, without rereading
         the file. Return/store a report; ok means no ERROR messages. Subclasses
         extend it; passing these checks does not establish full OGIP validity.
         """
         rpt = ValidationReport(kind=self.__class__.__name__, path=self.path, ok=True)
-        if not self.path.exists():
+        if self.path is not None and not self.path.exists():
             rpt.add('ERROR', 'FILE_NOT_FOUND', f"File not found: {self.path}")
         if self.header is None:
             rpt.add('ERROR', 'NO_HEADER', 'Primary header missing')
@@ -389,7 +389,8 @@ def check_response_compatibility(spectrum: Any, response: Any, *, arf: Any = Non
     Missing response bounds produce INFO, and unexpected check failures produce
     WARN. When ``arf`` is supplied, require finite, increasing incident-energy
     bins (keV) matching the RMF to relative tolerance 1e-6 and absolute tolerance
-    1e-8 keV, and finite nonnegative effective areas (cm²). This conservative
+    1e-8 keV, and finite nonnegative effective areas (cm²). An RSP with effective
+    area cannot be paired with a separate ARF. This conservative
     check does not rebin mismatched grids. Matrix normalization and calibration
     validity are not checked; inputs are left unchanged.
     """
@@ -415,7 +416,9 @@ def check_response_compatibility(spectrum: Any, response: Any, *, arf: Any = Non
                     'Response TLMIN/DETCHANS unavailable; channel compatibility not checked.')
     except Exception as exc:
         rpt.add('WARN', 'COMPAT_CHECK_FAILED', f"Compatibility check failed: {exc}")
-    if arf is not None:
+    if arf is not None and getattr(response, "kind", None) == "rsp":
+        rpt.add('ERROR', 'INCOMPATIBLE_ARF', 'The RSP already includes effective area; omit the separate ARF.')
+    elif arf is not None:
         try:
             r_lo, r_hi = np.asarray(response.energ_lo), np.asarray(response.energ_hi)
             a_lo, a_hi = np.asarray(arf.energ_lo), np.asarray(arf.energ_hi)
@@ -436,4 +439,40 @@ def check_response_compatibility(spectrum: Any, response: Any, *, arf: Any = Non
         except (AttributeError, TypeError, ValueError) as exc:
             rpt.add('ERROR', 'INCOMPATIBLE_ARF', str(exc))
     rpt.ok = len(rpt.errors()) == 0
+    return rpt
+
+
+def _validate_time_series_like(obj: Any) -> ValidationReport:
+    rpt = OgipFitsBase.validate(obj)
+    for k in obj.REQUIRED_KEYS:
+        if not obj._has_key_ci(k):
+            lvl = 'ERROR' if k in getattr(obj, 'CRITICAL_KEYS', ()) else 'WARN'
+            rpt.add(lvl, 'MISSING_KEY', f"Required key '{k}' not found (OGIP-93-003).")
+    cols = getattr(obj, 'columns', ()) or ()
+    colset = {c.upper() for c in cols}
+    for group in obj.REQUIRED_COLUMNS_ANY:
+        if not any(c.upper() in colset for c in group):
+            rpt.add('ERROR', 'MISSING_COLUMN', f"Missing required column group: {group}")
+    if not (obj._has_key_ci('MJDREF') or obj._has_any_key_ci(['MJDREFI', 'MJDREFF'])):
+        rpt.add('WARN', 'MISSING_MJDREF', 'MJDREF / (MJDREFI+MJDREFF) not found in header; absolute times may be ambiguous.')
+    try:
+        timeunit = obj.get_keyword_ci('TIMEUNIT')
+    except Exception:
+        timeunit = (obj.header or {}).get('TIMEUNIT')
+    if timeunit is not None and str(timeunit).upper() not in ('S', 'SEC', 'SECOND', 'SECONDS'):
+        rpt.add('INFO', 'UNUSUAL_TIMEUNIT', f"TIMEUNIT='{timeunit}'")
+    # GTI 自洽：stop>=start 且区间有序（与 OgipTimeSeriesBase.validate 同规则）
+    g0 = getattr(obj, 'gti_start', None)
+    g1 = getattr(obj, 'gti_stop', None)
+    if g0 is not None and g1 is not None:
+        try:
+            a = np.asarray(g0, dtype=float)
+            b = np.asarray(g1, dtype=float)
+            if a.shape == b.shape and a.size > 0:
+                if bool(np.any(b < a)):
+                    rpt.add('ERROR', 'BAD_GTI', 'GTI contains interval(s) with STOP < START.')
+                if a.size > 1 and bool(np.any(np.diff(a) < 0)):
+                    rpt.add('WARN', 'UNSORTED_GTI', 'GTI START values are not sorted ascending.')
+        except Exception:
+            pass
     return rpt

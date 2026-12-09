@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from dataclasses import asdict, dataclass, field, fields, replace
 import json
 import logging
 import math
@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 import re
 import shutil
-from typing import Any, Callable, Mapping, Sequence, cast
+from typing import Any, Callable, Mapping, Self, Sequence, cast
 
 import numpy as np
 from astropy.coordinates import SkyCoord
@@ -20,6 +20,7 @@ from astropy.wcs import WCS
 import astropy.units as u
 from jinwu.ftools.xselect_mdb import xselect_mdb_environment
 from jinwu.instruments.config import InstrumentConfig
+from jinwu.instruments.ep import resolve_wxt_response
 from jinwu.spectral.galactic import resolve_galactic_absorption
 from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle, WXTScanner, scan
 from jinwu.time import mission_time_format, time_from_mission_seconds
@@ -100,6 +101,16 @@ class WXTPointingInput(PipelineInput):
     cosmic_ray_frame_count_threshold: int = 5
     time_range_met: tuple[float, float] | None = None
 
+    @property
+    def target_name(self) -> str:
+        """Name of the astronomical target."""
+        return self.target_id
+
+    @property
+    def source_label(self) -> str | None:
+        """Label of a source in the observation products, such as ``s1``."""
+        return self.source_id
+
 
 @dataclass(frozen=True, slots=True)
 class WXTObservationFiles:
@@ -120,6 +131,11 @@ class WXTObservationFiles:
     pipeline_source_pha: Path | None = None
     pipeline_background_pha: Path | None = None
     unfiltered_event: Path | None = None
+
+    @property
+    def source_label(self) -> str | None:
+        """Label linking these files to a source in this observation."""
+        return self.source_id
 
 
 @dataclass(frozen=True, slots=True)
@@ -254,10 +270,10 @@ def _safe_token(value: str) -> str:
     return token
 
 
-def _candidate_id(obsid: str, detector: str, source_id: str | None) -> str:
+def _candidate_id(obsid: str, detector: str, source_label: str | None) -> str:
     detector_numbers = "".join(re.findall(r"\d+", detector))
     detector_token = detector_numbers or _safe_token(detector).lower()
-    return f"ep{obsid}wxt{detector_token}{source_id or ''}".lower()
+    return f"ep{obsid}wxt{detector_token}{source_label or ''}".lower()
 
 
 def _single_file(
@@ -265,7 +281,7 @@ def _single_file(
     role: str,
     *,
     required: bool,
-    source_id: str | None = None,
+    source_label: str | None = None,
 ) -> Path | None:
     candidates = manifest.by_role(role)
     if role == "exposure":
@@ -276,17 +292,17 @@ def _single_file(
         pointed = [item for item in candidates if "po_clgti" in item.path.name.lower()]
         if pointed:
             candidates = pointed
-    if role == "source_region" and source_id is not None:
-        canonical_suffix = f"{source_id.lower()}.reg"
+    if role == "source_region" and source_label is not None:
+        canonical_suffix = f"{source_label.lower()}.reg"
         canonical = [item for item in candidates if item.path.name.lower().endswith(canonical_suffix)]
         if canonical:
             candidates = canonical
-    if source_id is not None:
-        exact = [item for item in candidates if item.source_id == source_id]
+    if source_label is not None:
+        exact = [item for item in candidates if item.source_label == source_label]
         if exact:
             candidates = exact
         else:
-            candidates = [item for item in candidates if item.source_id is None]
+            candidates = [item for item in candidates if item.source_label is None]
     if len(candidates) > 1:
         # WXT work directories often contain copied fit products below the
         # official L2/L3 root. Prefer the shallowest canonical product, while
@@ -313,8 +329,19 @@ def _single_file(
     return candidates[0].path.resolve()
 
 
-def _choose_manifest(catalog: Catalog, input_data: WXTPointingInput) -> Manifest:
+def _choose_manifest(
+    catalog: Catalog, input_data: WXTPointingInput, config: InstrumentConfig | None = None,
+) -> Manifest:
     candidates = [manifest for manifest in catalog.manifests if manifest.instrument.upper() == "WXT"]
+    available = candidates
+    if config is not None:
+        scanner = WXTScanner.for_config(config)
+        candidates = [
+            manifest for manifest in candidates
+            if (scanner.detector is None or (manifest.detector or "").upper() == scanner.detector)
+            and (scanner.detector_pattern is None
+                 or scanner.detector_pattern.fullmatch(manifest.detector or "") is not None)
+        ]
     if input_data.obsid is not None:
         candidates = [manifest for manifest in candidates if manifest.obsid == input_data.obsid]
     if input_data.detector is not None:
@@ -324,7 +351,7 @@ def _choose_manifest(catalog: Catalog, input_data: WXTPointingInput) -> Manifest
         ]
     if len(candidates) != 1:
         labels = ", ".join(
-            f"{item.obsid}/{item.detector}" for item in candidates
+            f"{item.obsid}/{item.detector}" for item in (candidates or available)
         ) or "none"
         raise ValueError(
             "WXT input must resolve to exactly one observation/detector manifest; "
@@ -333,31 +360,67 @@ def _choose_manifest(catalog: Catalog, input_data: WXTPointingInput) -> Manifest
     return candidates[0]
 
 
-def _resolve_source_id(manifest: Manifest, requested: str | None) -> str | None:
-    source_ids = sorted(
+def _restrict_scanned_manifest(manifest: Manifest) -> Manifest:
+    """Keep only products of the selected pointing, including shared files."""
+    detector = manifest.detector
+    if not manifest.obsid or not detector:
+        raise ValueError("WXT manifest lacks obsid or detector identity")
+    files = [
+        item for item in manifest.files
+        if item.instrument.upper() == "WXT"
+        and item.obsid in {None, manifest.obsid}
+        and (item.detector is None or item.detector.upper() == detector.upper())
+    ]
+    paths = {item.path for item in files}
+    bundles = [
+        bundle for bundle in manifest.bundles
+        if all(item is None or item.path in paths for item in (
+            bundle.source_pha, bundle.background_pha, bundle.arf, bundle.rmf, bundle.rsp,
+        ))
+    ]
+    return replace(manifest, files=files, bundles=bundles)
+
+
+def _resolve_source_label(manifest: Manifest, requested: str | None) -> str | None:
+    source_labels = sorted(
         {
-            item.source_id
+            item.source_label
             for item in manifest.files
-            if item.source_id is not None
+            if item.source_label is not None
             and item.role in {"arf", "source_region", "background_region", "source_pha"}
         }
     )
     if requested is not None:
         normalized = requested.lower()
-        if source_ids and normalized not in {item.lower() for item in source_ids}:
+        if source_labels and normalized not in {item.lower() for item in source_labels}:
             raise ValueError(
-                f"WXT source_id {requested!r} not found; available: {', '.join(source_ids)}"
+                f"WXT source label {requested!r} not found; available: {', '.join(source_labels)}"
             )
-        return next((item for item in source_ids if item.lower() == normalized), requested)
-    if len(source_ids) > 1:
-        raise ValueError(f"WXT directory has multiple sources; choose one of: {', '.join(source_ids)}")
-    return source_ids[0] if source_ids else None
+        return next((item for item in source_labels if item.lower() == normalized), requested)
+    if len(source_labels) > 1:
+        raise ValueError(f"WXT directory has multiple sources; choose one of: {', '.join(source_labels)}")
+    return source_labels[0] if source_labels else None
 
 
-def discover_wxt_files(input_data: WXTPointingInput) -> WXTObservationFiles:
-    catalog = scan(input_data.resolved_root(), instrument="wxt")
-    manifest = _choose_manifest(catalog, input_data)
-    source_id = _resolve_source_id(manifest, input_data.source_id)
+def discover_wxt_files(
+    input_data: WXTPointingInput, *,
+    config: InstrumentConfig | None = None, catalog: Catalog | None = None,
+) -> WXTObservationFiles:
+    """Resolve one pointing source using a supplied catalog or a directory scan."""
+    data_root = input_data.resolved_root()
+    supplied = catalog is not None
+    if catalog is None:
+        catalog = scan(data_root, mode="wxt") if config is None else scan(data_root, config=config)
+    else:
+        if catalog.root.expanduser().resolve() != data_root:
+            raise ValueError("WXT input root must match the supplied catalog root")
+        other = sorted({item.instrument for item in catalog.manifests if item.instrument.upper() != "WXT"})
+        if other:
+            raise ValueError(f"WXT catalog contains other instruments: {', '.join(other)}")
+    manifest = _choose_manifest(catalog, input_data, config if supplied else None)
+    if supplied:
+        manifest = _restrict_scanned_manifest(manifest)
+    source_label = _resolve_source_label(manifest, input_data.source_label)
 
     # 只有 slew（`*_sl_uf.evt`）事件产品、没有指向观测事件时，给出
     # 明确的语义化报错，而不是下游 "missing required role: arf"。
@@ -378,17 +441,11 @@ def discover_wxt_files(input_data: WXTPointingInput) -> WXTObservationFiles:
         )
 
     bundle = next(
-        (item for item in manifest.bundles if item.source_id == source_id and item.ready),
+        (item for item in manifest.bundles if item.source_label == source_label and item.ready),
         None,
     )
-    arf = bundle.arf.path.resolve() if bundle and bundle.arf else _single_file(
-        manifest, "arf", required=True, source_id=source_id
-    )
-    rmf = bundle.rmf.path.resolve() if bundle and bundle.rmf else _single_file(
-        manifest, "rmf", required=True, source_id=source_id
-    )
-    if arf is None or rmf is None:  # protected by required=True
-        raise RuntimeError("WXT response discovery failed")
+    arf = resolve_wxt_response(manifest, "arf", source_id=source_label)
+    rmf = resolve_wxt_response(manifest, "rmf", source_id=source_label)
 
     cleaned_event = _single_file(manifest, "cleaned_event", required=False)
     exposure = _single_file(manifest, "exposure", required=False)
@@ -405,10 +462,10 @@ def discover_wxt_files(input_data: WXTPointingInput) -> WXTObservationFiles:
         arf=arf,
         gti=_single_file(manifest, "gti", required=False),
         source_region=_single_file(
-            manifest, "source_region", required=False, source_id=source_id
+            manifest, "source_region", required=False, source_label=source_label
         ),
         background_region=_single_file(
-            manifest, "background_region", required=False, source_id=source_id
+            manifest, "background_region", required=False, source_label=source_label
         ),
         source_catalog=_single_file(manifest, "source_catalog", required=False),
         pipeline_source_pha=(
@@ -421,7 +478,7 @@ def discover_wxt_files(input_data: WXTPointingInput) -> WXTObservationFiles:
                               if item.path.name.lower().endswith("po_uf.evt")), None),
         obsid=manifest.obsid,
         detector=manifest.detector,
-        source_id=source_id,
+        source_id=source_label,
     )
 
 
@@ -1421,10 +1478,56 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         config: InstrumentConfig,
         extractor: Extractor = extract_products_with_xselect,
         nhtot_query: Callable[..., dict[str, Any]] | None = None,
+        catalog: Catalog | None = None,
     ):
         super().__init__(input_data, config=config)
         self.extractor = extractor
         self.nhtot_query = nhtot_query
+        self._catalog = catalog
+        self._catalog_files: WXTObservationFiles | None = None
+
+    @classmethod
+    def from_catalog(
+        cls,
+        catalog: Catalog,
+        *,
+        config: InstrumentConfig,
+        target_name: str | None = None,
+        ra_deg: float,
+        dec_deg: float,
+        source_label: str | None = None,
+        output_root: Path | str | None = None,
+        target_id: str | None = None,
+        source_id: str | None = None,
+        **kwargs: Any,
+    ) -> Self:
+        """Build a pointing workflow from scanned products.
+
+        The target name identifies the astronomical object, such as ``EP260119a``.
+        The optional source label identifies its files in the observation, such
+        as ``s1``. The legacy keywords ``target_id`` and ``source_id`` refer to
+        these same two values.
+        """
+        if target_name is not None and target_id is not None and target_name != target_id:
+            raise ValueError("target_name and target_id must agree")
+        if source_label is not None and source_id is not None and source_label != source_id:
+            raise ValueError("source_label and source_id must agree")
+        if target_name is None:
+            target_name = target_id
+        if target_name is None:
+            raise TypeError("target_name is required")
+        input_options = {
+            field.name: kwargs.pop(field.name)
+            for field in fields(WXTPointingInput)
+            if field.name != "root" and field.name in kwargs
+        }
+        input_data = WXTPointingInput(
+            target_id=target_name, root=catalog.root, output_root=output_root,
+            ra_deg=ra_deg, dec_deg=dec_deg,
+            source_id=source_label if source_label is not None else source_id,
+            **input_options,
+        )
+        return cls(input_data, config=config, catalog=catalog, **kwargs)
 
     def run(
         self,
@@ -1454,7 +1557,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         """
         config = self.config
         groups = {
-            "discover": (),
+            "discover": ("scanner", "scan_rules", "detector", "detector_pattern", "modules"),
             "galactic_absorption": ("galactic_absorption",),
             "pipeline_spectrum": ("spectrum", "energy_range_keV"),
             "regions": ("regions",),
@@ -1468,7 +1571,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             "t90_spectra": ("extraction", "background_scaling"),
             "ogip_finalize": ("background_scaling", "extraction", "spectrum", "energy_range_keV"),
             "bayesian_block_spectra": ("bayesian_block_spectra", "extraction", "background_scaling"),
-            "fit": ("fitting", "bxa", "spectrum", "plotting"),
+            "fit": ("fitting", "bxa", "spectrum", "energy_range_keV", "plotting", "response_type"),
             "fluxcurve": ("flux_curve", "spectrum", "energy_range_keV", "plotting"),
         }
         if stage.name not in groups:
@@ -1476,6 +1579,10 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             return config
         dependencies = {name: getattr(config, name) for name in groups[stage.name]}
         dependencies["instrument"] = (config.name, config.pipeline)
+        if stage.name == "discover" and self._catalog_files is not None:
+            # Paths and selection identity invalidate a changed catalog view.
+            # The discovered files' content is checked by the stage output fingerprints.
+            dependencies["catalog_selection"] = asdict(self._catalog_files)
         if stage.name == "fit" and config.fitting.enabled and config.fitting.method != "bxa":
             dependencies["flux_band_keV"] = self._fit_flux_band_keV
         if stage.name in _XSELECT_STAGES:
@@ -1502,20 +1609,20 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             return (Path(__file__).with_name("cosmic_rays.py"),)
 
         from .. import fit_kwargs
-        from jinwu import time
-        from jinwu.instruments import config, ep_reports
+        from jinwu import io, time
+        from jinwu.instruments import base as instrument_base, config, ep_reports
         from jinwu.integrations import heasoft, heasoft_grouping, xselect
         from jinwu.integrations.xspec import session as xspec_session_module
-        from jinwu.ogip import base, data, io
+        from jinwu.ogip import base, data
         from jinwu.plotting import plot, plotstyle
         from jinwu.spectral import bxa_fit, fit, galactic, spectrum_prep
         from jinwu.timing import binning, timescale
         from jinwu.utils import provenance
         from jinwu.workflows import products
 
-        scan_dependencies = (scan, WXTScanner)
+        scan_dependencies = (instrument_base, WXTScanner)
         dependencies = {
-            "discover": scan_dependencies,
+            "discover": (*scan_dependencies, config),
             "galactic_absorption": (galactic,),
             "regions": (xselect,),
             "provisional_events": (xselect,),
@@ -1590,6 +1697,14 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             lo, hi = self.input.time_range_met
             if not np.isfinite([lo, hi]).all() or hi <= lo:
                 raise ValueError("time_range_met requires finite increasing EP MET bounds")
+        if self._catalog is not None:
+            files = discover_wxt_files(
+                self.input, config=cast(InstrumentConfig, self.config), catalog=self._catalog,
+            )
+            for path in asdict(files).values():
+                if isinstance(path, Path) and not path.is_file():
+                    raise FileNotFoundError(f"WXT catalog product does not exist: {path}")
+            self._catalog_files = files
 
     def _files(self, context: Mapping[str, StageResult]) -> WXTObservationFiles:
         data = context["discover"].data
@@ -1629,7 +1744,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
     def _prefix(self, files: WXTObservationFiles) -> str:
         detector = files.detector.replace("CMOS", "CMOS")
-        return _safe_token(f"ep{files.obsid}_wxt{detector}_{self.input.target_id}")
+        return _safe_token(f"ep{files.obsid}_wxt{detector}_{self.input.target_name}")
 
     def _extract(
         self,
@@ -1719,7 +1834,9 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                                     if result.get("requires_review") else None))
 
     def _stage_discover(self, context) -> StageResult:
-        files = discover_wxt_files(self.input)
+        files = self._catalog_files
+        if files is None:
+            files = discover_wxt_files(self.input, config=self.config, catalog=self._catalog)
         outputs = {
             key: str(value)
             for key, value in asdict(files).items()
@@ -2153,7 +2270,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             if self.config.plotting.enabled:
                 plots = plot_net_lightcurve(
                     net, base.with_name(base.name + "_plot"),
-                    title=f"{self.input.target_id} WXT {band_name} count light curve",
+                    title=f"{self.input.target_name} WXT {band_name} count light curve",
                     timezero=timezero,
                     timezero_obj=time_anchor,
                     formats=self.config.plotting.formats,
@@ -2244,7 +2361,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         if self.config.plotting.enabled:
             from jinwu.plotting.plot import plot_event_txx
 
-            plot_base = self.workspace / "duration" / f"{self.input.target_id}_wxt_txx"
+            plot_base = self.workspace / "duration" / f"{self.input.target_name}_wxt_txx"
             t0_seconds = duration["t0"].get("mission_time_s")
             plot_timezero = time_anchor if time_anchor is not None else t0_seconds
             for extension in self.config.plotting.formats:
@@ -2254,8 +2371,8 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                     duration,
                     background=background,
                     alpha=alpha,
-                    srcname=self.input.target_id,
-                    title=f"{self.input.target_id} WXT duration",
+                    srcname=self.input.target_name,
+                    title=f"{self.input.target_name} WXT duration",
                     out=plot_path,
                     timezero=plot_timezero,
                     min_t100_bins=cfg.diagnostic_min_t100_bins,
@@ -2525,7 +2642,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         prepared_catalog = prepare_spectra(
             catalog,
             outdir=fit_dir / "prepared",
-            group_min=self.config.spectrum.group_min_counts,
+            config=self.config,
             overwrite=True,
         )
         if not prepared_catalog.spectra or not prepared_catalog.spectra[0].ready:
@@ -2578,7 +2695,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 stat_method=self.config.fitting.statistic,
                 abundance=self.config.fitting.abundance,
                 cross_section=self.config.fitting.cross_section,
-                srcname=self.input.target_id,
+                srcname=self.input.target_name,
                 instname=f"WXT_{label}",
                 n_live_points=bxa_cfg.n_live_points,
                 evidence_tolerance=bxa_cfg.evidence_tolerance,
@@ -2598,7 +2715,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             galactic_nh_1e22=galactic_nh_1e22,
             redshift=self.input.redshift,
             flux_band_keV=self._fit_flux_band_keV,
-            srcname=self.input.target_id,
+            srcname=self.input.target_name,
             instname=f"WXT_{label}",
             **model_fit_options(self.config, plots=True),
         )
@@ -2659,7 +2776,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             galactic_nh_1e22=galactic_nh_1e22, redshift=self.input.redshift,
             flux_band_keV=self._fit_flux_band_keV,
             shared_absorption_only=True,
-            srcname=self.input.target_id, instname="WXT_bins_joint",
+            srcname=self.input.target_name, instname="WXT_bins_joint",
             **model_fit_options(self.config, plots=True))
 
     def _stage_fit(self, context) -> StageResult:
@@ -2874,7 +2991,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         )
 
     def _stage_fluxcurve(self, context) -> StageResult:
-        output_base = self.workspace / "fluxcurve" / f"{self.input.target_id}_wxt_fluxcurve"
+        output_base = self.workspace / "fluxcurve" / f"{self.input.target_name}_wxt_fluxcurve"
         fits_by_label = context["fit"].data.get("fits", {})
         if not self.config.flux_curve.enabled or not fits_by_label:
             status = "disabled" if not self.config.flux_curve.enabled else "fit_unavailable"
@@ -2935,7 +3052,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             output_base,
             formats=self.config.plotting.formats if self.config.plotting.enabled else (),
             dpi=self.config.plotting.dpi,
-            title=f"{self.input.target_id} WXT unabsorbed {self._flux_curve_band_label} flux curve",
+            title=f"{self.input.target_name} WXT unabsorbed {self._flux_curve_band_label} flux curve",
         )
         if self.config.plotting.enabled and self.config.plotting.required:
             missing_formats = [
@@ -2972,7 +3089,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             return StageResult(data={"enabled": False})
         report = self.workspace / "report" / "wxt_pipeline_report.json"
         payload = {
-            "target_id": self.input.target_id,
+            "target_id": self.input.target_name,
             "config": asdict(self.config),
             "stages": {
                 name: {"outputs": result.outputs, "data": result.data}
@@ -3017,7 +3134,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
             }
         discover = context["discover"].data
         summary_payload = {
-            "target_id": self.input.target_id,
+            "target_id": self.input.target_name,
             "candidate_id": _candidate_id(
                 str(discover.get("obsid")),
                 str(discover.get("detector")),

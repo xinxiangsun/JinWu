@@ -21,13 +21,11 @@ def _obsids(value, field):
 
 
 def _scan(root, pipeline):
-    from jinwu.instruments import scan
+    from jinwu.instruments import NoScanProductsError, scan
 
     try:
         return scan(root, instrument=pipeline)
-    except ValueError as exc:
-        if not str(exc).startswith("No supported EP data directories found under "):
-            raise
+    except NoScanProductsError:
         return None
 
 

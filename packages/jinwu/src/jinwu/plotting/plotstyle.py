@@ -26,6 +26,7 @@ import warnings
 
 import numpy as np
 import matplotlib as mpl
+from matplotlib.axes import Axes
 from matplotlib.transforms import Bbox
 
 __all__ = [
@@ -302,6 +303,22 @@ def save_figure(
             fig.savefig(path, dpi=dpi, bbox_inches=bbox_inches)
         outputs[fmt] = path
     return outputs
+
+
+def _dedup_legend(ax: Axes, **kwargs) -> None:
+    """绘制去重后的图例（跳过 ``_nolegend_`` 与重复标签）。"""
+    handles, labels = ax.get_legend_handles_labels()
+    seen: set[str] = set()
+    h_show: list = []
+    l_show: list[str] = []
+    for handle, label in zip(handles, labels):
+        if label == "_nolegend_" or label in seen:
+            continue
+        seen.add(label)
+        h_show.append(handle)
+        l_show.append(label)
+    if h_show:
+        ax.legend(h_show, l_show, **kwargs)
 
 
 def set_log_axis(ax, axis: str, bounds, *, linthresh: float | None = None) -> None:

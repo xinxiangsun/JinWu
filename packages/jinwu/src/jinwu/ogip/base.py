@@ -1,15 +1,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, ClassVar, Dict, Literal, Optional, Tuple, TYPE_CHECKING
+from pathlib import Path
+from typing import Any, ClassVar, Dict, Literal, Optional, Tuple
 
 import numpy as np
 
 from jinwu.ogip.validation import OgipResponseBase, OgipSpectrumBase, OgipTimeSeriesBase
 from jinwu.time import Time
-
-if TYPE_CHECKING:
-    from jinwu.integrations.xselect import XSelectSession
 
 
 @dataclass(slots=True)
@@ -131,10 +129,10 @@ class ArfBase(OgipResponseBase):
 
 
 @dataclass(slots=True, eq=False)
-class RmfBase(OgipResponseBase):
-    """Pure field-only base dataclass for RMF response data."""
+class ResponseMatrixBase(OgipResponseBase):
+    """Fields shared by redistribution and area-inclusive matrices."""
 
-    kind: ClassVar[Literal['rmf']] = 'rmf'
+    kind: ClassVar[str]
 
     energ_lo: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
     energ_hi: np.ndarray = field(default_factory=lambda: np.asarray([], dtype=float))
@@ -152,6 +150,14 @@ class RmfBase(OgipResponseBase):
     det_chans: Optional[int] = None
     hduvers: Optional[str] = None
     matrix_loaded: bool = True
+
+
+@dataclass(slots=True, eq=False)
+class RmfBase(ResponseMatrixBase):
+    """Pure field-only base dataclass for RMF response data."""
+
+    kind: ClassVar[Literal['rmf']] = 'rmf'
+
 
 @dataclass(slots=True, eq=False)
 class PhaBase(OgipSpectrumBase):
@@ -226,6 +232,8 @@ class LightcurveDataBase(OgipTimeSeriesBase):
     region: Optional[RegionArea] = None
     columns: Tuple[str, ...] = ()
     ratio: Optional[float] = None
+    # The selected event rows, or an explicitly associated event FITS file.
+    event_source: EventDataBase | Path | None = field(default=None, kw_only=True, repr=False)
 
 
 @dataclass(slots=True, eq=False)
@@ -258,7 +266,8 @@ class EventDataBase(OgipTimeSeriesBase):
     ebounds: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]] = None
     columns: Tuple[str, ...] = ()
 
-    _xselect_session: Optional['XSelectSession'] = field(default=None, init=False, repr=False, compare=False)
+    # EventData supplies the concrete session type for this slot.
+    _xselect_session: Any = field(default=None, init=False, repr=False, compare=False)
 
 
 __all__ = [
@@ -271,6 +280,7 @@ __all__ = [
     "OgipMeta",
     "ArfBase",
     "RmfBase",
+    "ResponseMatrixBase",
     "PhaBase",
     "LightcurveDataBase",
     "EventDataBase",

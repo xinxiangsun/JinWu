@@ -772,7 +772,7 @@ def extract_time_interval(
     Examples
     --------
     >>> from jinwu.time import extract_time_interval
-    >>> from jinwu.ogip.io import readfits
+    >>> from jinwu.io import readfits
     >>> 
     >>> # 读取Swift BAT谱文件（PHA）
     >>> bat_pha = readfits('sw00123456000b_avg.pha')

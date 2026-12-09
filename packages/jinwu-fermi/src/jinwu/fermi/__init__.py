@@ -9,6 +9,15 @@ Submodules:
 
 from __future__ import annotations
 
-from . import gbm
+from importlib import import_module
+
+
+def __getattr__(name: str):
+    if name == "gbm":
+        module = import_module(".gbm", __name__)
+        globals()[name] = module
+        return module
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = ['gbm']

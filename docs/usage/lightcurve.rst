@@ -56,3 +56,22 @@ exponential、gaussian、constant 和 linear。
 平滑双幂律有五个参数 ``norm, index1, index2, t_break, smoothness``，
 bounds 和 p0 均须按该顺序给出五项；不能照搬普通 broken powerlaw 的四项边界。
 API：:mod:`jinwu.timing.fit`。
+
+
+重分箱
+------
+
+给 ``EventData`` 做 ``rebin()`` 会为事件行添加时间箱标签。从已有事件直接生成
+计数光变时，调用 ``jinwu.timing.rebin_events_to_lightcurve(event, binsize)``。
+若需按天区提取，则可先在 XSELECT 会话中应用区域，再调用 ``extract_lightcurve()``。
+
+``curve.rebin(binsize, event_path="screened.evt")`` 会验证提供的 EVT 是否匹配原光变的
+筛选与曝光。通过事件提取生成的光变也可携带源事件。匹配时按事件时间重新计数，
+可请求比旧箱更窄的宽度。从磁盘重读独立 LC 时，请显式提供匹配的 EVT 路径。
+
+只有光变时，默认使用 HEASoft ``lcurve``。若外部工具不可用或无法表达请求的网格，
+``backend="auto"`` 会提示并由 Python 按旧箱中心归箱。每个有曝光的旧箱整体进入一个
+新箱。计数和有效曝光相加，独立误差按方差相加，计数率用总计数除以总曝光。
+非整数倍箱宽下，有效曝光可能超过新箱的几何宽度。``empty_bin="nan"`` 可将无曝光
+的输出箱标记为 NaN。请求比最长旧箱更窄时，需要匹配的 EVT。每次重分箱的警告会说明
+所用方法、箱宽和建议。

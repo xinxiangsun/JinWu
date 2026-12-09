@@ -1,5 +1,5 @@
-Fermi GBM continuous 流程
-=========================
+Fermi GBM 连续数据与成品谱
+============================
 
 以坐标、UTC 区间、POSHIST 与 TTE/CSPEC 为输入，选择探测器、拟合背景、
 提取谱并生成响应，给出固定谱形的上限与质量状态。缺失覆盖/响应不能解释为源未探测。
@@ -143,6 +143,52 @@ overridden with keywords such as
 (for example a shared Fermi archive cache); new downloads always go to
 ``<output>/cache``.  Interrupted runs resume from the workspace
 ``.pipeline/`` manifest when the same command is rerun.
+
+从扫描结果运行
+~~~~~~~~~~~~~~
+
+``GBMContinuous`` 从扫描结果读取 TTE、CSPEC 和共用的 POSHIST。
+流水线继续根据目标坐标和姿态选择探测器，核对实际源窗和背景窗的 GTI 覆盖。
+
+.. code-block:: python
+
+   from jinwu.instruments import instrument, scan
+   from jinwu.workflows.pipeline import pipeline
+
+   cfg = instrument("GBMContinuous")
+   catalog = scan(data_dir, config=cfg)
+   job = pipeline(
+       cfg, catalog, target_name="Mrk 421", ra_deg=ra, dec_deg=dec,
+       start_utc=start_utc, stop_utc=stop_utc, output_root=output_dir,
+   )
+   result = job.run()
+
+``Catalog`` 确定这次使用的本地档案文件。``download=True`` 允许将本次取得的产品
+补入输出工作区的缓存，并重新检查覆盖。显式使用旧 ``GBMPipelineInput`` 时，
+流水线仍可从目录发现产品。
+
+使用已有成品谱
+~~~~~~~~~~~~~~
+
+成品谱目录包含一个分析时段的 Type I 源 PHA、背景 PHA/BAK 和完整 RSP 或 RSP2。
+使用 ``GBMSpectra`` 根据探测器、时段和源谱中的背景、响应引用配对。
+多个候选会列入清单的诊断，供选择实际文件。
+
+.. code-block:: python
+
+   cfg = instrument("GBMSpectra")
+   catalog = scan(spectra_dir, config=cfg)
+   result = pipeline(
+       cfg, catalog, target_name="Mrk 421", output_root=output_dir,
+   ).run()
+
+含有连续档案和成品谱的目录可用 ``config=cfg`` 指定本次分析。
+成品谱入口直接使用已有响应。分时 RSP2 使用源谱的 GTI 选择或合成单矩阵。
+若成品缺少 GTI 和起止时间，可提供已核实的提取窗口 ``source_windows_met``，
+单位为绝对 Fermi MET 秒。时间参考、覆盖或探测器信息不一致时，
+检查 ``needs_review`` 和响应诊断。
+拟合复用连续流程的通道对齐、NaI/BGO 能段、背景误差处理与固定谱形轮廓似然。
+时序 CSPEC PHA-II 适用上面的连续数据入口。
 
 Response backends
 ~~~~~~~~~~~~~~~~~

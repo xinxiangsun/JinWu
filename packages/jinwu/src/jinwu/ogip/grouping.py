@@ -1,14 +1,100 @@
-"""In-memory OGIP grouping rules independent of FITS writing and HEASoft."""
+"""Channel grouping for OGIP pulse-height spectra."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
-from typing import TYPE_CHECKING, List, Optional, Tuple
+from tempfile import TemporaryDirectory
+from typing import List, Optional, Tuple, TypeVar
 
 import numpy as np
 
-if TYPE_CHECKING:
-    from jinwu.ogip.data import PhaData
+from jinwu.integrations.heasoft_grouping import (
+    _BACKGROUND_MODES, _RESPONSE_MODES, _grouping_mode, _grouping_scale, group_pha_file,
+)
+
+from .base import PhaBase
+
+_PhaT = TypeVar("_PhaT", bound=PhaBase)
+
+
+def _grouping_input(pha: PhaBase, temporary: Path) -> tuple[Path, bool]:
+    """Reuse a native spectrum only when it represents the current object."""
+    from jinwu.io.product import _state, save_native
+    from jinwu.io.spectrum import read_spectrum, write_pha
+
+    if save_native(pha, temporary, overwrite=False):
+        return temporary, True
+    if pha.path is not None and (path := Path(pha.path).expanduser()).is_file():
+        try:
+            original = read_spectrum(path, type(pha))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        else:
+            if _state(pha) == _state(original):
+                return path, True
+    return write_pha(pha, temporary), False
+
+
+def _linked_grouping_file(pha: PhaBase, reference: object) -> Path | None:
+    if reference is None or str(reference).strip().upper() in {"", "NONE", "NULL"}:
+        return None
+    path = Path(str(reference)).expanduser()
+    if path.is_absolute() or pha.path is None:
+        return path
+    return Path(pha.path).expanduser().parent / path
+
+
+def group_spectrum(
+    pha: _PhaT, grouptype: str, groupscale: float | None = None, *,
+    channel_range: tuple[int, int] | None = None,
+    background: PhaBase | str | Path | None = None,
+    response: str | Path | None = None,
+    template: PhaBase | str | Path | None = None,
+) -> _PhaT:
+    """Group a spectrum using its current data and the HEASoft Type I modes."""
+    from jinwu.io.product import retain_native
+    from jinwu.io.spectrum import read_spectrum
+
+    mode = _grouping_mode(grouptype)
+    _grouping_scale(mode, groupscale)
+    if background is None and mode in _BACKGROUND_MODES:
+        background = _linked_grouping_file(pha, pha.get_keyword_ci("BACKFILE"))
+    if response is None and mode in _RESPONSE_MODES:
+        response = _linked_grouping_file(pha, pha.respfile or pha.get_keyword_ci("RESPFILE"))
+
+    with TemporaryDirectory(prefix="jinwu-group-") as directory:
+        work = Path(directory)
+        source, native = _grouping_input(pha, work / "source.pha")
+        if isinstance(background, PhaBase):
+            background, _ = _grouping_input(background, work / "background.pha")
+        if isinstance(template, PhaBase):
+            template, _ = _grouping_input(template, work / "template.pha")
+        target = work / "grouped.pha"
+        outcome = group_pha_file(source, target, mode, groupscale, channel_range=channel_range,
+                                 background=background, response=response, template=template)
+        if not outcome["success"]:
+            raise RuntimeError(f"PHA grouping failed: {outcome.get('error') or outcome['message']}")
+
+        result = read_spectrum(target, PhaBase)
+        # Preserve the caller's arrays and subclass fields. The temporary FITS
+        # representation may use different storage types.
+        raw = dict(pha.raw_spectrum_columns or {})
+        for name in ("GROUPING", "QUALITY"):
+            if result.raw_spectrum_columns is not None:
+                raw[name] = result.raw_spectrum_columns[name]
+        grouped = replace(
+            pha, grouping=result.grouping, quality=result.quality,
+            columns=tuple(dict.fromkeys((*pha.columns, *result.columns))),
+            raw_spectrum_columns=raw, header=result.header,
+        )
+        if native:
+            grouped.headers_dump = result.headers_dump
+            if hasattr(grouped, "__dict__"):
+                retain_native(grouped, target)
+        if (source_path := getattr(pha, "_extraction_source", None)) is not None:
+            setattr(grouped, "_extraction_source", source_path)
+        return grouped
 
 
 # 方法：min-counts 分组——从左到右贪心累计，组内和一旦 >= min_counts 立即封组；
@@ -133,12 +219,12 @@ def _sum_group_columns(channels: np.ndarray, counts: np.ndarray,
     return out_ch, out_cnt
 
 
-def _derived_pha(pha: PhaData, *, channels: np.ndarray, counts: np.ndarray,
+def _derived_pha(pha: _PhaT, *, channels: np.ndarray, counts: np.ndarray,
                  stat_err: Optional[np.ndarray],
                  ebounds: Optional[Tuple[np.ndarray, np.ndarray, np.ndarray]],
                  quality: Optional[np.ndarray] = None,
                  grouping: Optional[np.ndarray] = None,
-                 columns: Optional[Tuple[str, ...]] = None) -> PhaData:
+                 columns: Optional[Tuple[str, ...]] = None) -> _PhaT:
     """Build a regrouped PHA, preserving the metadata grouping/rebin paths keep.
 
     Copies `path`, `exposure`, `backscal`, `areascal`, `header`, `meta`,
@@ -222,12 +308,12 @@ def _group_flags_to_ids(grouping: np.ndarray) -> np.ndarray:
 
 
 def group_pha_python(
-    pha: PhaData,
+    pha: _PhaT,
     *,
     min_counts: float | None = None,
     groupfile: str | Path | None = None,
     rebin: bool = False,
-) -> PhaData:
+) -> _PhaT:
     """Set OGIP flags or physically merge an in-memory PHA using Python."""
     ch = np.asarray(pha.channels, dtype=int)
     cnt = np.asarray(pha.counts, dtype=float)
@@ -279,7 +365,7 @@ def group_pha_python(
 #       heacore/heasp/grouping.cxx grouping::loadMin（尾组：istart..Last 全部
 #       GROUPING=1 且 QUALITY=2）；heacore/heasp/pha.cxx pha::setGrouping /
 #       pha::rebinChannels（"任一成员质量非零则整组坏"的折叠规则）。
-def group_min_counts_python(pha: PhaData, min_counts: int) -> PhaData:
+def group_min_counts_python(pha: _PhaT, min_counts: int) -> _PhaT:
     """Physically merge a PHA object by minimum counts using NumPy."""
     if min_counts <= 0:
         return pha

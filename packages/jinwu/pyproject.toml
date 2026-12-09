@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu"
-version = "0.4.0"
+version = "0.5.0"
 description = "Joint inference and physical modeling toolkit for high-energy transient light-curve and spectral analysis."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -44,13 +44,13 @@ docs = [
     "sphinx-automodapi>=0.21",
     "myst-parser>=3",
 ]
-rust = ["jinwurs>=0.4.0,<0.5"]
-ep = ["jinwu-ep>=0.4.0,<0.5"]
-swift = ["jinwu-swift>=0.4.0,<0.5"]
-fermi = ["jinwu-fermi>=0.4.0,<0.5"]
-gbm = ["jinwu-fermi>=0.4.0,<0.5"]
-gw = ["jinwu-gw>=0.4.0,<0.5"]
-gecam = ["jinwu-gecam>=0.4.0,<0.5"]
+rust = ["jinwurs>=0.5.0,<0.6"]
+ep = ["jinwu-ep>=0.5.0,<0.6"]
+swift = ["jinwu-swift>=0.5.0,<0.6"]
+fermi = ["jinwu-fermi>=0.5.0,<0.6"]
+gbm = ["jinwu-fermi>=0.5.0,<0.6"]
+gw = ["jinwu-gw>=0.5.0,<0.6"]
+gecam = ["jinwu-gecam>=0.5.0,<0.6"]
 # Pure-data HEALPix sky-map reader (jinwu.localization.skymap); consumed by
 # jinwu-fermi[search-skymap] without pulling in the full jinwu-gw stack.
 skymap = ["astropy-healpix>=1.0"]

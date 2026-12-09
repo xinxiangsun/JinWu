@@ -89,9 +89,12 @@ def test_wxt_duration_stage_declares_timescale():
         stage.name: WXTPointingPipeline.stage_code_dependencies(None, stage)
         for stage in WXTPointingPipeline.stages
     }
-    duration_names = {p.name for p in deps["duration"]}
-    assert "timescale.py" in duration_names
-    assert "binning.py" in duration_names
+    sources = {path.parts[-2:] for path in code_dependency_files(deps["duration"])}
+    assert {
+        ("timing", "timescale.py"), ("timing", "binning.py"), ("timing", "duration.py"),
+        ("ogip", "xselect.py"), ("ogip", "rebin.py"), ("integrations", "libxselect.py"),
+        ("io", "events.py"), ("io", "lightcurve.py"),
+    } <= sources
 
 
 # =============================================================================
@@ -209,12 +212,21 @@ def test_factory_registry_rejects_non_pipeline():
         register_pipeline("test.manifest_helper")(lambda: None)
 
 
+def test_catalog_requires_explicit_pipeline_support(tmp_path):
+    from jinwu.instruments import Catalog
+
+    config = _Config(pipeline="test.input_only")
+    register_pipeline(config.pipeline)(_Pipeline)
+    with pytest.raises(TypeError, match="does not accept a Catalog"):
+        pipeline(config, Catalog(tmp_path))
+
+
 def test_spectral_stage_tracks_shared_xspec_implementation(tmp_path, monkeypatch):
     from jinwu.workflows import dependencies
 
     monkeypatch.setattr(dependencies, "_PACKAGE", tmp_path)
     fit = tmp_path / "spectral" / "fit.py"
-    io = tmp_path / "ogip" / "io.py"
+    io = tmp_path / "io" / "__init__.py"
     prepare = tmp_path / "integrations" / "xspec" / "prepare.py"
     sources = dependencies.code_dependency_files([fit, io])
     assert prepare in sources
@@ -239,8 +251,9 @@ def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
         )}
         for stage in WXTPointingPipeline.stages
     }
-    assert ("ogip", "bins.py") in sources["duration"]
-    assert ("xspec", "prepare.py") in sources["fit"]
+    assert {("io", "fits.py"), ("ogip", "bins.py"), ("timing", "blocks.py")} <= sources["duration"]
+    assert {("integrations", "heasoft_grouping.py"), ("io", "spectrum.py"),
+            ("io", "response.py"), ("xspec", "prepare.py")} <= sources["fit"]
     assert ("xspec", "prepare.py") not in sources["discover"]
 
 
@@ -259,7 +272,7 @@ def test_plugin_stages_hash_shared_implementation(pipeline_cls, stage_name, expe
 
 def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
     from jinwu import gti, time
-    from jinwu.ogip import operations
+    from jinwu.ogip import selection
     from jinwu.spectral import galactic
 
     sources = {
@@ -267,7 +280,7 @@ def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
         for stage in WXTPointingPipeline.stages
     }
     assert {Path(time.__file__), Path(gti.__file__)} <= sources["duration"]
-    assert {Path(gti.__file__), Path(operations.__file__)} <= sources["t100_spectra"]
+    assert {Path(gti.__file__), Path(selection.__file__)} <= sources["t100_spectra"]
     assert Path(galactic.__file__) in sources["galactic_absorption"]
     assert all("lf" not in p.parts and p.name != "trigger.py" for paths in sources.values() for p in paths)
 

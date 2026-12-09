@@ -14,13 +14,13 @@
    * - 历史入口
      - 当前定义或常用入口
    * - ``core.time``、``core.gti``、``core.units``
-     - :mod:`jinwu.time`、:mod:`jinwu.gti`、:mod:`jinwu.photometry`。事件曝光回退见 :func:`jinwu.ogip.operations.estimate_exposure_from_eventdata`。
+     - :mod:`jinwu.time`、:mod:`jinwu.gti`、:mod:`jinwu.photometry`。事件曝光回退见 :func:`jinwu.ogip.selection.estimate_exposure_from_eventdata`。
    * - ``core.galactic``、``physics.galactic``
      - :mod:`jinwu.spectral.galactic` 提供银河系柱密度查询和缓存。
    * - ``core.io``、``core.data``、``core.datasets``
-     - ``jinwu.ogip.io``、``jinwu.ogip.data``、``jinwu.ogip.datasets``
+     - ``jinwu.io``、``jinwu.ogip.data``、``jinwu.ogip.datasets``
    * - ``core.ops``、``core.timescale``
-     - ``jinwu.ogip.operations``、``jinwu.timing.binning``、``jinwu.timing.timescale``
+     - ``jinwu.ogip.selection``、``jinwu.ogip.spectrum``、``jinwu.timing.binning``、``jinwu.timing.timescale``
    * - ``core.fit.LightcurveFitter``、``core.temporal_fit``
      - ``jinwu.timing.fit.LightcurveFitter``、``jinwu.timing.temporal_fit``
    * - ``core.fit.fit_spectral``、``core.fit.fit_prepared``、``core.spectrum_prep``、``core.bxa_fit``
@@ -47,6 +47,20 @@
    :maxdepth: 1
 
    api/compatibility_modules
+
+数据读写与分箱
+--------------
+
+``jinwu.io`` 是 FITS 产品读写入口。已有 ``jinwu.ogip.io`` 和
+``jinwu.ogip`` 的读写导入仍可用。
+
+``EventData.rebin()`` 现在返回事件表。需要原有的事件转光变行为时，使用
+``jinwu.timing.rebin_events_to_lightcurve(event, binsize)``。
+``extract_curve()`` 仍可作为 ``extract_lightcurve()`` 的别名使用。
+
+``PhaData.rebin()`` 和 ``jinwu.ogip.operations.rebin_pha()`` 已移除。
+谱拟合分组改用 ``PhaData.group()``。如果确实需要改变通道网格，请显式使用
+``jinwu.ftools.ftrbnpha``，并检查新谱与响应的匹配。
 
 旧 pickle 归档
 ---------------

@@ -104,7 +104,7 @@ def expression_to_mask(ev, expr: str) -> np.ndarray:
         else:
             # try to access via column arrays if attributes absent
             try:
-                from jinwu.ogip.operations import _read_column_from_evt
+                from jinwu.io.events import _read_column_from_evt
                 v = _read_column_from_evt(ev.path, name)
                 if v is not None:
                     val = v

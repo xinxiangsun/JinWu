@@ -28,8 +28,17 @@ semantics, rather than preserving the old algorithm as a migration.
 
 ``nmc=0`` 关闭 bootstrap 诊断，不关闭条件 Koshut 误差计算。
 检查具体字段的状态与诊断；不能把这个无 bootstrap 的调用当作完整的不确定度校准。
-分箱迭代背景的独立方法为 ``lc.timescale(...).compute(method='iterbkg')``，
-其输入、误差与窗口语义以 :func:`jinwu.timing.timescale.txx_iterbkg` 为准。
+两个方法都需要对应筛选条件的 EVT。可传入文件路径、来自该文件的事件视图，
+或用 ``event_path`` 和 ``background_event_path`` 为已有光变提供匹配的事件文件。
+文件的选区、能带筛选和时间覆盖须与分析输入一致。
+
+``method="iterbkg"`` 按 ``evt_binsize`` 从源和背景 EVT 生成同一绝对网格的临时 FITS
+光变。各自的 GTI 决定每箱曝光。提供背景时，按 ``alpha`` 和每箱源／背景有效曝光之比
+折算背景计数。若源箱有曝光而对应背景箱无曝光，计算会报出该箱。
+用 ``lightcurve_dir`` 可保留两份重新提取的光变供检查。现有诊断图的原始背景面板
+显示固定 ``alpha`` 缩放的原始 OFF 计数；逐箱曝光折算后的背景见
+``background_model_counts``。
+入口及误差语义见 :func:`jinwu.timing.timescale.txx_iterbkg`。
 
 Method and data contract
 ------------------------

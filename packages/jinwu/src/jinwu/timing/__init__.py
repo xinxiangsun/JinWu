@@ -9,6 +9,7 @@ _EXPORTS = {
     "BinnedLightcurveFit": "temporal_fit",
     "fit_binned_lightcurve": "temporal_fit",
     "rebin_lightcurve": "binning",
+    "rebin_events_to_lightcurve": "binning",
     "bin_bblocks": "binning",
     "txx": "timescale",
     "txx_iterbkg": "timescale",

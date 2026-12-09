@@ -21,7 +21,7 @@ from jinwu.settings import UpperLimitConfig
 from jinwu.ogip.data import EventData, LightcurveData, PhaData, RmfData
 from jinwu.ogip.io import read_evt, read_pha, read_rmf, write_evt, write_pha, write_rmf
 from jinwu.timing.binning import BayesianBlocksBinner, bayesian_blocks_exposure
-from jinwu.ogip.operations import rebin_pha, slice_pha
+from jinwu.ogip.operations import slice_pha
 from jinwu.workflows.products import load_net_lightcurve
 from jinwu.spectral.spectrum_prep import _stage_ancillary_file
 from jinwu.time import Time
@@ -207,14 +207,13 @@ def test_config_replace_and_science_defaults():
     assert instrument("FXT").spectrum.group_min_counts == 3
 
 
-def test_slice_pha_keeps_ebounds_aligned_and_rebinnable():
+def test_slice_pha_keeps_ebounds_aligned():
     channels = np.arange(1, 7)
     pha = PhaData(path=Path("synthetic.pha"), header={}, meta=None, headers_dump=None,
                   channels=channels, counts=np.ones(6), exposure=10,
                   ebounds=(channels, channels.astype(float), channels.astype(float) + 1))
     selected = slice_pha(pha, ch_lo=3, ch_hi=4)
     np.testing.assert_array_equal(selected.ebounds[0], [3, 4])
-    assert len(rebin_pha(selected, factor=2).counts) == 1
 
 
 def test_bayesian_block_bin_membership_conserves_counts(monkeypatch):
@@ -301,25 +300,6 @@ def test_bayesian_blocks_binner_preserves_single_exposure_bin():
     assert binner.last_edges == pytest.approx([10.0, 12.0])
 
 
-def test_rebin_pha_factor_arguments_are_explicit():
-    channels = np.arange(1, 5)
-    counts = np.array([1.0, 2.0, 3.0, 4.0])
-    pha = PhaData(
-        path=Path("grouped.pha"), channels=channels, counts=counts,
-        stat_err=np.sqrt(counts), exposure=10.0,
-        grouping=np.array([1, -1, 1, -1]), header={}, meta={},
-        headers_dump={}, columns=("CHANNEL", "COUNTS"),
-    )
-
-    assert len(rebin_pha(pha).counts) == 2
-    assert rebin_pha(pha, factor=1) is pha
-    for factor in (0, -1, 1.5, True):
-        with pytest.raises(ValueError):
-            rebin_pha(pha, factor=factor)
-    with pytest.raises(ValueError, match="互斥"):
-        rebin_pha(pha, factor=2, min_counts=4)
-
-
 def _min_counts_pha() -> PhaData:
     channels = np.arange(1, 7)
     counts = np.array([2.0, 3.0, 4.0, 1.0, 1.0, 1.0])
@@ -355,69 +335,39 @@ def test_ftgrouppha_keeps_incomplete_tail_channels_separate():
     np.testing.assert_array_equal(grouped.quality, [2, 2, 2, 2, 2, 2])
 
 
-def test_rebin_pha_min_counts_preserves_error_and_ebounds_aggregation():
+@pytest.mark.heasoft
+def test_pha_group_uses_current_channels_and_preserves_in_memory_values(tmp_path):
+    import shutil
+
+    if not shutil.which("ftgrouppha"):
+        pytest.skip("Set up HEASoft to test PHA grouping")
+    path = tmp_path / "full.pha"
     pha = _min_counts_pha()
+    pha.header["POISSERR"] = False
+    write_pha(pha, path)
+    original = path.read_bytes()
 
-    grouped = rebin_pha(pha, min_counts=5)
+    class CustomPha(PhaData):
+        pass
 
-    np.testing.assert_array_equal(grouped.channels, [1, 3, 5, 6])
-    np.testing.assert_allclose(grouped.counts, [5.0, 5.0, 1.0, 1.0])
-    np.testing.assert_allclose(grouped.stat_err, [np.sqrt(1.0**2 + 2.0**2), np.sqrt(3.0**2 + 4.0**2), 5.0, 6.0])
-    np.testing.assert_array_equal(grouped.quality, [1, 0, 3, 2])
-    np.testing.assert_array_equal(grouped.ebounds[0], [1, 3, 5, 6])
-    np.testing.assert_allclose(grouped.ebounds[1], [1.0, 3.0, 5.0, 6.0])
-    np.testing.assert_allclose(grouped.ebounds[2], [3.0, 5.0, 6.0, 7.0])
+    from jinwu.io.spectrum import read_spectrum
 
-
-_REAL_PHA_PATHS = (
-    "local_private/ta_pipeline/validation/ta_ep260119a_20261017/wxt/obs000/spectra/t90/ep11900560514_wxtCMOS48_EP260119a_t90_full_src_spec.pha",
-    "local_private/ta_pipeline/validation/ta_ep260119a_20261017/wxt/obs000/spectra/t90/ep11900560514_wxtCMOS48_EP260119a_t90_full_bkg_spec.pha",
-    "local_private/docker_validation/fxt_input_fxtchain/fxt_a_06800001128_ff_01_po_src_3cc.pha",
-    "local_private/docker_validation/fxt_input_fxtchain/fxt_a_06800001128_ff_01_po_bkg_3cc.pha",
-    "local_private/gecam_analysis_20261104/spectral_core_validation_20261110/GRD17_high/source.pha",
-    "local_private/gecam_analysis_20261104/spectral_core_validation_20261110/GRD17_high/background.pha",
-)
-
-
-@pytest.mark.real_data
-@pytest.mark.parametrize("relative_path", _REAL_PHA_PATHS)
-@pytest.mark.parametrize("min_counts", (1, 3, 5, 20, 100))
-def test_rebin_pha_min_counts_matches_ftgrouppha_on_real_spectra(relative_path, min_counts):
-    path = Path(__file__).resolve().parents[1] / relative_path
-    if not path.is_file():
-        pytest.skip(f"real PHA fixture unavailable: {relative_path}")
-    pha = read_pha(path)
-
-    expected = group_min_counts_python(pha, min_counts=min_counts)
-    actual = rebin_pha(pha, min_counts=min_counts)
-
-    np.testing.assert_array_equal(actual.channels, expected.channels)
-    np.testing.assert_array_equal(actual.counts, expected.counts)
-    np.testing.assert_array_equal(actual.quality, expected.quality)
-    np.testing.assert_allclose(expected.stat_err, np.sqrt(expected.counts), rtol=0, atol=0)
-
-    from jinwu.ftools.grppha import compute_grouping_by_min_counts, _group_flags_to_ids
-
-    gid_arr = _group_flags_to_ids(compute_grouping_by_min_counts(pha.counts, min_counts))
-    gids = np.unique(gid_arr[gid_arr > 0])
-    if pha.stat_err is None:
-        expected_error = np.sqrt(expected.counts)
-    else:
-        input_error = np.asarray(pha.stat_err, dtype=float)
-        expected_error = np.asarray([
-            np.sqrt(np.sum(input_error[gid_arr == gid] ** 2)) for gid in gids
-        ])
-    np.testing.assert_allclose(actual.stat_err, expected_error, rtol=0, atol=0)
-
-    if pha.ebounds is None:
-        assert expected.ebounds is None
-        assert actual.ebounds is None
-    else:
-        assert expected.ebounds is pha.ebounds
-        _eb_channels, e_lo, e_hi = pha.ebounds
-        np.testing.assert_array_equal(actual.ebounds[0], expected.channels)
-        np.testing.assert_allclose(actual.ebounds[1], [np.min(e_lo[gid_arr == gid]) for gid in gids], rtol=0, atol=0)
-        np.testing.assert_allclose(actual.ebounds[2], [np.max(e_hi[gid_arr == gid]) for gid in gids], rtol=0, atol=0)
+    current = read_spectrum(path, CustomPha).slice(ch_lo=1, ch_hi=4)
+    current.counts[:] = [7.0, 4.0, 2.0, 3.0]
+    current.stat_err[0] = 1.23456789012345
+    grouped = current.group("min", 5)
+    assert isinstance(grouped, CustomPha)
+    np.testing.assert_array_equal(grouped.channels, current.channels)
+    np.testing.assert_array_equal(grouped.counts, current.counts)
+    np.testing.assert_array_equal(grouped.stat_err, current.stat_err)
+    np.testing.assert_array_equal(grouped.grouping, [1, 1, -1, 1])
+    np.testing.assert_array_equal(grouped.quality, [0, 1, 0, 2])
+    for actual, expected in zip(grouped.ebounds, current.ebounds):
+        np.testing.assert_array_equal(actual, expected)
+    assert path.read_bytes() == original
+    assert not hasattr(current, "rebin")
+    with pytest.raises(ValueError, match="ftrbnpha"):
+        current.group_python(min_counts=5, rebin=True)
 
 
 def test_gbm_effective_time_uses_full_windows(tmp_path, monkeypatch):
@@ -484,6 +434,54 @@ def test_rmf_first_channel_keyword_follows_actual_column(tmp_path):
         assert mat.columns.names[2] == "F_CHAN"
         assert mat.header["TLMIN3"] == 1
         assert "TLMIN4" not in mat.header
+
+
+def test_ogip_preparation_uses_full_response_once(tmp_path):
+    from jinwu.spectral.spectrum_prep import prepare_ogip_spectrum
+
+    source, response, series = (tmp_path / name for name in ("source.pha", "matrix.rsp", "series.rsp"))
+    pha = _min_counts_pha()
+    write_pha(pha, source)
+    region = fits.BinTableHDU.from_columns([
+        fits.Column(name="X", format="PE()", array=[[10.0, 12.0]]),
+    ], name="REGION")
+    with fits.open(source, mode="append") as hdus:
+        hdus.append(region)
+    channels, lower, upper = pha.ebounds
+    matrix = fits.BinTableHDU.from_columns([
+        fits.Column(name="ENERG_LO", format="E", unit="keV", array=[1.0]),
+        fits.Column(name="ENERG_HI", format="E", unit="keV", array=[7.0]),
+        fits.Column(name="N_GRP", format="I", array=[1]),
+        fits.Column(name="F_CHAN", format="I", array=[1]),
+        fits.Column(name="N_CHAN", format="I", array=[6]),
+        fits.Column(name="MATRIX", format="6E", unit="cm2", array=[[10.0] * 6]),
+    ], name="MATRIX")
+    matrix.header.update(HDUCLAS3="FULL", DETCHANS=6, TLMIN4=1)
+    ebounds = fits.BinTableHDU.from_columns([
+        fits.Column(name="CHANNEL", format="J", array=channels),
+        fits.Column(name="E_MIN", format="E", unit="keV", array=lower),
+        fits.Column(name="E_MAX", format="E", unit="keV", array=upper),
+    ], name="EBOUNDS")
+    primary = fits.PrimaryHDU()
+    primary.header["DRM_NUM"] = 2
+    fits.HDUList([primary, matrix, ebounds]).writeto(response)
+    fits.HDUList([primary, matrix, ebounds, matrix.copy()]).writeto(series)
+    output = tmp_path / "prepared"
+    settings = dict(outdir=output, instrument="TEST", energy_range=[1.0, 7.0] * u.keV, source_poisson=True)
+    arf = tmp_path / "separate.arf"
+    fits.PrimaryHDU().writeto(arf)
+    with pytest.raises(ValueError, match="already includes effective area"):
+        prepare_ogip_spectrum(source, response=response, arf=arf, **settings)
+    with pytest.raises(ValueError, match="Select a single response"):
+        prepare_ogip_spectrum(source, response=series, **settings)
+    assert not output.exists()
+
+    prepared = prepare_ogip_spectrum(source, response=response, **settings)
+    assert prepared.arf is None
+    assert prepared.rmf.read_bytes() == response.read_bytes()
+    with fits.open(prepared.grouped_pha, checksum=True) as hdus:
+        assert hdus["SPECTRUM"].header["ANCRFILE"] == "NONE"
+        np.testing.assert_array_equal(hdus["REGION"].data["X"][0], [10.0, 12.0])
 
 
 def test_rmf_ebounds_without_accessing_matrix_data(tmp_path, monkeypatch):
@@ -1066,3 +1064,307 @@ def test_upper_limit_config_roundtrips_through_pickle():
     restored = pickle.loads(pickle.dumps(UpperLimitConfig()))
     assert isinstance(restored, UpperLimitConfig)
     assert type(restored.upper_confidence_sigma) is _DerivedAliasFloat
+
+
+def _jinwu_source_imports(module):
+    import ast
+    from importlib.util import resolve_name
+
+    source_root = Path(__file__).resolve().parents[1] / "packages/jinwu/src/jinwu"
+
+    path = source_root.joinpath(*module.split(".")).with_suffix(".py")
+    package = "jinwu." + module.rpartition(".")[0]
+    targets = set()
+    for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"), filename=str(path))):
+        if isinstance(node, ast.Import):
+            targets.update(alias.name for alias in node.names)
+        elif isinstance(node, ast.ImportFrom):
+            origin = resolve_name("." * node.level + (node.module or ""), package)
+            targets.add(origin)
+            targets.update(f"{origin}.{alias.name}" for alias in node.names)
+    return targets
+
+
+def test_ogip_rendering_keeps_one_way_imports():
+    render_module = "jinwu.plotting.libogip"
+    public_module = "jinwu.plotting.plot"
+    assert render_module in _jinwu_source_imports("plotting.plot")
+    for caller in ("timing.duration", "ogip.lightcurve", "ogip.spectrum", "ogip.datasets"):
+        targets = _jinwu_source_imports(caller)
+        assert render_module in targets, caller
+        assert public_module not in targets, caller
+
+    forbidden = {"jinwu.ogip", "jinwu.ogip.data", "jinwu.ogip.io", public_module}
+    assert not forbidden.intersection(_jinwu_source_imports("plotting.libogip"))
+
+
+def test_lightcurve_binning_keeps_shared_implementation_below_its_callers():
+    implementation = "jinwu.ogip.bins"
+    public_module = "jinwu.timing.binning"
+    for caller in ("ogip.rebin", "ogip.lightcurve", "ogip.datasets", "timing.timescale"):
+        targets = _jinwu_source_imports(caller)
+        assert implementation in targets, caller
+        assert public_module not in targets, caller
+
+    forbidden = {"jinwu.ogip.data", "jinwu.ogip.events", "jinwu.io", public_module}
+    for module in ("ogip.bins", "timing.blocks", "timing.timescale"):
+        assert not forbidden.intersection(_jinwu_source_imports(module)), module
+
+    timescale_targets = _jinwu_source_imports("timing.timescale")
+    assert {"jinwu.io.fits", "jinwu.io.lightcurve", "jinwu.ogip.rebin",
+            "jinwu.timing.blocks"} <= timescale_targets
+    assert "jinwu.ogip.extract" in _jinwu_source_imports("ogip.events")
+    assert "jinwu.integrations.libxselect" in _jinwu_source_imports("ogip.extract")
+
+
+def test_ogip_models_use_shared_writers_without_adapter_back_edges():
+    models = {
+        "ogip.events": "io.events",
+        "ogip.lightcurve": "io.lightcurve",
+        "ogip.spectrum": "io.spectrum",
+    }
+    forbidden = {"jinwu.ogip.data", "jinwu.io", "jinwu.io.api", "jinwu.integrations.xselect"}
+    forbidden.update("jinwu." + model for model in models)
+    for model, fits_io in models.items():
+        assert "jinwu." + fits_io in _jinwu_source_imports(model)
+    for module in (*models.values(), "io.fits", "io.product", "io.response"):
+        assert not forbidden.intersection(_jinwu_source_imports(module)), module
+
+    assert "jinwu.integrations.xselect" not in _jinwu_source_imports("ogip.events")
+    assert "jinwu.ogip.events" in _jinwu_source_imports("integrations.xselect")
+
+
+def test_ogip_filtered_event_writer_preserves_row_metadata_and_time(tmp_path):
+    from jinwu.ogip import read_evt, write_evt
+    from jinwu.ogip.selection import filter_energy
+
+    payload = np.empty(3, dtype=object)
+    payload[:] = [np.array([1]), np.array([2, 3]), np.array([4, 5, 6])]
+    original = EventData(
+        path=tmp_path / 'source.evt',
+        header={'TELESCOP': 'EP', 'TIMESYS': 'TT', 'TIMEUNIT': 's',
+                'MJDREFI': 51910, 'MJDREFF': 0.25,
+                'TTYPE1': 'TIME', 'TTYPE2': 'AMP', 'TUNIT2': 'adu',
+                'TTYPE3': 'PAYLOAD', 'TFORM3': 'PJ()'},
+        meta=None, headers_dump=None, timezero=100.,
+        time=np.array([0., 2., 4.]), pi=np.array([3, 7, 7]),
+        raw_columns={'TIME': np.array([12., 14., 16.]), 'AMP': np.array([12, 31, 42]),
+                     'PAYLOAD': payload},
+        gti_start=np.array([0., 3.]), gti_stop=np.array([2.5, 5.]),
+    )
+    filtered = filter_energy(original.slice(tmin=1.), pi_min=7)
+    direct = write_evt(filtered, tmp_path / 'direct.evt')
+    method = filtered.save(tmp_path / 'method.evt')
+    for output in (direct, method):
+        result = read_evt(output)
+        np.testing.assert_array_equal(result.raw_columns['AMP'], [31, 42])
+        assert [row.tolist() for row in result.raw_columns['PAYLOAD']] == [[2, 3], [4, 5, 6]]
+        np.testing.assert_array_equal(result.absolute_time, [102., 104.])
+        np.testing.assert_array_equal(result.timezero + result.gti_start, [100., 103.])
+        np.testing.assert_array_equal(result.timezero + result.gti_stop, [102.5, 105.])
+        assert result.meta.timesys == 'TT'
+        assert result.meta.mjdref == 51910.25
+        with fits.open(output) as hdus:
+            assert hdus['EVENTS'].columns['AMP'].unit == 'adu'
+
+    empty = filtered.slice(tmin=5.)
+    reread = read_evt(write_evt(empty, tmp_path / 'empty.evt'))
+    assert len(reread.time) == 0
+    assert reread.raw_columns['AMP'].size == reread.raw_columns['PAYLOAD'].size == 0
+    np.testing.assert_array_equal(reread.timezero + reread.gti_start, [100., 103.])
+    np.testing.assert_array_equal(original.raw_columns['AMP'], [12, 31, 42])
+
+
+def test_ogip_lightcurve_writer_retains_clock_and_legacy_value_columns(tmp_path):
+    from jinwu.integrations.xselect import write_curve
+    from jinwu.ogip.io import read_lc, write_lc
+
+    lc = LightcurveData(
+        path=tmp_path / 'source.lc', header={'TIMESYS': 'TT', 'MJDREFI': 51910, 'MJDREFF': 0.25},
+        meta=None, headers_dump=None, timezero=100.,
+        time=np.array([2.5, 3.5]),
+        value=np.array([4., 9.]), error=np.array([2., 3.]),
+        bin_lo=np.array([2., 3.]), bin_hi=np.array([3., 4.]), dt=1.,
+        fracexp=np.array([0.5, 1.]), quality=np.array([0, 1]),
+        gti_start=np.array([2.5]), gti_stop=np.array([4.]), exposure=1.5,
+    )
+    for i, writer in enumerate((write_lc, write_curve)):
+        result = read_lc(writer(lc, tmp_path / f'output-{i}.lc'))
+        np.testing.assert_array_equal(result.counts, [4., 9.])
+        np.testing.assert_array_equal(result.counts_err, [2., 3.])
+        np.testing.assert_array_equal(result.fracexp, [0.5, 1.])
+        np.testing.assert_array_equal(result.quality, [0, 1])
+        np.testing.assert_array_equal(result.timezero + result.time, [102.5, 103.5])
+        np.testing.assert_array_equal(result.timezero + result.bin_lo, [102., 103.])
+        np.testing.assert_array_equal(result.timezero + result.bin_hi, [103., 104.])
+        np.testing.assert_array_equal(result.timezero + result.gti_start, [102.5])
+        np.testing.assert_array_equal(result.timezero + result.gti_stop, [104.])
+        assert result.exposure == 1.5
+        assert result.meta.timesys == 'TT'
+        assert result.meta.mjdref == 51910.25
+
+
+def test_legacy_ogip_class_paths_resolve_to_same_objects():
+    import pickle
+
+    from jinwu.integrations import xselect
+    from jinwu.ogip import data, events, lightcurve, response, spectrum
+    from jinwu.timing.duration import DurationAnalyzer
+
+    assert data.EventData is events.EventData
+    assert data.timescale is events.timescale is DurationAnalyzer
+    assert pickle.loads(b"cjinwu.ogip.data\ntimescale\n.") is DurationAnalyzer
+    assert pickle.loads(b"cjinwu.ogip.events\ntimescale\n.") is DurationAnalyzer
+    assert data.LightcurveData is lightcurve.LightcurveData
+    assert data.PhaData is spectrum.PhaData
+    assert data.RmfData is response.RmfData
+    assert data.ArfData is response.ArfData
+    assert xselect.XSelectSession is events.XSelectSession
+    assert pickle.loads(b"cjinwu.ogip.data\nEventData\n.") is events.EventData
+    assert pickle.loads(b"cjinwu.integrations.xselect\nXSelectSession\n.") is events.XSelectSession
+
+
+def test_event_session_and_energy_runtime_type_hints():
+    from dataclasses import fields
+    from typing import Any, get_type_hints
+
+    from jinwu.integrations.xselect import XSelectSession
+    from jinwu.ogip.base import EventDataBase
+    from jinwu.timing.duration import DurationAnalyzer
+
+    session_field = next(f for f in fields(EventDataBase) if f.name == "_xselect_session")
+    assert (session_field.default, session_field.init, session_field.repr, session_field.compare) == (None, False, False, False)
+    assert EventData._xselect_session is EventDataBase._xselect_session
+    assert get_type_hints(EventDataBase)["_xselect_session"] is Any
+    assert get_type_hints(EventData)["_xselect_session"] == XSelectSession | None
+    assert get_type_hints(EventData.xselect)["return"] is XSelectSession
+    assert get_type_hints(EventData.timescale)["return"] is DurationAnalyzer
+    assert get_type_hints(EventData.get_energy)["rmf"] == RmfData | None
+
+    assert "jinwu.integrations.xselect" not in _jinwu_source_imports("ogip.base")
+
+
+def test_ogip_rsp2_classifies_hdus_and_roundtrips_gbm_channel_origin(tmp_path):
+    from astropy import units as u
+
+    from jinwu.ogip import Rsp2Data, read_rsp, read_rsp2, readfits, writefits
+
+    primary = fits.PrimaryHDU()
+    primary.header.update({'INSTRUME': 'GBM', 'DRM_NUM': 1, 'TIMESYS': 'TT', 'TIMEUNIT': 's',
+                           'MJDREFI': 51910, 'MJDREFF': 0.00074287037})
+    bounds = fits.BinTableHDU.from_columns([
+        fits.Column(name='CHANNEL', format='J', array=[0, 1, 2]),
+        fits.Column(name='E_MIN', format='E', unit='keV', array=[1, 2, 3]),
+        fits.Column(name='E_MAX', format='E', unit='keV', array=[2, 3, 4]),
+    ], name='EBOUNDS')
+    bounds.header['TLMIN1'] = 0
+    matrices = []
+    for i, name in enumerate(('MATRIX', 'SPECRESP MATRIX')):
+        matrix = fits.BinTableHDU.from_columns([
+            fits.Column(name='ENERG_LO', format='E', unit='eV', array=[1000, 2000]),
+            fits.Column(name='ENERG_HI', format='E', unit='eV', array=[2000, 3000]),
+            fits.Column(name='N_GRP', format='J', array=[1, 1]),
+            fits.Column(name='F_CHAN', format='2J', array=[[2, 0], [3, 0]]),
+            fits.Column(name='N_CHAN', format='2J', array=[[1, 0], [1, 0]]),
+            fits.Column(name='MATRIX', format='2E', unit='m**2', array=[[i + 1, 0], [2, 0]]),
+        ], name=name)
+        matrix.header.update({'TSTART': i * 10., 'TSTOP': (i + 1) * 10., 'DETCHANS': 3})
+        matrices.append(matrix)
+    source = tmp_path / 'mislabeled.rsp'
+    fits.HDUList([primary, bounds, *matrices]).writeto(source)
+
+    series = readfits(source)
+    assert isinstance(series, Rsp2Data)
+    assert len(series) == 2 and series[0].tlmin == 0 and series[0].f_chan_origin == 1
+    np.testing.assert_array_equal(series[0].energ_lo, [1, 2])
+    np.testing.assert_array_equal(series[0].dense_matrix, [[0, 10_000, 0], [0, 0, 20_000]])
+    np.testing.assert_array_equal(
+        series[0].fold([2, 3] * u.ph / (u.cm**2 * u.s)).to_value(u.ct / u.s),
+        [0, 20_000, 60_000],
+    )
+    with pytest.raises(ValueError, match='found 2 MATRIX extensions'):
+        read_rsp(source)
+    with pytest.raises(ValueError, match='found 2 MATRIX extensions'):
+        read_rmf(source, read_matrix=False)
+
+    output = writefits(series, tmp_path / 'response.rsp2.gz')
+    written = read_rsp2(output)
+    np.testing.assert_array_equal(written.tstart, [0, 10])
+    np.testing.assert_array_equal(written.tstop, [10, 20])
+    assert written.meta.timesys == 'TT'
+    assert written.meta.mjdref == series.meta.mjdref
+    for before, after in zip(series, written):
+        np.testing.assert_array_equal(before.channel, after.channel)
+        np.testing.assert_array_equal(before.dense_matrix, after.dense_matrix)
+    with fits.open(output) as hdul:
+        assert hdul[0].header['DRM_NUM'] == 2
+        assert hdul[2].header['HDUCLAS3'] == 'FULL'
+        assert hdul[2].header['TLMIN4'] == 1
+        assert hdul[1].header['TLMIN1'] == 0
+
+    # A single physical matrix remains a single response even with DRM_NUM=7.
+    primary.header['DRM_NUM'] = 7
+    single = tmp_path / 'single.rsp2'
+    fits.HDUList([primary, bounds, matrices[0]]).writeto(single)
+    assert readfits(single).kind == 'rsp'
+    assert not read_rsp(single, read_matrix=False).matrix_loaded
+    assert isinstance(read_rmf(single), RmfData)
+
+    matrices[0].header['HDUCLAS3'] = 'REDIST'
+    conflicting = tmp_path / 'conflicting.rsp'
+    fits.HDUList([primary, bounds, matrices[0]]).writeto(conflicting)
+    with pytest.raises(ValueError, match='conflicts'):
+        read_rsp(conflicting)
+
+    del matrices[0].header['HDUCLAS3']
+    matrices[0].columns['MATRIX'].unit = None
+    if 'TUNIT6' in matrices[0].header:
+        del matrices[0].header['TUNIT6']
+    legacy = tmp_path / 'legacy.rsp'
+    fits.HDUList([primary, bounds, matrices[0]]).writeto(legacy)
+    assert isinstance(readfits(legacy), RmfData)
+    with pytest.raises(ValueError, match='not identified as a full response'):
+        read_rsp(legacy)
+
+
+def test_ogip_single_rsp_fold_roundtrip_and_sparse_validation(tmp_path):
+    from dataclasses import replace
+
+    from astropy import units as u
+
+    from jinwu.ogip import RspData, read_rsp, write_rsp
+
+    rsp = RspData(
+        path=tmp_path,
+        header={'HDUCLAS3': 'FULL'},
+        meta=None,
+        headers_dump=None,
+        energ_lo=np.array([1., 2.]),
+        energ_hi=np.array([2., 3.]),
+        matrix=np.array([[0., 2.5, 0.], [0., 0., 20.]]),
+        channel=np.array([1, 2, 3]),
+        e_min=np.arange(1., 4.),
+        e_max=np.arange(2., 5.),
+        tlmin=1,
+        det_chans=3,
+    )
+    roundtrip = read_rsp(write_rsp(rsp, tmp_path / 'response.rsp'))
+    np.testing.assert_array_equal(roundtrip.dense_matrix, rsp.matrix)
+    np.testing.assert_array_equal(
+        roundtrip.fold([2, 3] * u.ph / (u.cm**2 * u.s)).to_value(u.ct / u.s),
+        [0, 5, 60],
+    )
+
+    with pytest.raises(u.UnitConversionError):
+        rsp.fold(np.ones(2) * u.ph / u.cm**2 / u.s / u.keV)
+    with pytest.raises(ValueError, match='one value per incident-energy'):
+        rsp.fold(np.ones(3) * u.ph / u.cm**2 / u.s)
+
+    overlap = replace(rsp, n_grp=np.array([2, 1]), f_chan=np.array([[1, 2], [1, 0]]),
+                      n_chan=np.array([[2, 1], [1, 0]]), matrix=np.ones((2, 3)))
+    with pytest.raises(ValueError, match='overlapping or invalid channel group'):
+        overlap.rebuild_dense()
+    short = replace(rsp, n_grp=np.array([1, 1]), f_chan=np.array([1, 1]),
+                    n_chan=np.array([2, 1]), matrix=np.array([1, 1]))
+    with pytest.raises(ValueError, match='payload too short'):
+        short.rebuild_dense()

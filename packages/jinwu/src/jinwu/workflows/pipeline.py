@@ -15,6 +15,7 @@ import re
 import tempfile
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Iterator, Mapping, Protocol, TypeVar
 
+from jinwu.instruments.base import Catalog
 from jinwu.utils.provenance import jsonable as _jsonable
 from jinwu.workflows.dependencies import code_dependency_files
 
@@ -208,15 +209,14 @@ def _discover_pipelines(key: str) -> None:
             ) from exc
 
 
-def pipeline(config: PipelineConfigProtocol, input_data: PipelineInput, **kwargs):
+def pipeline(config: PipelineConfigProtocol, input_data: PipelineInput | Catalog, **kwargs):
     """按配置构造流水线 / Instantiate the pipeline selected by configuration.
 
-    config 须提供 name、pipeline、execution；input_data 为 PipelineInput。
-    kwargs 传给注册类构造器。未配置或未注册时抛 ValueError，按需发现
-    仪器插件。返回具体流水线实例；不会调用 run，也不创建科学产物。
-    Require config.name/pipeline/execution and PipelineInput. Forward kwargs to
-    the registered constructor, discovering plugins lazily. Missing/unknown keys
-    raise ValueError. Return the concrete instance without running stages."""
+    PipelineInput 与 kwargs 传给注册类的构造器。若传入 scan() 返回的 Catalog，
+    调用对应流水线的 from_catalog()，同时转交本次运行的参数。此函数不运行阶段。
+    Pass a PipelineInput and kwargs to the registered constructor. For a scanned
+    Catalog, use the selected pipeline's from_catalog() with the run parameters.
+    Discover plugins lazily and return the instance without running stages."""
     if not config.pipeline:
         raise ValueError(f"Instrument {config.name} has no pipeline configured")
     key = config.pipeline.strip().lower()
@@ -232,6 +232,11 @@ def pipeline(config: PipelineConfigProtocol, input_data: PipelineInput, **kwargs
             "entry points; install the matching instrument package "
             "(e.g. `pip install jinwu-ep`)."
         ) from exc
+    if isinstance(input_data, Catalog):
+        from_catalog = getattr(cls, "from_catalog", None)
+        if not callable(from_catalog):
+            raise TypeError(f"Pipeline {key!r} does not accept a Catalog; supply its PipelineInput")
+        return from_catalog(input_data, config=config, **kwargs)
     return cls(input_data, config=config, **kwargs)
 
 

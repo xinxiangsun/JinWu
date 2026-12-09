@@ -19,7 +19,7 @@ from jinwu.ogip.base import LightcurveDataBase, PhaBase
 from .bins import _lc_to_counts, _infer_bin_geometry
 
 if TYPE_CHECKING:
-    from jinwu.ogip.data import LightcurveData, PhaData
+    from .spectrum import PhaData
 
 __all__ = [
     "LightcurveDataset",
@@ -173,7 +173,7 @@ class LightcurveDataset:
             每条曲线的颜色
         其他参数传递给 plot_lightcurve
 
-        Delegate values/units and kwargs to core.plot.plot_lightcurve. A single
+        Delegate values/units and kwargs to the lightcurve renderer. A single
         curve returns that plotting result; several curves return one overlay
         Axes or an array of shared-x Axes. Auto uses separate panels above three
         curves. Multi-panel mode creates a new figure even if ax was supplied.
@@ -181,14 +181,14 @@ class LightcurveDataset:
         数值与单位解释交由 plot_lightcurve；多曲线返回叠加 Axes 或子图数组。
         auto 在超过三条曲线时创建多面板；多面板不复用传入的 ax，不自动保存。
         """
-        from jinwu.plotting.plot import plot_lightcurve
+        from jinwu.plotting.libogip import _render_lightcurve
         import matplotlib.pyplot as plt
 
         # 单条曲线：直接绘制
         if len(self.data) == 1:
             label = self.labels[0] if self.labels else None
             color = colors[0] if colors else None
-            return plot_lightcurve(
+            return _render_lightcurve(
                 self.data[0], ax=ax, ykind=ykind, multiband=multiband,
                 color=color, label=label, title=title, grid=grid, **kwargs
             )
@@ -202,7 +202,7 @@ class LightcurveDataset:
             for i, lc in enumerate(self.data):
                 label = self.labels[i] if self.labels else None
                 color = colors[i] if colors else None
-                plot_lightcurve(lc, ax=axes[i], ykind=ykind, color=color, label=label, grid=grid, **kwargs)
+                _render_lightcurve(lc, ax=axes[i], ykind=ykind, color=color, label=label, grid=grid, **kwargs)
             if title:
                 fig.suptitle(title)
             return axes
@@ -213,7 +213,7 @@ class LightcurveDataset:
             for i, lc in enumerate(self.data):
                 label = self.labels[i] if self.labels else None
                 color = colors[i] if colors else None
-                plot_lightcurve(lc, ax=ax, ykind=ykind, color=color, label=label, grid=grid, **kwargs)
+                _render_lightcurve(lc, ax=ax, ykind=ykind, color=color, label=label, grid=grid, **kwargs)
             if title:
                 ax.set_title(title)
             if self.labels:
@@ -425,9 +425,9 @@ def netdata(
         if np.any(membership >= src_hi.size) or np.any(bkg_hi > src_hi[membership] + 1e-7):
             raise ValueError("Cannot align source/background: background bins cross source edges")
 
-        from jinwu.timing.binning import rebin_lightcurve
+        from jinwu.ogip.rebin import _rebin_lightcurve
 
-        bkg_aligned = rebin_lightcurve(
+        bkg_aligned = _rebin_lightcurve(
             bkg_lc, binsize=binsize, method='auto',
             align_ref=float(src_lo[0]) if src_lo.size else None
         )

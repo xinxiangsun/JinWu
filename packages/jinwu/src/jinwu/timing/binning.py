@@ -2,18 +2,32 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Literal, Optional, Sequence, TYPE_CHECKING
 import warnings
 
 import numpy as np
 from astropy.stats import bayesian_blocks
 
-from jinwu import gti as gtimod
+from jinwu.ogip import data as _data
+from jinwu.ogip.bins import (
+    _effective_exposure_from_lc,
+    _infer_bin_geometry,
+    _lc_to_counts,
+    _positive_scalar_or_none,
+    _project_by_overlap,
+    _require_finite_projection,
+    _resolve_alpha_for_src_bkg,
+)
+from jinwu.ogip.lightcurve import _slice_lightcurve
+from jinwu.ogip.rebin import RebinBackend
 from jinwu.statistics.significance import li_ma_snr
 from jinwu.time import Time, TimeDelta
 
+from .blocks import _bayesian_blocks_exposure
+
 if TYPE_CHECKING:
-    from jinwu.ogip.data import EventData, LightcurveData
+    from jinwu.ogip.data import LightcurveData
 
 __all__ = [
     "slice_lightcurve",
@@ -26,46 +40,9 @@ __all__ = [
 ]
 
 
-from jinwu.ogip.bins import _effective_exposure_from_lc, _infer_bin_geometry, _lc_to_counts
-
-
 def positive_scalar_or_none(v: object) -> Optional[float]:
     """Return the finite positive median of a scalar/array, else ``None``."""
-    if v is None:
-        return None
-    try:
-        arr = np.asarray(v, dtype=float).reshape(-1)
-    except Exception:
-        return None
-    if arr.size == 0:
-        return None
-    val = float(np.nanmedian(arr))
-    if (not np.isfinite(val)) or val <= 0.0:
-        return None
-    return val
-
-
-def _project_by_overlap(
-    src_left: np.ndarray,
-    src_right: np.ndarray,
-    src_values: np.ndarray,
-    tgt_left: np.ndarray,
-    tgt_right: np.ndarray,
-    *,
-    power: float = 1.0,
-) -> np.ndarray:
-    """Project source-bin values onto target bins by overlap fraction."""
-    out = np.zeros(tgt_left.shape[0], dtype=float)
-    for i in range(tgt_left.shape[0]):
-        a = float(tgt_left[i])
-        b = float(tgt_right[i])
-        overlap = np.minimum(src_right, b) - np.maximum(src_left, a)
-        mask = overlap > 0.0
-        if not np.any(mask):
-            continue
-        width = np.maximum(src_right[mask] - src_left[mask], 1e-12)
-        out[i] = float(np.sum(src_values[mask] * ((overlap[mask] / width) ** power)))
-    return out
+    return _positive_scalar_or_none(v)
 
 
 def _infer_binning_kind(width: np.ndarray) -> Literal['uniform', 'variable', 'unknown']:
@@ -88,10 +65,10 @@ def _ensure_lc_columns(columns: Optional[tuple[str, ...]], *, is_rate: bool) -> 
 
 
 def slice_lightcurve(
-    lc: 'LightcurveData',
+    lc: _data.LightcurveData,
     tmin: Optional[float | Time | TimeDelta] = None,
     tmax: Optional[float | Time | TimeDelta] = None,
-) -> 'LightcurveData':
+) -> _data.LightcurveData:
     """按时间范围筛选光变曲线，返回新实例。
 
     参数
@@ -104,496 +81,47 @@ def slice_lightcurve(
     English
     Filter lightcurve by time range [tmin, tmax]; returns new instance.
     """
-    if lc.time is None:
-        raise ValueError("Lightcurve time array is None; cannot slice.")
-
-    # 统一将时间轴转换为相对秒，便于混合类型比较。
-    anchor_timezero_obj = getattr(lc, 'timezero_obj', None)
-    time_data = lc.time
-    if isinstance(time_data, Time):
-        if anchor_timezero_obj is None:
-            if time_data.size == 0:
-                raise ValueError("Cannot infer anchor for Time axis because it is empty and timezero_obj is missing.")
-            anchor_timezero_obj = time_data[0]
-        time_seconds = (time_data - anchor_timezero_obj).to_value('sec')
-    elif isinstance(time_data, TimeDelta):
-        time_seconds = time_data.to_value('sec')
-    else:
-        time_seconds = np.asarray(time_data, dtype=float)
-
-    def _bound_to_seconds(bound: Optional[float | Time | TimeDelta]) -> Optional[float]:
-        if bound is None:
-            return None
-        if isinstance(bound, Time):
-            if anchor_timezero_obj is None:
-                raise ValueError("tmin/tmax given as Time requires lc.timezero_obj or a Time axis anchor.")
-            return float((bound - anchor_timezero_obj).to_value('sec'))
-        if isinstance(bound, TimeDelta):
-            return float(bound.to_value('sec'))
-        return float(bound)
-
-    tmin_sec = _bound_to_seconds(tmin)
-    tmax_sec = _bound_to_seconds(tmax)
-
-    mask = np.ones(time_seconds.size, dtype=bool)
-    if tmin_sec is not None:
-        mask &= (time_seconds >= tmin_sec)
-    if tmax_sec is not None:
-        mask &= (time_seconds <= tmax_sec)
-
-    sliced_seconds = time_seconds[mask]
-
-    # 重新计算 timezero 和 timezero_obj（让切片后的时间从 0 开始）
-    if sliced_seconds.size > 0:
-        t0 = float(sliced_seconds[0])
-        new_time_sec = sliced_seconds - t0
-        if isinstance(time_data, (Time, TimeDelta)):
-            new_time = TimeDelta(new_time_sec, format='sec')
-        else:
-            new_time = new_time_sec
-        new_timezero = getattr(lc, 'timezero', 0.0) + t0
-        if anchor_timezero_obj is not None:
-            new_timezero_obj = anchor_timezero_obj + TimeDelta(t0, format='sec')
-        else:
-            new_timezero_obj = getattr(lc, 'timezero_obj', None)
-    else:
-        if isinstance(time_data, (Time, TimeDelta)):
-            new_time = time_data[mask]
-        else:
-            new_time = time_seconds[mask]
-        new_timezero = getattr(lc, 'timezero', 0.0)
-        new_timezero_obj = getattr(lc, 'timezero_obj', None)
-
-    lc_cls = type(lc)
-    return lc_cls(
-        path=lc.path,
-        time=new_time,
-        value=lc.value[mask] if lc.value.ndim == 1 else lc.value[mask, :],
-        error=(
-            lc.error[mask] if (lc.error is not None and lc.error.ndim == 1)
-            else (lc.error[mask, :] if lc.error is not None else None)
-        ),
-        dt=(lc.dt[mask] if isinstance(lc.dt, np.ndarray) and lc.dt.shape[0] == mask.shape[0] else lc.dt),
-        # 时间字段
-        timezero=new_timezero,
-        timezero_obj=new_timezero_obj,
-        bin_lo=(lc.bin_lo[mask] if getattr(lc, 'bin_lo', None) is not None else None),
-        bin_hi=(lc.bin_hi[mask] if getattr(lc, 'bin_hi', None) is not None else None),
-        bin_width=(lc.bin_width[mask] if getattr(lc, 'bin_width', None) is not None else None),
-        binning=getattr(lc, 'binning', 'unknown'),
-        tstart=getattr(lc, 'tstart', None),
-        tseg=getattr(lc, 'tseg', None),
-        # 数据字段
-        is_rate=lc.is_rate,
-        counts=(lc.counts[mask] if getattr(lc, 'counts', None) is not None else None),
-        rate=(lc.rate[mask] if getattr(lc, 'rate', None) is not None else None),
-        counts_err=(lc.counts_err[mask] if getattr(lc, 'counts_err', None) is not None else None),
-        rate_err=(lc.rate_err[mask] if getattr(lc, 'rate_err', None) is not None else None),
-        err_dist=getattr(lc, 'err_dist', None),
-        # GTI 与质量
-        gti_start=getattr(lc, 'gti_start', None),
-        gti_stop=getattr(lc, 'gti_stop', None),
-        quality=(lc.quality[mask] if getattr(lc, 'quality', None) is not None else None),
-        fracexp=(lc.fracexp[mask] if getattr(lc, 'fracexp', None) is not None else None),
-        backscal=getattr(lc, 'backscal', None),
-        areascal=getattr(lc, 'areascal', None),
-        # 曝光
-        exposure=lc.exposure,
-        bin_exposure=(lc.bin_exposure[mask] if getattr(lc, 'bin_exposure', None) is not None else None),
-        # 时间系统元数据
-        telescop=getattr(lc, 'telescop', None),
-        timesys=getattr(lc, 'timesys', None),
-        mjdref=getattr(lc, 'mjdref', None),
-        # 其他
-        header=lc.header,
-        meta=lc.meta,
-        headers_dump=lc.headers_dump,
-        region=lc.region,
-        columns=getattr(lc, 'columns', ()),
-        ratio=getattr(lc, 'ratio', None),
-    )
+    return _slice_lightcurve(lc, tmin=tmin, tmax=tmax)
 
 
 def rebin_lightcurve(
-    lc: 'LightcurveData',
+    lc: _data.LightcurveData,
     binsize: float,
     method: Literal['auto', 'sum', 'mean'] = 'auto',
     *,
     align_ref: Optional[float] = None,
     empty_bin: Literal['zero', 'nan'] = 'zero',
-) -> 'LightcurveData':
-    """光变曲线时间重采样（rebinning）。
+    backend: RebinBackend = "auto",
+    event_path: str | Path | None = None,
+) -> _data.LightcurveData:
+    """Rebin from matching events when available, otherwise coadd whole bins.
 
-    将原始光变曲线按新的时间分辨率重新分组聚合。
-
-    参数 (Parameters)
-    ----------------
-    lc : LightcurveData
-        输入光变曲线数据
-    binsize : float
-        新的时间分辨率（秒），即每个 bin 的宽度
-    method : 'auto' | 'sum' | 'mean', default='auto'
-        聚合方法：
-        - 'auto': 保持原始纵轴形式（rate->mean, counts->sum）
-        - 'sum': 对计数求和（输出为 counts）
-        - 'mean': 对速率求平均（输出为 rate；GTI 缺口时按有效曝光归一化）
-
-    返回 (Returns)
-    -------------
-    LightcurveData
-        重采样后的新光变曲线实例
-
-    原理 (Principle)
-    ---------------
-    1. 根据 binsize 将时间轴分成等宽区间
-    2. 将原始数据点归入对应 bin
-    3. 对每个 bin 内的数据进行聚合（求和或平均）
-    4. 误差传播：
-       - sum: σ_new = √(Σ σ_i²)
-       - mean: σ_new = √(Σ σ_i²) / N
-
-    示例 (Example)
-    -------------
-    >>> # 重采样到 10 秒 bin
-    >>> lc_rebinned = lc.rebin(binsize=10.0, method='sum')
-    >>> lc_rebinned.plot()
-
-    English
-    -------
-    Rebin lightcurve to new time resolution by grouping and aggregating data points.
+    Bin width and optional grid phase are in seconds. See LightcurveData.rebin
+    for backend selection. Counts are summed and rates are exposure-normalized.
     """
-    lc_cls = type(lc)
-
-    if method == 'auto':
-        method = 'mean' if lc.is_rate else 'sum'
-
-    if lc.value.ndim > 1:
-        raise NotImplementedError("Rebin for multi-band LC not yet supported; slice bands first.")
-
-    # Determine original bin edges. If lc.dt is provided, assume `lc.time` are
-    # bin centers and construct edges accordingly. Otherwise treat times as
-    # instantaneous and use small epsilon half-width equal to median spacing.
-    t = np.asarray(lc.time, dtype=float)
-    if t.size == 0:
-        return lc_cls(path=lc.path, time=np.array([], dtype=float), value=np.array([], dtype=float), error=None, dt=binsize, exposure=lc.exposure, bin_exposure=None, is_rate=lc.is_rate, header=lc.header, meta=lc.meta, headers_dump=lc.headers_dump, region=lc.region, bin_width=np.array([], dtype=float), binning='unknown')
-
-    orig_left, orig_right, orig_width = _infer_bin_geometry(lc)
-
-    # Per-bin宽度（允许非均匀）
-
-    # XRONOS 要求 newbin 不得短于最长原始 bin
-    max_bin = float(np.max(orig_width)) if orig_width.size else float(binsize)
-    if binsize < max_bin:
-        binsize = max_bin
-
-    # 对齐参考点：优先 align_ref，否则按数据本身的最左边缘。
-    if align_ref is not None:
-        ref = float(align_ref)
-    else:
-        ref = float(orig_left.min())
-
-    # Compute number of bins so that range [ref, last_edge] covers original data
-    tmax = float(orig_right.max())
-    nbins = max(1, int(np.ceil((tmax - ref) / binsize)))
-    edges = ref + np.arange(nbins + 1, dtype=float) * binsize
-    centers = 0.5 * (edges[:-1] + edges[1:])
-
-    # Convert original values to counts for safe aggregation
-    vals = np.asarray(lc.value, dtype=float)
-    errs = np.asarray(lc.error, dtype=float) if lc.error is not None else None
-    orig_eff_expo = _effective_exposure_from_lc(lc, orig_width)
-    if lc.is_rate:
-        orig_counts = vals * orig_eff_expo
-        orig_err_counts = errs * orig_eff_expo if errs is not None else None
-    else:
-        orig_counts = vals.copy()
-        orig_err_counts = errs.copy() if errs is not None else None
-
-    # If no explicit errors, assume Poisson on counts
-    if orig_err_counts is None:
-        # small safeguard: counts may be float; ensure non-negative
-        orig_err_counts = np.sqrt(np.maximum(orig_counts, 0.0))
-
-    new_counts = np.zeros(nbins, dtype=float)
-    new_var = np.zeros(nbins, dtype=float)
-    # accumulate new-bin effective exposure (seconds)
-    new_exposure = np.zeros(nbins, dtype=float)
-
-    # original per-bin exposure if provided
-    orig_bin_expos = getattr(lc, 'bin_exposure', None)
-    if orig_bin_expos is not None:
-        orig_bin_expos = np.asarray(orig_bin_expos, dtype=float)
-        # If MDB requests adjustgti, attempt to rebuild original per-bin exposures
-        try:
-            from jinwu.ftools import xselect_mdb
-
-            adj_flag, tp_val, frame_dt = xselect_mdb.infer_adjustgti_timepixr_and_frame(
-                xselect_mdb.load_bundled_mdb(), getattr(lc, 'header', None), getattr(lc, 'meta', None),
-            )
-            if adj_flag and (frame_dt is not None):
-                # build GTI intervals from original per-bin exposures: contiguous bins with exposure>0
-                pos = orig_bin_expos > 0.0
-                if np.any(pos):
-                    # orig_left/right computed above
-                    starts = []
-                    stops = []
-                    i = 0
-                    n = pos.size
-                    while i < n:
-                        if not pos[i]:
-                            i += 1
-                            continue
-                        j = i
-                        while j + 1 < n and pos[j + 1]:
-                            j += 1
-                        starts.append(float(orig_left[i]))
-                        stops.append(float(orig_right[j]))
-                        i = j + 1
-                    if starts:
-                        ms = np.asarray(starts, dtype=float)
-                        me = np.asarray(stops, dtype=float)
-                        ms_adj, me_adj = gtimod.adjust_gti_to_frame(ms, me, float(frame_dt), timepixr=float(tp_val or 0.0))
-                        if ms_adj is not None and me_adj is not None:
-                            # recompute per-original-bin exposures based on adjusted GTIs
-                            new_orig_expos = np.zeros_like(orig_eff_expo, dtype=float)
-                            for idx in range(orig_bin_expos.size):
-                                a = float(orig_left[idx])
-                                b = float(orig_right[idx])
-                                ov = 0.0
-                                for s, e in zip(ms_adj, me_adj):
-                                    ov += max(0.0, min(b, float(e)) - max(a, float(s)))
-                                new_orig_expos[idx] = ov
-                            orig_eff_expo = new_orig_expos
-        except Exception:
-            # conservative: if anything fails, keep original exposures
-            pass
-
-    # For each original bin, distribute its counts into overlapping new bins
-    for i in range(orig_counts.size):
-        a = orig_left[i]
-        b = orig_right[i]
-        if b <= edges[0] or a >= edges[-1]:
-            continue
-        # find overlapping new bin indices
-        j0 = int(np.searchsorted(edges, a, side='right') - 1)
-        j1 = int(np.searchsorted(edges, b, side='left') - 1)
-        j0 = max(0, min(nbins - 1, j0))
-        j1 = max(0, min(nbins - 1, j1))
-        for j in range(j0, j1 + 1):
-            new_l = edges[j]
-            new_r = edges[j + 1]
-            overlap = max(0.0, min(b, new_r) - max(a, new_l))
-            if overlap <= 0.0:
-                continue
-            frac = overlap / float(orig_width[i])
-            contrib = orig_counts[i] * frac
-            new_counts[j] += contrib
-            new_var[j] += (orig_err_counts[i] * frac) ** 2
-            # exposure contribution: if original per-bin exposure present,
-            # scale it by the overlap fraction; else treat exposure as overlap length
-            if orig_bin_expos is not None:
-                new_exposure[j] += float(orig_eff_expo[i]) * frac
-            else:
-                new_exposure[j] += overlap
-
-    # Build outputs
-    out_counts = new_counts
-    out_err_counts = np.sqrt(new_var)
-    out_dt = binsize
-
-    # Convert back to desired value space (counts or rate) and handle empty bins
-    if method == 'sum':
-        out_is_rate = False
-        out_value = out_counts.copy()
-        out_err = out_err_counts.copy()
-    else:
-        out_is_rate = True
-        # XRONOS/lcurve-style: rate = counts / effective exposure.
-        # If we have per-bin exposures, use accumulated effective exposure;
-        # otherwise fall back to binsize.
-        denom = new_exposure if orig_bin_expos is not None else np.full_like(out_counts, binsize, dtype=float)
-        denom_safe = np.where(denom > 0.0, denom, np.nan)
-        out_value = out_counts / denom_safe
-        out_err = out_err_counts / denom_safe
-    # Decide gap/empty-bin based on exposure when possible (GTI-aware). If
-    # original LC provided per-bin exposures, use accumulated new_exposure;
-    # otherwise fall back to zero counts.
-    if orig_bin_expos is not None:
-        zero_mask = (new_exposure == 0.0)
-    else:
-        zero_mask = (out_counts == 0.0)
-
-    if empty_bin == 'nan':
-        out_value = out_value.astype(float)
-        out_value[zero_mask] = np.nan
-        out_err = out_err.astype(float)
-        out_err[zero_mask] = np.nan
-
-    # 始终返回累积的新 bin 曝光，用于下游转换/筛选
-    ret_bin_exposure = new_exposure
-
-    return lc_cls(
-        path=lc.path,
-        time=centers,
-        value=out_value,
-        error=out_err,
-        dt=out_dt,
-        # 时间与参考点
-        timezero=getattr(lc, 'timezero', -1),
-        timezero_obj=getattr(lc, 'timezero_obj', None),
-        bin_lo=edges[:-1],
-        bin_hi=edges[1:],
-        tstart=getattr(lc, 'tstart', None),
-        tseg=getattr(lc, 'tseg', None),
-        bin_width=np.diff(edges),
-        binning='uniform',
-        # 曝光
-        exposure=(float(np.sum(ret_bin_exposure)) if ret_bin_exposure is not None else lc.exposure),
-        bin_exposure=(ret_bin_exposure if ret_bin_exposure is not None else None),
-        is_rate=out_is_rate,
-        # 误差分布与分离存储占位
-        err_dist=getattr(lc, 'err_dist', None),
-        counts=None if out_is_rate else out_value,
-        rate=out_value if out_is_rate else None,
-        counts_err=None if out_is_rate else out_err,
-        rate_err=out_err if out_is_rate else None,
-        # GTI 及元数据
-        gti_start=getattr(lc, 'gti_start', None),
-        gti_stop=getattr(lc, 'gti_stop', None),
-        quality=getattr(lc, 'quality', None),
-        fracexp=getattr(lc, 'fracexp', None),
-        backscal=getattr(lc, 'backscal', None),
-        areascal=getattr(lc, 'areascal', None),
-        telescop=getattr(lc, 'telescop', None),
-        timesys=getattr(lc, 'timesys', None),
-        mjdref=getattr(lc, 'mjdref', None),
-        header=lc.header,
-        meta=lc.meta,
-        headers_dump=lc.headers_dump,
-        region=lc.region,
-        columns=getattr(lc, 'columns', ()),
-        ratio=getattr(lc, 'ratio', None),
-    )
+    return lc.rebin(binsize, method, align_ref=align_ref, empty_bin=empty_bin,
+                    backend=backend, event_path=event_path)
 
 
 def rebin_events_to_lightcurve(
-    evt: 'EventData',
+    evt: _data.EventData,
     binsize: float,
     *,
     tmin: Optional[float] = None,
-    tmax: Optional[float] = None
-) -> 'LightcurveData':
-    """从事件数据生成分 bin 光变曲线。
+    tmax: Optional[float] = None,
+    backend: RebinBackend = "auto",
+) -> _data.LightcurveData:
+    """Bin selected events into a light curve at the requested width in seconds."""
+    from jinwu.ogip.extract import extract_lightcurve
 
-    将事件列表按时间分组统计，生成光变曲线。
-
-    参数 (Parameters)
-    ----------------
-    evt : EventData
-        输入事件数据
-    binsize : float
-        时间分辨率（秒），即每个 bin 的宽度
-    tmin, tmax : float, optional
-        可选的时间范围；默认使用全部事件的时间范围
-
-    返回 (Returns)
-    -------------
-    LightcurveData
-        生成的光变曲线（COUNTS 模式）
-
-    原理 (Principle)
-    ---------------
-    1. 根据 binsize 定义时间网格
-    2. 用直方图统计每个 bin 内的事件数
-    3. 误差假设为泊松分布：σ = √N
-
-    示例 (Example)
-    -------------
-    >>> # 从事件生成 1 秒 bin 的光变曲线
-    >>> lc = evt.rebin(binsize=1.0)
-    >>> lc.plot()
-
-    English
-    -------
-    Bin events into lightcurve with given time resolution; returns LightcurveData.
-    """
-    from jinwu.ogip.data import LightcurveData as _LightcurveData
-
-    t = evt.time
-    if tmin is None:
-        tmin = float(t.min()) if t.size > 0 else 0.0
-    if tmax is None:
-        tmax = float(t.max()) if t.size > 0 else tmin + binsize
-
-    nbins = max(1, int(np.ceil((tmax - tmin) / binsize)))
-    edges = tmin + np.arange(nbins + 1) * binsize
-    edges = tmin + np.arange(nbins + 1) * binsize
-    centers = 0.5 * (edges[:-1] + edges[1:])
-
-    # If GTI present, only keep events inside GTIs and compute per-bin exposure
-    bin_exposure = np.zeros(nbins, dtype=float)
-    if (evt.gti_start is not None) and (evt.gti_stop is not None):
-        gti_s = np.asarray(evt.gti_start, dtype=float)
-        gti_e = np.asarray(evt.gti_stop, dtype=float)
-        # Attempt to apply adjustgti/frame alignment based on xselect.mdb
-        try:
-            from jinwu.ftools import xselect_mdb
-
-            adj_flag, tp_val, fd_val = xselect_mdb.infer_adjustgti_timepixr_and_frame(
-                xselect_mdb.load_bundled_mdb(), getattr(evt, 'header', None), getattr(evt, 'meta', None),
-            )
-            if adj_flag and fd_val is not None:
-                ms_adj, me_adj = gtimod.adjust_gti_to_frame(gti_s, gti_e, fd_val, timepixr=float(tp_val or 0.0))
-                if ms_adj is not None and me_adj is not None:
-                    gti_s, gti_e = ms_adj, me_adj
-            elif adj_flag and fd_val is None:
-                warnings.warn('adjustgti requested by xselect.mdb but frame_dt not found in event header/meta; skipping adjust')
-        except Exception:
-            # fallback: proceed without adjustgti
-            pass
-        # Filter events to those inside any GTI
-        if t.size > 0:
-            evt_mask = np.zeros(t.size, dtype=bool)
-            for s, e in zip(gti_s, gti_e):
-                evt_mask |= (t >= s) & (t < e)
-            t_filt = t[evt_mask]
-        else:
-            t_filt = t
-        # Compute exposure for each new bin as sum of overlaps with GTIs
-        for i in range(nbins):
-            a = edges[i]
-            b = edges[i + 1]
-            # sum overlap of [a,b) with each GTI
-            ov = 0.0
-            for s, e in zip(gti_s, gti_e):
-                ov += max(0.0, min(b, e) - max(a, s))
-            bin_exposure[i] = ov
-    else:
-        # No GTI: exposure equals full bin width
-        t_filt = t
-        bin_exposure[:] = binsize
-
-    hist, _ = np.histogram(t_filt, bins=edges)
-    centers = 0.5 * (edges[:-1] + edges[1:])
-    err = np.sqrt(hist)
-
-    return _LightcurveData(
-        path=evt.path,
-        time=centers, value=hist.astype(float), error=err, dt=binsize,
-        exposure=float(np.sum(bin_exposure)), is_rate=False,
-        header=evt.header, meta=evt.meta, headers_dump=evt.headers_dump,
-        region=None, bin_exposure=bin_exposure,
-        bin_lo=edges[:-1], bin_hi=edges[1:],
-        bin_width=np.diff(edges),
-        binning='uniform',
-        # 透传绝对时间零点：evt.time 已重定基，绝对时刻保存在 timezero
-        # （absolute_time = time + timezero），下游据此还原绝对 MET
-        timezero=getattr(evt, 'timezero', 0.0) or 0.0,
-        timezero_obj=getattr(evt, 'timezero_obj', None),
+    return extract_lightcurve(
+        _data.EventData, evt._current_for_products(), binsize=binsize, tmin=tmin, tmax=tmax,
+        backend=backend, replay=evt._extraction_selection(), rebin=True,
     )
 
 
 # ==================== Bayesian Blocks Binning ====================
+
 
 def bayesian_blocks_exposure(
     counts: np.ndarray | Sequence[float],
@@ -631,78 +159,7 @@ def bayesian_blocks_exposure(
 
     返回：变点箱索引数组（int），首尾分别为 0 与 ``n``。
     """
-    counts = np.asarray(counts, dtype=float)
-    exposure = np.asarray(exposure, dtype=float)
-    if counts.ndim != 1 or counts.shape != exposure.shape:
-        raise ValueError("counts 与 exposure 必须是一维同形数组")
-    if not np.all(np.isfinite(counts)) or not np.all(np.isfinite(exposure)):
-        raise ValueError("counts 与 exposure 必须为有限数值")
-    if np.any(counts < 0):
-        raise ValueError("Poisson Bayesian Blocks 不接受负计数")
-    if np.any(exposure < 0):
-        raise ValueError("exposure 不得为负")
-    if np.any((exposure == 0) & (counts > 0)):
-        raise ValueError("正计数箱必须具有正曝光")
-    n = counts.size
-    if n == 0:
-        return np.asarray([0], dtype=int)
-
-    # 先验：块数的惩罚项。Scargle (2013) Eq. 21（注意原文缺 log）
-    if ncp_prior is None:
-        if gamma is not None:
-            ncp_prior = -float(np.log(gamma))
-        elif p0 is not None:
-            ncp_prior = 4.0 - float(np.log(73.53 * p0 * (n ** -0.478)))
-        else:
-            raise ValueError("p0/gamma/ncp_prior 至少需提供一个")
-    ncp_prior = float(ncp_prior)
-
-    # 反向累加便于 O(1) 取任意后缀和；尾部补 0 使 R 取到末尾时后缀和为全段。
-    exposure_cumsum = np.append(np.cumsum(exposure[::-1])[::-1], 0.0)
-    counts_cumsum = np.append(np.cumsum(counts[::-1])[::-1], 0.0)
-
-    best = np.zeros(n, dtype=float)   # best[R]: 前 R+1 箱的最优总适应度
-    last = np.zeros(n, dtype=int)     # last[R]: 最优划分下最后一块的起始箱
-
-    for R in range(n):
-        # 适应函数：Scargle 2013 Eq. 19，用曝光 T_k 代替等宽时间。
-        T_k = exposure_cumsum[: R + 1] - exposure_cumsum[R + 1]
-        N_k = counts_cumsum[: R + 1] - counts_cumsum[R + 1]
-
-        # N_k=0 时 N·ln(N/T) 的极限为 0（避免 nan）；T_k=0 亦跳过。
-        fit_vec_log = np.zeros(N_k.size)
-        with np.errstate(divide='ignore', invalid='ignore'):
-            np.log(N_k / T_k, out=fit_vec_log, where=(N_k != 0) & (T_k > 0))
-        fit_vec = N_k * fit_vec_log
-
-        A_R = fit_vec - ncp_prior
-        A_R[1:] += best[:R]
-
-        i_max = int(np.argmax(A_R))
-        last[R] = i_max
-        best[R] = A_R[i_max]
-
-    # 最优分段恢复（解码）：从整段出发按 last[R] 逐块剥离起始箱。
-    # Scargle (2013) 的适应度（Eq. 19）、先验（Eq. 21）与动态规划递推均与
-    # 上游逐行一致，方法本体未改动；此处仅修正最优解的恢复步骤。
-    # 上游缺陷：astropy.stats.bayesian_blocks 与其移植 HEASoft 6.37
-    # burstcube/lib/bayesian_blocks.py（旧 JinWu 相同）用长度 n 的定长数组
-    # 回溯，最优分段块数 k=n 时需写 k+1=n+1 个边界而数组只有 n 格，末边界
-    # n 被截断（实测 astropy 8.0.1：n=1 返回单个边界；n=2/3 全单块分段返回
-    # n 个而非 n+1 个边界）。随机 400 组与穷举全部分段比对：上游式定长
-    # 回溯 34 组次优，本实现 0 组（跟踪回归含单箱、零计数/零曝光边界）。
-    # 本实现：变长列表从 [n] 出发回溯，返回首 0、尾 n 的全部 n+1 个边界；
-    # last[R] 是覆盖到第 R 箱的最优分段中末块的起始箱索引。
-    # 参考：Scargle, G. et al. 2013, ApJ, 764, 167, §3.2 与 Eq. 19/21
-    # (doi:10.1088/0004-637X/764/2/167; arXiv:1207.5578)；
-    # 本地 external_sources/heasoft-6.37/burstcube/lib/bayesian_blocks.py；
-    # astropy/stats/bayesian_blocks.py（hea 环境 8.0.1）。
-    change_points = [n]
-    ind = n
-    while ind > 0:
-        ind = int(last[ind - 1])
-        change_points.append(ind)
-    return np.asarray(change_points[::-1], dtype=int)
+    return _bayesian_blocks_exposure(counts, exposure, p0=p0, gamma=gamma, ncp_prior=ncp_prior)
 
 
 class BayesianBlocksBinner:
@@ -1025,6 +482,10 @@ class BayesianBlocksBinner:
         b_on_s = _project_by_overlap(l_b, r_b, c_b, l_s, r_s, power=1.0)
         var_b_on_s = _project_by_overlap(l_b, r_b, e_b ** 2, l_s, r_s, power=2.0)
         expo_b_on_s = _project_by_overlap(l_b, r_b, expo_b, l_s, r_s, power=1.0)
+        _require_finite_projection(b_on_s, "background counts")
+        _require_finite_projection(expo_b_on_s, "background exposure")
+        if self.fitness == 'measures':
+            _require_finite_projection(var_b_on_s, "background variance")
 
         base_alpha = alpha_val
         with np.errstate(divide='ignore', invalid='ignore'):
@@ -1207,57 +668,6 @@ class BayesianBlocksBinner:
         )
 
 
-def _resolve_alpha_for_src_bkg(
-    alpha: Optional[float],
-    lc_src: 'LightcurveData',
-    lc_bkg: 'LightcurveData',
-    *,
-    context: str,
-    dataset_area_ratio: Optional[float] = None,
-) -> float:
-    """解析 src/bkg 的 alpha。优先显式参数，其次数据元信息，最后报错。"""
-    if alpha is not None:
-        alpha_val = positive_scalar_or_none(alpha)
-        if alpha_val is None:
-            raise ValueError(f"{context}: alpha 必须为正且有限，当前={alpha}")
-        return alpha_val
-
-    area_ratio = positive_scalar_or_none(dataset_area_ratio)
-    if area_ratio is not None:
-        return area_ratio
-
-    ratio_attr = positive_scalar_or_none(getattr(lc_src, 'ratio', None))
-    if ratio_attr is not None:
-        return ratio_attr
-
-    bs_src = positive_scalar_or_none(getattr(lc_src, 'backscal', None))
-    bs_bkg = positive_scalar_or_none(getattr(lc_bkg, 'backscal', None))
-    if bs_src is None:
-        bs_src = positive_scalar_or_none(
-            getattr(lc_src, 'get_keyword_ci', lambda *_args, **_kwargs: None)(
-                'BACKSCAL', None
-            )
-        )
-    if bs_bkg is None:
-        bs_bkg = positive_scalar_or_none(
-            getattr(lc_bkg, 'get_keyword_ci', lambda *_args, **_kwargs: None)(
-                'BACKSCAL', None
-            )
-        )
-    if bs_src is not None and bs_bkg is not None and bs_bkg > 0.0:
-        return float(bs_src / bs_bkg)
-
-    a_src = positive_scalar_or_none(getattr(getattr(lc_src, 'region', None), 'area', None))
-    a_bkg = positive_scalar_or_none(getattr(getattr(lc_bkg, 'region', None), 'area', None))
-    if a_src is not None and a_bkg is not None and a_bkg > 0.0:
-        return float(a_src / a_bkg)
-
-    raise ValueError(
-        f"{context}: 无法从数据元信息推断 alpha。"
-        "请显式传入 alpha，或提供 ratio/backscal/region.area。"
-    )
-
-
 def bin_bblocks(
     lc,
     background: Optional['LightcurveData'] = None,
@@ -1380,7 +790,6 @@ def bin_bblocks(
     return BayesianBlocksBinner(p0=p0, fitness=fitness).fit_src_bkg(lc_src, lc_bkg, alpha=alpha_val)
 
 
-
 def autobin(
     lc_src: 'LightcurveData',
     background: Optional['LightcurveData'] = None,
@@ -1440,6 +849,10 @@ def autobin(
     in_burst = (l_s < float(burst_tstop)) & (r_s > float(burst_tstart))
     if not np.any(in_burst):
         raise ValueError("爆发区间内无数据，无法 autobin")
+
+    # Outside the requested burst window these arrays do not enter S/N grouping.
+    _require_finite_projection(np.where(in_burst, c_b, 0.0), "background counts")
+    _require_finite_projection(np.where(in_burst, e_b, 0.0), "background error")
 
     idxs = np.where(in_burst)[0]
     groups: list[np.ndarray] = []

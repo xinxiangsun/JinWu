@@ -305,7 +305,7 @@ def test_fakeit_pha_reader_aligns_ebounds_by_channel(tmp_path):
 
 
 def test_fakeit_pha_reader_falls_back_to_response_ebounds(monkeypatch, tmp_path):
-    import jinwu.ogip.io as io
+    import jinwu.io as io
 
     monkeypatch.setattr(
         io,

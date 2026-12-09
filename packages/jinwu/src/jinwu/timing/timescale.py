@@ -15,18 +15,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path as _Path
-from typing import Literal, Optional, Sequence, cast, TYPE_CHECKING
+from tempfile import TemporaryDirectory
+from typing import Literal, Optional, Sequence, cast
 import warnings
 
 import numpy as np
 from astropy.stats import bayesian_blocks
 
 from jinwu.ogip.base import LightcurveDataBase, EventDataBase
+from jinwu.ogip.bins import _positive_scalar_or_none as _txx54_positive_scalar
 from jinwu.statistics.significance import li_ma_snr
-from jinwu.timing.binning import positive_scalar_or_none as _txx54_positive_scalar
-
-if TYPE_CHECKING:
-    from jinwu.ogip.data import LightcurveData, EventData
 
 __all__ = [
     "txx",
@@ -37,144 +35,6 @@ __all__ = [
 
 
 # ==================== Txx：事件级贝叶斯块 + A&A 5.4 分位累计 ====================
-def _txx54_is_lightcurve_like(obj: object) -> bool:
-    if isinstance(obj, LightcurveDataBase):
-        return True
-    kind = getattr(obj, 'kind', None)
-    if kind == 'lc':
-        required_attrs = ('time', 'value', 'error', 'dt', 'is_rate')
-        return all(hasattr(obj, attr) for attr in required_attrs)
-    return False
-
-
-def _txx54_array_to_lc(arr: np.ndarray, name: str) -> 'LightcurveData':
-    from jinwu.ogip.data import LightcurveData as _LightcurveData
-
-    arr = np.asarray(arr)
-    if arr.ndim == 1:
-        counts = arr.astype(float)
-        time = np.arange(counts.size, dtype=float)
-        err = None
-    elif arr.ndim == 2 and arr.shape[1] in (2, 3):
-        time = arr[:, 0].astype(float)
-        counts = arr[:, 1].astype(float)
-        err = arr[:, 2].astype(float) if arr.shape[1] == 3 else None
-    else:
-        raise ValueError(f"{name} ndarray 仅支持 1D 或 (N,2)/(N,3) 形状")
-
-    dt = float(np.median(np.diff(time))) if time.size >= 2 else 1.0
-    bin_expo = np.full_like(time, dt, dtype=float)
-    return _LightcurveData(
-        path=_Path("<array_input>"),
-        time=time,
-        value=counts,
-        error=err,
-        dt=dt,
-        exposure=float(np.sum(bin_expo)),
-        bin_exposure=bin_expo,
-        is_rate=False,
-        header={},
-        meta={},
-        headers_dump=None,
-        region=None,
-        bin_lo=(time - 0.5 * dt),
-        bin_hi=(time + 0.5 * dt),
-        bin_width=np.full_like(time, dt, dtype=float),
-        binning='uniform',
-    )
-
-
-def _txx54_to_counts(lc: 'LightcurveData') -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    from .binning import _effective_exposure_from_lc, _infer_bin_geometry
-
-    left, right, width = _infer_bin_geometry(lc)
-    width = np.maximum(np.asarray(width, dtype=float), 1e-12)
-    vals = np.asarray(lc.value, dtype=float)
-    if vals.ndim != 1:
-        raise NotImplementedError("txx 新实现暂不支持多能段光变，请先切片到单能段。")
-
-    if lc.is_rate:
-        eff = _effective_exposure_from_lc(lc, width)
-        counts = vals * np.asarray(eff, dtype=float)
-    else:
-        counts = vals.copy()
-
-    order = np.argsort(left)
-    return (
-        np.asarray(left, dtype=float)[order],
-        np.asarray(right, dtype=float)[order],
-        np.asarray(width, dtype=float)[order],
-        np.asarray(counts, dtype=float)[order],
-    )
-
-
-def _txx54_project_counts_to_src_grid(
-    src_left: np.ndarray,
-    src_right: np.ndarray,
-    bkg_left: np.ndarray,
-    bkg_right: np.ndarray,
-    bkg_counts: np.ndarray,
-) -> np.ndarray:
-    from .binning import _project_by_overlap
-
-    return _project_by_overlap(
-        bkg_left, bkg_right, bkg_counts, src_left, src_right,
-    )
-
-def _txx54_overlap_sum(
-    values: np.ndarray,
-    left: np.ndarray,
-    right: np.ndarray,
-    a: float,
-    b: float,
-) -> float:
-    overlap = np.minimum(right, b) - np.maximum(left, a)
-    mask = overlap > 0.0
-    if not np.any(mask):
-        return 0.0
-    width = np.maximum(right[mask] - left[mask], 1e-12)
-    frac = overlap[mask] / width
-    return float(np.sum(values[mask] * frac))
-
-
-def _txx54_contiguous_groups(mask: np.ndarray) -> list[tuple[int, int]]:
-    groups: list[tuple[int, int]] = []
-    i = 0
-    n = mask.size
-    while i < n:
-        if not mask[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < n and mask[j + 1]:
-            j += 1
-        groups.append((i, j))
-        i = j + 1
-    return groups
-
-
-def _txx54_cross_target(
-    target: float,
-    seg_left: np.ndarray,
-    seg_right: np.ndarray,
-    seg_counts: np.ndarray,
-) -> float:
-    if seg_left.size == 0:
-        return np.nan
-    if target <= 0.0:
-        return float(seg_left[0])
-
-    csum = 0.0
-    for l, r, c in zip(seg_left, seg_right, seg_counts):
-        if csum + c >= target:
-            if c <= 0.0:
-                return float(l)
-            frac = (target - csum) / c
-            return float(l + frac * (r - l))
-        csum += c
-    return float(seg_right[-1])
-
-
 def _txx54_asymm_err_from_samples(samples: np.ndarray, nominal: float) -> tuple[float, float]:
     vals = np.asarray(samples, dtype=float)
     vals = vals[np.isfinite(vals)]
@@ -203,23 +63,12 @@ def _txx54_robust_sigma(samples: np.ndarray) -> float:
     return np.nan
 
 
-def _txx54_is_event_file_input(obj: object) -> bool:
-    if isinstance(obj, (str, _Path)):
-        p = _Path(obj).expanduser()
-        return p.exists() and p.suffix.lower() in {'.evt', '.fits', '.fit'}
-    return False
-
-
-def _txx54_is_event_data_input(obj: object) -> bool:
-    return isinstance(obj, EventDataBase)
-
-
 def _txx54_read_evt_file(path: _Path) -> dict:
     from astropy.io import fits
-    from jinwu.ogip.io import read_evt
+    from jinwu.io.events import _decode_evt
 
     # Use the same TIMEZERO/relative-GTI contract as object inputs.
-    event = _txx54_read_event_object(read_evt(path), arg_name=str(path))
+    event = _txx54_read_event_object(EventDataBase(path=path, **_decode_evt(path)), arg_name=str(path))
 
     with fits.open(path, memmap=True) as hdul:
         if 'EVENTS' not in hdul:
@@ -263,18 +112,32 @@ def _txx54_read_evt_file(path: _Path) -> dict:
     return event
 
 
-def _txx54_read_event_object(ev: EventDataBase, *, arg_name: str) -> dict:
-    """将 EventDataBase/EventData 统一抽取为 txx 内部事件字典。"""
-    meta = getattr(ev, 'meta', None)
-    header = getattr(ev, 'header', {}) or {}
-    from jinwu.ogip.io import _combine_mjdref
-    column_unit = None
-    for key,value in header.items():
-        if str(key).startswith('TTYPE') and str(value).upper() == 'TIME':
-            column_unit = header.get('TUNIT'+str(key)[5:])
+def _duration_time_reference(ev: EventDataBase, *, arg_name: str) -> dict:
+    from jinwu.io.fits import _combine_mjdref
+
+    meta = ev.meta
+    header = ev.header or {}
+    column_unit = next(
+        (header.get('TUNIT'+str(key)[5:]) for key, value in header.items()
+         if str(key).startswith('TTYPE') and str(value).upper() == 'TIME'),
+        None,
+    )
     unit = getattr(meta, 'timeunit', None) or header.get('TIMEUNIT') or column_unit or 's'
     if str(unit).strip().lower() not in {'s', 'sec', 'second', 'seconds'}:
         raise ValueError(f"{arg_name}: TIMEUNIT={unit!r}; txx requires seconds")
+    mjdref = getattr(meta, 'mjdref', None)
+    return {
+        'timesys': getattr(meta, 'timesys', None) or header.get('TIMESYS'),
+        'mjdref': _combine_mjdref(header) if mjdref is None else mjdref,
+        'trefpos': getattr(meta, 'trefpos', None) or header.get('TREFPOS'),
+    }
+
+
+def _txx54_read_event_object(ev: EventDataBase, *, arg_name: str) -> dict:
+    """将 EventDataBase/EventData 统一抽取为 txx 内部事件字典。"""
+    time_reference = _duration_time_reference(ev, arg_name=arg_name)
+    meta = getattr(ev, 'meta', None)
+    header = getattr(ev, 'header', {}) or {}
     try:
         if hasattr(ev, 'absolute_time'):
             times = np.asarray(getattr(ev, 'absolute_time'), dtype=float)
@@ -331,42 +194,122 @@ def _txx54_read_event_object(ev: EventDataBase, *, arg_name: str) -> dict:
         'gti_stop': np.asarray(gti_stop, dtype=float),
         'area': None,
         'backscal': backscal,
-        'time_reference': {
-            'timesys': getattr(meta, 'timesys', None) or header.get('TIMESYS'),
-            'mjdref': getattr(meta, 'mjdref', None) if getattr(meta, 'mjdref', None) is not None else _combine_mjdref(header),
-            'trefpos': getattr(meta, 'trefpos', None) or header.get('TREFPOS'),
-        },
+        'time_reference': time_reference,
     }
 
 
-def _txx54_event_input_to_dict(obj: object, *, arg_name: str) -> dict:
+def _verify_event_view(selected: EventDataBase, original: EventDataBase, role: str) -> None:
+    """Check that a selected in-memory view belongs to the stated event file."""
+    for key in ('OBS_ID', 'DETNAM', 'INSTRUME', 'TIMESYS', 'MJDREF', 'MJDREFI', 'MJDREFF', 'TREFPOS'):
+        a, b = selected.get_keyword_ci(key), original.get_keyword_ci(key)
+        if a is not None and b is not None and str(a).strip().upper() != str(b).strip().upper():
+            raise ValueError(f"{role}: event file does not match the selected {key}")
+
+    def absolute(evt: EventDataBase) -> np.ndarray:
+        return np.asarray(evt.time, dtype=float) + float(evt.timezero or 0.0)
+
+    selected_columns = [absolute(selected)]
+    original_columns = [absolute(original)]
+    for field in ('pi', 'channel'):
+        src, disk = getattr(selected, field), getattr(original, field)
+        if src is not None and disk is not None:
+            selected_columns.append(np.asarray(src))
+            original_columns.append(np.asarray(disk))
+    for field in ('EVENT_ID', 'CCDID', 'RAWX', 'RAWY', 'DETX', 'DETY', 'X', 'Y'):
+        src = (selected.raw_columns or {}).get(field)
+        disk = (original.raw_columns or {}).get(field)
+        if (src is not None and disk is not None and src.ndim == disk.ndim == 1
+                and src.dtype.kind in 'biuf' and disk.dtype.kind in 'biuf'):
+            if np.all(np.isfinite(src)) and np.all(np.isfinite(disk)):
+                selected_columns.append(src)
+                original_columns.append(disk)
+    wanted, wanted_counts = np.unique(np.rec.fromarrays(selected_columns), return_counts=True)
+    available, available_counts = np.unique(np.rec.fromarrays(original_columns), return_counts=True)
+    offsets = np.searchsorted(available, wanted)
+    if (np.any(offsets >= len(available)) or np.any(available[offsets] != wanted)
+            or np.any(available_counts[offsets] < wanted_counts)):
+        raise ValueError(f"{role}: selected event rows do not match the event file; provide the matching EVT")
+
+    if original.gti_start is not None and original.gti_stop is not None:
+        from jinwu.gti import merge_gti
+
+        gs, ge = merge_gti(original.gti_start, original.gti_stop)
+        if selected.gti_start is None or selected.gti_stop is None or gs is None or ge is None:
+            raise ValueError(f"{role}: selected event GTI does not match the event file")
+        shift = float(selected.timezero or 0.0) - float(original.timezero or 0.0)
+        starts, stops = selected.gti_start + shift, selected.gti_stop + shift
+        tol = max(1e-9, 2 * abs(np.spacing(float(original.timezero or 0.0))))
+        idx = np.searchsorted(gs, starts + tol, side='right') - 1
+        if (np.any(idx < 0) or np.any(stops > ge[idx] + tol)
+                or np.any(~np.isfinite(starts) | ~np.isfinite(stops) | (stops <= starts))):
+            raise ValueError(f"{role}: selected event GTI extends outside the event file GTI")
+
+
+def _resolve_duration_event(
+    obj: EventDataBase | LightcurveDataBase | str | _Path,
+    *,
+    event_path: str | _Path | None,
+    role: str,
+) -> EventDataBase:
+    """Resolve a duration input to a file-backed event selection."""
+    from jinwu.io.events import read_event
+    from jinwu.io.lightcurve import _decode_lc
+    from jinwu.io.fits import _guess_ogip_kind
+    from jinwu.ogip.rebin import resolve_curve_events
+
     if isinstance(obj, (str, _Path)):
-        p = _Path(obj).expanduser()
-        if not p.exists():
-            raise FileNotFoundError(f"{arg_name}: 文件不存在: {p}")
-        if p.suffix.lower() not in {'.evt', '.fits', '.fit', '.fts'}:
-            raise TypeError(f"{arg_name}: 仅支持事件文件 (.evt/.fits/.fit/.fts)，当前={p}")
-        return _txx54_read_evt_file(p)
+        input_path = _Path(obj).expanduser()
+        if not input_path.is_file():
+            raise FileNotFoundError(f"{role}: file not found: {input_path}")
+        kind = _guess_ogip_kind(input_path)
+        if kind == 'evt':
+            if event_path is not None and _Path(event_path).expanduser().resolve() != input_path.resolve():
+                raise ValueError(f"{role}: two different EVT files were supplied")
+            return read_event(input_path, EventDataBase)
+        if kind != 'lc':
+            raise TypeError(f"{role}: an EVT file is required, got {kind!r}: {input_path}")
+        obj = LightcurveDataBase(path=input_path, **_decode_lc(input_path))
+    if isinstance(obj, LightcurveDataBase):
+        events = resolve_curve_events(obj, event_path)
+        if events is None:
+            raise ValueError(f"{role}: a matching filtered EVT file is required to measure Txx")
+        obj = events
+        event_path = None
+    if not isinstance(obj, EventDataBase):
+        raise TypeError(f"{role}: an EVT file or a file-backed event selection is required")
+    backing = event_path if event_path is not None else obj.path
+    path = None if backing is None else _Path(backing).expanduser()
+    if path is None or not path.is_file() or _guess_ogip_kind(path) != 'evt':
+        raise ValueError(f"{role}: a matching filtered EVT file is required to measure Txx")
+    _verify_event_view(obj, read_event(path, EventDataBase), role)
+    return obj
 
-    if _txx54_is_event_data_input(obj):
-        return _txx54_read_event_object(cast(EventDataBase, obj), arg_name=arg_name)
 
-    raise TypeError(
-        f"{arg_name}: txx 仅支持事件文件路径或 EventDataBase/EventData 输入，当前={type(obj).__name__}"
-    )
+def _txx54_event_input_to_dict(
+    obj: EventDataBase | LightcurveDataBase | str | _Path,
+    *,
+    arg_name: str,
+    event_path: str | _Path | None = None,
+) -> dict:
+    from jinwu.io.fits import _guess_ogip_kind
+
+    if isinstance(obj, (str, _Path)):
+        path = _Path(obj).expanduser()
+        agrees = event_path is None or path.resolve() == _Path(event_path).expanduser().resolve()
+        if agrees and path.is_file() and _guess_ogip_kind(path) == 'evt':
+            return _txx54_read_evt_file(path)
+    event = _resolve_duration_event(obj, event_path=event_path, role=arg_name)
+    return _txx54_read_event_object(event, arg_name=arg_name)
 
 
-def _txx54_bin_evt_to_array(evt: dict, binsize: float, t0: float, t1: float) -> np.ndarray:
-    if not np.isfinite(t0) or not np.isfinite(t1) or t1 <= t0:
-        raise ValueError(f"无效时间范围: t0={t0}, t1={t1}")
-    if not np.isfinite(binsize) or binsize <= 0.0:
-        raise ValueError(f"evt_binsize 必须为正数，当前={binsize}")
-
-    edges = _duration_fixed_edges(float(t0), float(t1), float(binsize))
-
-    hist, _ = np.histogram(np.asarray(evt['time'], dtype=float), bins=edges)
-    centers = 0.5 * (edges[:-1] + edges[1:])
-    return np.column_stack([centers.astype(float), hist.astype(float)])
+def _require_matching_duration_clock(src: dict, bkg: dict) -> None:
+    for key in ('timesys', 'mjdref', 'trefpos'):
+        a = src.get(key)
+        b = bkg.get(key)
+        if a is not None and b is not None:
+            equal = np.isclose(a, b, rtol=0, atol=1e-10) if key == 'mjdref' else str(a).upper() == str(b).upper()
+            if not equal:
+                raise ValueError(f'ON/OFF time reference differs: {key}')
 
 
 def _txx54_convert_event_inputs(
@@ -375,12 +318,18 @@ def _txx54_convert_event_inputs(
     alpha: Optional[float],
     *,
     evt_binsize: float,
+    event_path: str | _Path | None = None,
+    background_event_path: str | _Path | None = None,
 ) -> tuple[dict, Optional[dict], Optional[float]]:
     # evt_binsize 在事件直输模式下不参与输入转换；保留参数仅为兼容签名
     _ = float(evt_binsize)
 
-    src_evt = _txx54_event_input_to_dict(lc_src, arg_name='lc_src')
-    bkg_evt = None if background is None else _txx54_event_input_to_dict(background, arg_name='background')
+    src_evt = _txx54_event_input_to_dict(lc_src, arg_name='lc_src', event_path=event_path)
+    if background is None and background_event_path is not None:
+        background = background_event_path
+    bkg_evt = None if background is None else _txx54_event_input_to_dict(
+        background, arg_name='background', event_path=background_event_path,
+    )
 
     # 事件输入下，若未显式传 alpha，则优先用事件元信息估计
     if bkg_evt is not None and alpha is None:
@@ -402,7 +351,13 @@ def _duration_fixed_edges(start: float, stop: float, width: float) -> np.ndarray
     if not (np.isfinite(start) and np.isfinite(stop) and stop > start
             and np.isfinite(width) and width > 0):
         raise ValueError('Invalid duration interval or evt_binsize')
-    return np.r_[start, np.arange(start + width, stop, width), stop]
+    if start + width <= start:
+        raise ValueError('evt_binsize is below the resolution of the time grid')
+    inner = np.arange(start + width, stop, width)
+    tol = 2 * np.spacing(max(abs(start), abs(stop), width))
+    if inner.size and stop - inner[-1] <= tol:
+        inner = inner[:-1]
+    return np.r_[start, inner, stop]
 
 
 def _duration_event_blocks(times: np.ndarray, start: float, stop: float, p0: float) -> np.ndarray:
@@ -572,8 +527,8 @@ def _duration_koshut(curve_time: np.ndarray, cumulative: np.ndarray,
 
 
 def txx(
-    lc_src: 'EventDataBase | str | _Path',
-    background: Optional['EventDataBase | str | _Path'] = None,
+    lc_src: EventDataBase | LightcurveDataBase | str | _Path,
+    background: EventDataBase | LightcurveDataBase | str | _Path | None = None,
     *,
     alpha: Optional[float] = None,
     percent: float | Sequence[float] = (0.5, 0.9),
@@ -588,6 +543,8 @@ def txx(
     plateau_intervals: Optional[Sequence[Sequence[float]]] = None,
     reference_boundary_options: Optional[dict[str, float]] = None,
     additional_block_edges: Optional[Sequence[float]] = None,
+    event_path: str | _Path | None = None,
+    background_event_path: str | _Path | None = None,
     **kwargs,
 ) -> dict:
     """Event window with reference WXT edge rules and signed T50/T90, in seconds.
@@ -679,7 +636,10 @@ def txx(
         raise ValueError('percent must contain finite fractions in (0,1)')
     perc = np.unique(np.r_[requested, .5, .9])
     fractions = np.column_stack(((1-perc)/2, (1+perc)/2)).ravel()
-    src, bkg, alpha = _txx54_convert_event_inputs(lc_src, background, alpha, evt_binsize=evt_binsize)
+    src, bkg, alpha = _txx54_convert_event_inputs(
+        lc_src, background, alpha, evt_binsize=evt_binsize,
+        event_path=event_path, background_event_path=background_event_path,
+    )
     from jinwu.gti import merge_gti
 
     def bounds(evt):
@@ -695,12 +655,7 @@ def txx(
     if bkg is not None:
         if not np.allclose(limits, bounds(bkg), rtol=0, atol=1e-7):
             raise ValueError('ON/OFF GTI coverage differs; explicitly select identical continuous GTIs')
-        for key in ('timesys', 'mjdref', 'trefpos'):
-            a, b = src['time_reference'].get(key), bkg['time_reference'].get(key)
-            if a is not None and b is not None:
-                equal = np.isclose(a, b, rtol=0, atol=1e-10) if key == 'mjdref' else str(a).upper() == str(b).upper()
-                if not equal:
-                    raise ValueError(f'ON/OFF time reference differs: {key}')
+        _require_matching_duration_clock(src['time_reference'], bkg['time_reference'])
         alpha = _txx54_positive_scalar(alpha)
         if alpha is None:
             raise ValueError('background requires alpha or BACKSCAL/region area metadata')
@@ -1069,7 +1024,7 @@ def iterative_bayesian_blocks(
     """
     from scipy.signal import argrelmax, peak_prominences
 
-    from .binning import bayesian_blocks_exposure
+    from .blocks import _bayesian_blocks_exposure
 
     left = np.asarray(left, dtype=float)
     right = np.asarray(right, dtype=float)
@@ -1126,7 +1081,7 @@ def iterative_bayesian_blocks(
                               "background subtraction is unchanged", RuntimeWarning, stacklevel=2)
             segmentation_exposure = "live_exposure_zero_background"
             bb_exposure = expo
-        bb_index = bayesian_blocks_exposure(counts, bb_exposure, p0=p0)
+        bb_index = _bayesian_blocks_exposure(counts, bb_exposure, p0=p0)
         block_left = left[bb_index[:-1]]
         block_right = right[bb_index[1:] - 1]
         block_expo = np.asarray(
@@ -1349,28 +1304,9 @@ def _quantile_interval(
     return (t1, t2)
 
 
-def _project_counts_by_overlap(
-    src_left: np.ndarray,
-    src_right: np.ndarray,
-    src_counts: np.ndarray,
-    tgt_left: np.ndarray,
-    tgt_right: np.ndarray,
-) -> np.ndarray:
-    """按重叠比例把源网格箱的计数投影到目标网格（线性缩放）。"""
-    out = np.zeros(tgt_left.size, dtype=float)
-    if tgt_left.size == 0 or src_left.size == 0:
-        return out
-    for i in range(tgt_left.size):
-        a, b = float(tgt_left[i]), float(tgt_right[i])
-        overlap = np.minimum(src_right, b) - np.maximum(src_left, a)
-        frac = np.where(src_right > src_left, np.maximum(overlap, 0.0) / np.maximum(src_right - src_left, 1e-12), 0.0)
-        out[i] = float(np.sum(src_counts * frac))
-    return out
-
-
 def txx_iterbkg(
-    lc_src,
-    background=None,
+    lc_src: EventDataBase | LightcurveDataBase | str | _Path,
+    background: EventDataBase | LightcurveDataBase | str | _Path | None = None,
     *,
     alpha: Optional[float] = None,
     percent: float | Sequence[float] = (0.5, 0.9),
@@ -1382,6 +1318,9 @@ def txx_iterbkg(
     nsamples: int = 0,
     containment: float | Sequence[float] = 0.68,
     seed: Optional[int] = None,
+    event_path: str | _Path | None = None,
+    background_event_path: str | _Path | None = None,
+    lightcurve_dir: str | _Path | None = None,
 ) -> dict:
     """迭代背景自洽贝叶斯块法计算 T100/T90/T50（burstcube 方法，分箱光变输入）。
 
@@ -1396,9 +1335,11 @@ def txx_iterbkg(
     参数
     ----
     lc_src : LightcurveData | EventData | str | Path
-        源数据。事件输入会先按 ``evt_binsize`` 重分箱为光变。
-    background : 同上，可选。提供时按 ``alpha`` 缩放并投影到源网格，
-        作为 **固定** 背景模型（不再多项式拟合）；不提供则迭代拟合多项式背景。
+        源 EVT、已选事件对象或有可重放 EVT 的光变。使用 ``evt_binsize`` 重新计数。
+    background : 同上，可选。按与源相同的绝对网格重新计数，保持各自 GTI，
+        按 ``alpha`` 和有效曝光缩放为固定背景模式。
+    event_path, background_event_path : 对应所选事件的 EVT 路径，可选。
+    lightcurve_dir : 显式保留重新提取的源、背景光变的目录，可选。
     alpha : 源/背景缩放因子；未提供时尝试从元信息推断（同 ``bin_bblocks``）。
     percent : 分位（如 0.9 → T90）。
     nsamples : 重采样次数（0=不计算统计误差）。
@@ -1416,58 +1357,81 @@ def txx_iterbkg(
     ``status='needs_review'`` / ``duration_scope='diagnostic_only'`` 表示峰未被
     两侧夹定或迭代未收敛；此时数值仅作条件诊断，不是可信的完整暴发时长。
     """
-    from .binning import _infer_bin_geometry, _resolve_alpha_for_src_bkg
+    from jinwu.ogip.bins import _resolve_alpha_for_src_bkg
+    from jinwu.io.lightcurve import write_lc
+    from jinwu.io.lightcurve import _decode_lc
+    from jinwu.ogip.rebin import event_lightcurve_on_grid
 
-    # ---- 输入归一：统一到分箱光变的 (left, right, counts, exposure) ----
-    def _to_binned(obj):
-        if isinstance(obj, (str,)) or hasattr(obj, '__fspath__'):
-            # 按内容判型分发（guess_ogip_kind 区分事件/光变），
-            # 与对象输入汇合到同一处理路径（AUD-02）
-            from jinwu.ogip.io import guess_ogip_kind, read_evt, read_lc
-            kind = guess_ogip_kind(str(obj))
-            if kind == 'evt':
-                obj = read_evt(str(obj))
-            elif kind == 'lc':
-                obj = read_lc(str(obj))
-            else:
-                raise TypeError(
-                    f"txx_iterbkg: 输入文件 {obj} 被识别为 {kind!r}，"
-                    "需要事件文件或光变文件"
-                )
-        if isinstance(obj, EventDataBase):
-            from .binning import rebin_events_to_lightcurve
-            obj = rebin_events_to_lightcurve(obj, binsize=float(evt_binsize))
-        if not isinstance(obj, LightcurveDataBase):
-            raise TypeError(f"txx_iterbkg: 不支持的输入类型 {type(obj)!r}")
-        left, right, width = _infer_bin_geometry(obj)
-        # 绝对时间框架：读取器把 time 重定基到 0，绝对量保存在 timezero
-        # （absolute_time = time + timezero）。把 bin 几何平移回绝对框架，
-        # 使 src/bkg 共同网格按绝对时刻对齐（各自 timezero 可能不同），
-        # 且返回的 tstart/tstop 与 txx 一样是绝对 MET（AUD-02）。
-        tz = float(getattr(obj, 'timezero', 0.0) or 0.0)
-        if tz != 0.0:
-            left = left + tz
-            right = right + tz
-        declared_exposure = getattr(obj, 'bin_exposure', None)
-        expo = width if declared_exposure is None else np.asarray(declared_exposure, dtype=float)
-        vals = np.asarray(obj.value, dtype=float)
-        if obj.is_rate:
-            counts = vals * expo
-        else:
-            counts = vals.copy()
-        return left, right, counts, np.asarray(expo, dtype=float), obj
+    src = _resolve_duration_event(lc_src, event_path=event_path, role='lc_src')
+    if background is None and background_event_path is not None:
+        background = background_event_path
+    bkg = None if background is None else _resolve_duration_event(
+        background, event_path=background_event_path, role='background',
+    )
+    src_clock = _duration_time_reference(src, arg_name='lc_src')
+    if bkg is not None:
+        _require_matching_duration_clock(src_clock, _duration_time_reference(bkg, arg_name='background'))
 
-    left, right, counts, expo, lc_obj = _to_binned(lc_src)
+    # Build the common grid in the source clock to avoid loss of precision in MET.
+    zero = float(src.timezero or 0.0)
+    if src.gti_start is not None and src.gti_stop is not None and len(src.gti_start):
+        start, stop = float(np.min(src.gti_start)), float(np.max(src.gti_stop))
+    else:
+        raise ValueError('lc_src: event GTI is required to extract a duration light curve')
+    edges = _duration_fixed_edges(start, stop, float(evt_binsize))
 
-    # ---- 背景：投影到源网格并按 alpha 缩放 ----
-    bkg_counts_fixed = None
-    alpha_val = None
-    if background is not None:
-        b_left, b_right, b_counts, _b_expo, bkg_obj = _to_binned(background)
-        alpha_val = _resolve_alpha_for_src_bkg(alpha, lc_obj, bkg_obj, context="txx_iterbkg")
-        bkg_counts_fixed = float(alpha_val) * _project_counts_by_overlap(
-            b_left, b_right, b_counts, left, right
+    def materialize(evt: EventDataBase, directory: _Path, role: str) -> LightcurveDataBase:
+        template = LightcurveDataBase(
+            path=evt.path, header=evt.header, meta=evt.meta, headers_dump=evt.headers_dump,
+            timezero=zero, timezero_obj=src.timezero_obj, dt=float(evt_binsize),
         )
+        curve = event_lightcurve_on_grid(evt, edges[:-1], edges[1:], template=template)
+        prefix = _Path(evt.path).stem if evt.path is not None else "events"
+        output = directory / f"{prefix}_txx_{role}_lc_{float(evt_binsize):g}s.lc"
+        write_lc(curve, output)
+        loaded = LightcurveDataBase(path=output, **_decode_lc(output))
+        offset = float(loaded.timezero) - zero
+        atol = max(1e-9, 2 * abs(np.spacing(float(loaded.timezero))))
+        if not (
+            np.allclose(np.asarray(loaded.bin_lo) + offset, edges[:-1], rtol=0, atol=atol)
+            and np.allclose(np.asarray(loaded.bin_hi) + offset, edges[1:], rtol=0, atol=atol)
+        ):
+            raise ValueError(f"Duration light-curve grid did not survive FITS round-trip: {output}")
+        return loaded
+
+    if lightcurve_dir is None:
+        with TemporaryDirectory(prefix='jinwu_txx_') as tmp:
+            lc_obj = materialize(src, _Path(tmp), 'src')
+            bkg_obj = None if bkg is None else materialize(bkg, _Path(tmp), 'bkg')
+    else:
+        directory = _Path(lightcurve_dir)
+        directory.mkdir(parents=True, exist_ok=True)
+        lc_obj = materialize(src, directory, 'src')
+        bkg_obj = None if bkg is None else materialize(bkg, directory, 'bkg')
+
+    warnings.warn(
+        f"时标光变已从 EVT 在共同网格上按事件时间戳重新计数（请求箱宽 {evt_binsize:g} s）；"
+        "建议保留同筛选条件的源和背景 EVT。 "
+        f"Duration light curves were rebinned directly from EVT timestamps on a shared grid "
+        f"(requested width {evt_binsize:g} s); keep source and background EVT with matching selections.",
+        RuntimeWarning, stacklevel=2,
+    )
+    # Use the exact shared boundaries; the FITS reader restores the physical
+    # grid via TIMEZERO and TIMEPIXR, independently for each product.
+    left, right = edges[:-1] + zero, edges[1:] + zero
+    counts = np.asarray(lc_obj.counts, dtype=float)
+    expo = np.asarray(lc_obj.bin_exposure, dtype=float)
+    alpha_val = None
+    bkg_counts_fixed = None
+    if bkg_obj is not None:
+        alpha_val = _resolve_alpha_for_src_bkg(alpha, lc_obj, bkg_obj, context="txx_iterbkg")
+        b_counts = np.asarray(bkg_obj.counts, dtype=float)
+        b_expo = np.asarray(bkg_obj.bin_exposure, dtype=float)
+        uncovered = np.flatnonzero((expo > 0.0) & (b_expo <= 0.0))
+        if uncovered.size:
+            raise ValueError(f"Background has no exposure in source target bin {uncovered[0]} (zero-based)")
+        ratio = np.divide(expo, b_expo, out=np.zeros_like(expo), where=b_expo > 0.0)
+        bkg_counts_fixed = float(alpha_val) * b_counts * ratio
 
     # ---- 用户分位 → 内部统一补 0.5/0.9（与 txx 口径一致）----
     if np.ndim(percent) == 0:
@@ -1578,7 +1542,7 @@ def txx_iterbkg(
     seg_width = np.maximum(right - left, 1e-12)
     time_reference = (
         "absolute"
-        if float(getattr(lc_obj, 'timezero', 0.0) or 0.0) != 0.0
+        if zero != 0.0
         else "relative"
     )
     return {

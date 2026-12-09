@@ -88,7 +88,7 @@ def _grppha_output_error(outfile: Path, returncode: int, transcript: str) -> str
     if returncode != 0 or re.search(r'\bfatal\b|incomplete execution', transcript, re.IGNORECASE):
         return transcript.strip() or f'grppha exited with status {returncode}'
     try:
-        from jinwu.ogip.io import read_pha
+        from jinwu.io import read_pha
         pha = read_pha(outfile)
         if not len(pha.channels) or pha.grouping is None:
             return 'grppha output lacks spectrum channels or GROUPING'

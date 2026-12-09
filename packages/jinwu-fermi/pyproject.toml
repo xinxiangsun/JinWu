@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-fermi"
-version = "0.4.0"
+version = "0.5.0"
 description = "Fermi/GBM instrument support for the jinwu analysis toolkit."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -13,7 +13,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.4.0,<0.5",
+    "jinwu>=0.5.0,<0.6",
     "astro-gdt>=2.2",
     "astro-gdt-fermi>=2.2",
     "requests>=2.25",
@@ -53,6 +53,9 @@ Documentation = "https://jinwu.readthedocs.io"
 
 [project.entry-points."jinwu.instruments"]
 fermi = "jinwu.fermi"
+
+[project.entry-points."jinwu.scanners"]
+gbm = "jinwu.fermi.layout:GBMScanner"
 
 [tool.setuptools.packages.find]
 where = ["src"]

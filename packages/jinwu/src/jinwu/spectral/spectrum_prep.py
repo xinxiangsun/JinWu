@@ -1,4 +1,4 @@
-"""Prepared spectrum inputs built from scanned EP instrument products."""
+"""Prepared spectrum inputs built from scanned instrument products."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory
 
-from jinwu.instruments.config import instrument
+from jinwu.instruments.config import InstrumentConfig, instrument
 from jinwu.instruments import Catalog, Manifest, SpectrumBundle
 from jinwu.integrations.heasoft_grouping import ftgrouppha
 
@@ -24,6 +24,12 @@ __all__ = [
 
 @dataclass(slots=True)
 class PreparedSpectrum:
+    """Prepared PHA and ancillary paths.
+
+    The historical ``rmf`` field is the XSPEC response-binding path. ``rsp``
+    also identifies that path when the response includes effective area.
+    """
+
     instrument: str
     obsid: str | None
     module: str | None
@@ -39,6 +45,7 @@ class PreparedSpectrum:
     diagnostics: list[str] = field(default_factory=list)
     status: str = "ready"
     spectrum_key: str | None = None
+    rsp: Path | None = field(default=None, kw_only=True)
 
     @property
     def ready(self) -> bool:
@@ -126,20 +133,6 @@ def _default_outdir(data: Catalog | Manifest) -> Path:
     return root.parent / f"{root.name}_jinwu_fit"
 
 
-def _paths(bundle: SpectrumBundle) -> tuple[Path | None, Path | None, Path | None, Path | None]:
-    """提取源、背景、ARF、RMF 路径 / Extract source, background, ARF, RMF paths.
-
-    返回固定顺序四元组，缺失产品为 None，不访问文件系统。
-    Return that ordered four-tuple, using None for absent products; no file access.
-    """
-    return (
-        bundle.source_pha.path if bundle.source_pha else None,
-        bundle.background_pha.path if bundle.background_pha else None,
-        bundle.arf.path if bundle.arf else None,
-        bundle.rmf.path if bundle.rmf else None,
-    )
-
-
 def _group_directory(root: Path, bundle: SpectrumBundle, *, instrument_name: str) -> Path:
     """按观测和仪器作用域组织目录 / Derive an observation-scoped output path.
 
@@ -151,7 +144,7 @@ def _group_directory(root: Path, bundle: SpectrumBundle, *, instrument_name: str
     obsid = bundle.obsid or "unknown_obsid"
     if instrument_name.upper() == "FXT":
         return root / obsid / (bundle.module or "FXT")
-    return root / obsid / (bundle.detector or "WXT") / (bundle.source_id or "source")
+    return root / obsid / (bundle.detector or bundle.module or instrument_name) / (bundle.source_id or "source")
 
 
 def _stage_ancillary_file(
@@ -168,6 +161,7 @@ def _stage_ancillary_file(
     fallback. The directory must already exist. Return the staged path and
     modify disk.
     """
+    source = source.resolve()
     staged = directory / name
     if staged.exists() or staged.is_symlink():
         try:
@@ -187,33 +181,19 @@ def _stage_ancillary_file(
 def _stage_ancillary_files(
     directory: Path,
     *,
-    background: Path,
-    arf: Path,
-    rmf: Path,
+    background: Path | None,
+    arf: Path | None,
+    response: Path,
 ) -> dict[str, Path]:
-    """将辅助谱文件放到分组谱旁 / Stage ancillary files beside grouped PHA.
-
-    返回 BACKFILE、ANCRFILE、RESPFILE 到本地路径的映射；分别链接/复制
-    背景、ARF、RMF。目标使用原始 basename，调用者须避免同名文件冲突。
-    Return those three keyword-to-path mappings, staging background/ARF/RMF
-    with original basenames. Callers must avoid ancillary basename collisions.
-    """
+    """Stage each supplied ancillary file next to the grouped PHA."""
+    inputs = {"BACKFILE": background, "ANCRFILE": arf, "RESPFILE": response}
+    files = {key: path for key, path in inputs.items() if path is not None}
+    names = {path.name: path.resolve() for path in files.values()}
+    if any(names[path.name] != path.resolve() for path in files.values()):
+        raise ValueError("Distinct ancillary files share a basename")
     return {
-        "BACKFILE": _stage_ancillary_file(
-            directory,
-            background,
-            name=background.name,
-        ),
-        "ANCRFILE": _stage_ancillary_file(
-            directory,
-            arf,
-            name=arf.name,
-        ),
-        "RESPFILE": _stage_ancillary_file(
-            directory,
-            rmf,
-            name=rmf.name,
-        ),
+        key: _stage_ancillary_file(directory, path, name=path.name)
+        for key, path in files.items()
     }
 
 
@@ -234,14 +214,27 @@ def _validate_grouped_header_links(grouped_pha: Path, staged_files: dict[str, Pa
             header = hdus["SPECTRUM"].header
         except KeyError as exc:
             raise ValueError("grouped PHA has no SPECTRUM extension") from exc
-        for keyword, staged in staged_files.items():
-            if not staged.is_file():
+        for keyword in ("BACKFILE", "ANCRFILE", "RESPFILE"):
+            staged = staged_files.get(keyword)
+            expected = staged.name if staged is not None else "NONE"
+            if staged is not None and not staged.is_file():
                 raise FileNotFoundError(f"Staged {keyword} target does not exist: {staged}")
             actual = header.get(keyword)
-            if str(actual).strip() != staged.name:
-                raise ValueError(
-                    f"SPECTRUM {keyword}={actual!r}; expected staged filename {staged.name!r}"
-                )
+            if str(actual).strip() != expected:
+                raise ValueError(f"SPECTRUM {keyword}={actual!r}; expected {expected!r}")
+
+
+def _fit_response_kind(path: Path, *, has_arf: bool) -> str:
+    from jinwu.io import guess_ogip_kind
+
+    kind = guess_ogip_kind(path)
+    if kind == "rsp2":
+        raise ValueError("Select a single response from the time-dependent RSP2 before fitting")
+    if kind not in {"rmf", "rsp"}:
+        raise ValueError(f"Expected an OGIP response at {path}, got {kind!r}")
+    if kind == "rsp" and has_arf:
+        raise ValueError("The RSP already includes effective area; omit the separate ARF")
+    return kind
 
 
 def _prepared_from_bundle(
@@ -253,48 +246,76 @@ def _prepared_from_bundle(
     group_channel_range: tuple[int, int] | None,
     fit_energy_range_keV: tuple[float, float] | None,
     overwrite: bool,
+    config: InstrumentConfig | None = None,
 ) -> PreparedSpectrum:
-    """准备单组已扫描谱 / Prepare one scanned spectrum bundle for fitting.
+    """Group one scanned PHA with its applicable instrument defaults."""
+    from astropy.io import fits
+    import numpy as np
+    from jinwu.io import read_arf, read_pha, read_rmf, read_rsp
+    from jinwu.ogip.validation import check_response_compatibility
 
-    解析仪器配置的分组阈值和 keV 拟合范围；输入不完整返回 partial。
-    完整输入在独立目录链接辅助文件、调用 ftgrouppha，并检查头链接与通道
-    兼容性，将结果及诊断写入 PreparedSpectrum。不会执行谱拟合。
-    Resolve grouping threshold and fit energy range (keV) from configuration.
-    Incomplete input returns partial. Otherwise stage ancillary files, invoke
-    ftgrouppha, check links/channel compatibility, and return status/diagnostics.
-    No spectral fit is performed. Existing grouped output raises FileExistsError
-    unless overwrite=True; other staging/tool exceptions may propagate.
-    """
-    source, background, arf, rmf = _paths(bundle)
+    source = bundle.source_pha.path if bundle.source_pha else None
+    background = bundle.background_pha.path if bundle.background_pha else None
+    arf = bundle.arf.path if bundle.arf else None
+    rmf = bundle.rmf.path if bundle.rmf else None
+    rsp = bundle.rsp.path if bundle.rsp else None
+    response = rsp or rmf
     if bundle.source_pha is not None:
         instrument_name = bundle.source_pha.instrument
-    if group_min is None or fit_energy_range_keV is None:
+    cfg = config
+    if cfg is None and (group_min is None or fit_energy_range_keV is None):
         cfg = instrument(instrument_name)
-        if group_min is None:
-            group_min = cfg.spectrum.group_min_counts or cfg.group_min_counts or 1
-        if fit_energy_range_keV is None:
-            fit_energy_range_keV = cfg.spectrum.fit_energy_range_keV or cfg.energy_range_keV
+    if group_min is None:
+        assert cfg is not None
+        group_min = cfg.spectrum.group_min_counts or cfg.group_min_counts or 1
+    if fit_energy_range_keV is None:
+        assert cfg is not None
+        fit_energy_range_keV = cfg.spectrum.fit_energy_range_keV or cfg.energy_range_keV
     resolved_group_min = int(group_min)
     diagnostics = list(bundle.diagnostics)
+    prepared = PreparedSpectrum(
+        instrument=instrument_name,
+        obsid=bundle.obsid,
+        module=bundle.module,
+        detector=bundle.detector,
+        source_id=bundle.source_id,
+        source_pha=source,
+        grouped_pha=None,
+        background_pha=background,
+        arf=arf,
+        rmf=response,
+        rsp=rsp,
+        group_min=resolved_group_min,
+        energy_range_keV=fit_energy_range_keV,
+        diagnostics=diagnostics,
+    )
 
-    if not bundle.ready or any(path is None for path in (source, background, arf, rmf)):
+    if getattr(bundle, "rsp2", None) is not None:
+        diagnostics.append("select a single response for the source GTI before grouping an RSP2 spectrum")
+        prepared.status = "partial"
+        return prepared
+
+    if not bundle.ready or source is None or response is None or (
+        rsp is None and (arf is None or background is None)
+    ):
         diagnostics.append("spectrum bundle is not ready for grouping")
-        return PreparedSpectrum(
-            instrument=instrument_name,
-            obsid=bundle.obsid,
-            module=bundle.module,
-            detector=bundle.detector,
-            source_id=bundle.source_id,
-            source_pha=source,
-            grouped_pha=None,
-            background_pha=background,
-            arf=arf,
-            rmf=rmf,
-            group_min=resolved_group_min,
-            energy_range_keV=fit_energy_range_keV,
-            diagnostics=diagnostics,
-            status="partial",
-        )
+        prepared.status = "partial"
+        return prepared
+
+    try:
+        response_kind = _fit_response_kind(response, has_arf=arf is not None)
+        if rsp is not None and (rmf is not None or response_kind != "rsp"):
+            raise ValueError("A full RSP must supply effective area and be the sole response")
+        if background is None:
+            header = fits.getheader(source, "SPECTRUM")
+            if str(header.get("BACKFILE", "NONE")).strip().upper() not in {"", "NONE", "NULL"}:
+                raise ValueError("Supply the associated background file explicitly")
+        elif rsp is not None and not np.array_equal(read_pha(source).channels, read_pha(background).channels):
+            raise ValueError("Source/background channels do not match for the full RSP")
+    except (OSError, KeyError, ValueError) as exc:
+        diagnostics.append(f"cannot prepare grouped response: {exc}")
+        prepared.status = "failed"
+        return prepared
 
     grouped_dir = _group_directory(outdir, bundle, instrument_name=instrument_name)
     grouped_pha = grouped_dir / f"grouped_g{resolved_group_min}.pha"
@@ -302,78 +323,61 @@ def _prepared_from_bundle(
         raise FileExistsError(f"Prepared grouped PHA already exists: {grouped_pha}")
     grouped_dir.mkdir(parents=True, exist_ok=True)
     staged_files = _stage_ancillary_files(
-        grouped_dir,
-        background=background,
-        arf=arf,
-        rmf=rmf,
+        grouped_dir, background=background, arf=arf, response=response,
     )
+    timeout = config.execution.command_timeout_s if config is not None else None
     result = ftgrouppha(
         infile=source,
         outfile=grouped_pha,
         min_counts=resolved_group_min,
         channel_range=group_channel_range,
         rmf=staged_files["RESPFILE"],
-        arf=staged_files["ANCRFILE"],
-        bkg=staged_files["BACKFILE"],
+        arf=staged_files.get("ANCRFILE", Path("NONE")),
+        bkg=staged_files.get("BACKFILE", Path("NONE")),
         clobber=overwrite,
+        timeout=timeout if timeout is not None else 60,
     )
+    prepared.grouped_pha = grouped_pha
     if not bool(result.get("success")):
         diagnostics.append(f"ftgrouppha failed for {source.name}: {result.get('error') or result.get('message')}")
-        status = "failed"
-    else:
-        grouped_pha = Path(result.get("outfile", grouped_pha)).expanduser().resolve()
-        status = "ready"
-        try:
-            _validate_grouped_header_links(grouped_pha, staged_files)
-        except Exception as exc:
-            diagnostics.append(f"failed to validate grouped PHA ancillary links: {exc}")
-            status = "partial"
+        prepared.status = "failed"
+        return prepared
 
-        try:
-            from jinwu.ogip.io import read_pha, read_rmf, read_arf
-            from jinwu.ogip.validation import check_response_compatibility
+    output = Path(str(result.get("outfile", grouped_pha))).expanduser().resolve()
+    prepared.grouped_pha = output
+    try:
+        _validate_grouped_header_links(output, staged_files)
+    except Exception as exc:
+        diagnostics.append(f"failed to validate grouped PHA ancillary links: {exc}")
+        prepared.status = "partial"
 
-            compatibility = check_response_compatibility(
-                read_pha(grouped_pha), read_rmf(staged_files["RESPFILE"]),
-                arf=read_arf(staged_files["ANCRFILE"]),
-            )
-            diagnostics.extend(
-                f"response compatibility {message.level.lower()} [{message.code}]: {message.message}"
-                for message in compatibility.messages
-            )
-            if not compatibility.ok:
-                status = "failed"
-            elif any(
-                message.level == "WARN" or message.code == "COMPAT_NOT_CHECKED"
-                for message in compatibility.messages
-            ) and status != "failed":
-                status = "partial"
-        except Exception as exc:
-            diagnostics.append(f"failed to check grouped PHA/RMF/ARF compatibility: {exc}")
-            if status != "failed":
-                status = "partial"
-
-    return PreparedSpectrum(
-        instrument=instrument_name,
-        obsid=bundle.obsid,
-        module=bundle.module,
-        detector=bundle.detector,
-        source_id=bundle.source_id,
-        source_pha=source,
-        grouped_pha=grouped_pha,
-        background_pha=background,
-        arf=arf,
-        rmf=rmf,
-        group_min=resolved_group_min,
-        energy_range_keV=fit_energy_range_keV,
-        diagnostics=diagnostics,
-        status=status,
-    )
+    try:
+        read_response = read_rsp if response_kind == "rsp" else read_rmf
+        compatibility = check_response_compatibility(
+            read_pha(output), read_response(staged_files["RESPFILE"]),
+            arf=read_arf(staged_files["ANCRFILE"]) if arf is not None else None,
+        )
+        diagnostics.extend(
+            f"response compatibility {message.level.lower()} [{message.code}]: {message.message}"
+            for message in compatibility.messages
+        )
+        if not compatibility.ok:
+            prepared.status = "failed"
+        elif any(
+            message.level == "WARN" or message.code == "COMPAT_NOT_CHECKED"
+            for message in compatibility.messages
+        ):
+            prepared.status = "partial"
+    except Exception as exc:
+        diagnostics.append(f"failed to check grouped PHA and response compatibility: {exc}")
+        prepared.status = "partial"
+    return prepared
 
 
 def prepare_spectra(
     data: Catalog | Manifest,
     *,
+    config: InstrumentConfig | None = None,
     outdir: str | Path | None = None,
     group_min: int | None = None,
     group_channel_range: tuple[int, int] | None = None,
@@ -385,8 +389,12 @@ def prepare_spectra(
     Parameters
     ----------
     data : Catalog or Manifest
-        scan 得到的产品清单；须包含源谱、背景谱、ARF、RMF 配对。
-        Scanned product catalog/manifest with source, background, ARF, RMF bundles.
+        scan 得到的产品清单，响应可为 RMF+ARF 或已选定的单窗口 RSP。
+        Scanned catalog or manifest with RMF+ARF or selected single RSP per bundle.
+    config : InstrumentConfig or None
+        当前运行的仪器配置。显式分组和拟合能段参数优先。缺省按仪器名取默认配置。
+        Active instrument configuration. Explicit grouping and fit-band options win.
+        If omitted, defaults can be looked up by instrument name.
     outdir : str or Path or None
         独立输出目录；默认扫描根目录的同级 <name>_jinwu_fit。
         Output root; defaults to sibling <scan-root-name>_jinwu_fit.
@@ -411,6 +419,8 @@ def prepare_spectra(
         all-ready spectra; any failed gives failed, otherwise partial. Inspect
         individual statuses. This function writes products but does not fit them.
     """
+    if fit_energy_range_keV is None and config is not None:
+        fit_energy_range_keV = config.spectrum.fit_energy_range_keV or config.energy_range_keV
     if fit_energy_range_keV is not None:
         limits = tuple(map(float, fit_energy_range_keV))
         if len(limits) != 2 or not all(map(math.isfinite, limits)) or not 0 < limits[0] < limits[1]:
@@ -431,6 +441,7 @@ def prepare_spectra(
             spectrum = _prepared_from_bundle(
                 bundle,
                 instrument_name=manifest.instrument,
+                config=config,
                 outdir=target_root,
                 group_min=group_min,
                 group_channel_range=group_channel_range,
@@ -535,7 +546,15 @@ def _ogip_type1(path: Path, row: int | None):
             if np.any(~np.isfinite(values)) or np.any(np.asarray(values) <= 0):
                 raise ValueError(f"Invalid {key} in {path}")
         copies = [hdus[0].copy(), spectrum]
-        copies.extend(h.copy() for h in hdus[1:] if h.name != "SPECTRUM")
+        for hdu in hdus[1:]:
+            if hdu.name == "SPECTRUM":
+                continue
+            if isinstance(hdu, fits.BinTableHDU) and hdu.data is not None:
+                # Resolve variable-length fields before copying their FITS heap.
+                for column in hdu.columns:
+                    if column.format.format in {"P", "Q"}:
+                        _ = hdu.data[column.name]
+            copies.append(hdu.copy())
         return fits.HDUList(copies)
 
 
@@ -552,8 +571,10 @@ def prepare_ogip_spectrum(
 
     ``energy_range`` is a two-element Quantity convertible to keV. ``source_row``
     and ``background_row`` are 1-based for type-II files and None for type-I.
-    Explicit response/background/ARF paths override header associations. An
-    existing background association may not silently be discarded: supply its
+    Explicit response/background/ARF paths override header associations.
+    Supply either a single RSP with effective area, or an RMF with an optional
+    separate ARF. Select a single response from a time-dependent RSP before fitting.
+    An existing background association may not silently be discarded: supply its
     file explicitly. No regrouping, fitting, or count correction is performed.
     Original counts, errors, exposure, channel numbers and grouping are retained;
     type-II vectors are written as type-I doubles (the generic PHA writer uses
@@ -565,7 +586,7 @@ def prepare_ogip_spectrum(
     """
     import astropy.units as u
     import numpy as np
-    from jinwu.ogip.io import read_pha, read_rmf, read_arf
+    from jinwu.io import read_arf, read_pha, read_rmf, read_rsp
     from jinwu.ogip.validation import check_response_compatibility
 
     if not isinstance(energy_range, u.Quantity):
@@ -573,9 +594,11 @@ def prepare_ogip_spectrum(
     band = np.asarray(energy_range.to_value(u.keV))
     if band.shape != (2,) or not np.all(np.isfinite(band)) or not 0 < band[0] < band[1]:
         raise ValueError("energy_range must contain positive increasing limits")
-    paths = [Path(p).expanduser().resolve(strict=True) if p is not None else None
-             for p in (source, background, response, arf)]
-    source, background, response, arf = paths
+    source = Path(source).expanduser().resolve(strict=True)
+    response = Path(response).expanduser().resolve(strict=True)
+    background = Path(background).expanduser().resolve(strict=True) if background is not None else None
+    arf = Path(arf).expanduser().resolve(strict=True) if arf is not None else None
+    response_kind = _fit_response_kind(response, has_arf=arf is not None)
     if background is None and (background_row is not None or background_poisson is not None):
         raise ValueError("Background metadata requires a background file")
     output = Path(outdir).expanduser().resolve()
@@ -627,7 +650,8 @@ def prepare_ogip_spectrum(
             header["ANCRFILE"] = "effective_area.arf" if arf is not None else "NONE"
             hdus.writeto(staging / ("source.pha" if index == 0 else "background.pha"), checksum=True)
             hdus.close()
-        rmf = read_rmf(staging / "response.rsp")
+        read_response = read_rsp if response_kind == "rsp" else read_rmf
+        rmf = read_response(staging / "response.rsp")
         pha = read_pha(staging / "source.pha")
         compatibility = check_response_compatibility(
             pha, rmf,
@@ -667,4 +691,5 @@ def prepare_ogip_spectrum(
         rmf=output / "response.rsp", group_min=0, energy_range_keV=tuple(map(float, band)),
         diagnostics=["Existing grouping preserved; no regrouping", f"Selected source row: {source_row}; background row: {background_row}"],
         spectrum_key=spectrum_key,
+        rsp=output / "response.rsp" if response_kind == "rsp" else None,
     )

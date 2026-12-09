@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import math
+import re
 from pathlib import Path
 from typing import Any, ClassVar, Iterator, Literal, Mapping
 
@@ -302,7 +303,45 @@ class GBMAnalysisConfig:
         return (self.photon_index_primary, *grid)
 
 
+@dataclass(frozen=True, slots=True)
+class ScanRules:
+    """Registered file identification and pairing rules for one layout.
+
+    Header tests are case-insensitive full regular expressions. Product rules
+    pair a role with a filename pattern, optionally capturing obsid, module,
+    detector and source_id. A pattern containing a slash sees the relative path.
+    FITS fields provide identity when it is absent from the filename.
+    """
+
+    mode: str
+    identity: tuple[tuple[str, str], ...]
+    products: tuple[tuple[str, str], ...] = ()
+    identity_fields: tuple[tuple[str, str], ...] = (
+        ("obsid", "OBS_ID"), ("detector", "DETNAM"),
+    )
+    science_hdus: tuple[str, ...] = ("EVENTS", "SPECTRUM")
+    required_roles: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        mode = self.mode.strip().casefold()
+        if not mode or not self.identity:
+            raise ValueError("Scan rules require a mode and FITS identity tests")
+        object.__setattr__(self, "mode", mode)
+        for _, pattern in (*self.identity, *self.products):
+            re.compile(pattern, re.IGNORECASE)
+        allowed_fields = {"obsid", "module", "detector", "source_id"}
+        if any(field not in allowed_fields for field, _ in self.identity_fields):
+            raise ValueError("Scan identity fields must name obsid, module, detector or source_id")
+
+
+_EP_WXT_SCAN = ScanRules("wxt", (("TELESCOP", r"EP|EINSTEIN PROBE"), ("INSTRUME", "WXT")))
+_EP_FXT_SCAN = ScanRules("fxt", (("TELESCOP", r"EP|EINSTEIN PROBE"), ("INSTRUME", "FXT[AB]?")))
+_GBM_SCAN = ScanRules("gbm", (("TELESCOP", r"FERMI|GLAST"), ("INSTRUME", "GBM")),
+                      science_hdus=("EVENTS", "SPECTRUM"))
+_GBM_SPECTRA_SCAN = replace(_GBM_SCAN, mode="gbm-spectra")
+
 _INSTRUMENT_REGISTRY: dict[str, type["InstrumentConfig"]] = {}
+_SCAN_MODE_CONFIGS: dict[str, type["InstrumentConfig"]] = {}
 
 
 def _registry_key(name: str) -> str:
@@ -310,7 +349,13 @@ def _registry_key(name: str) -> str:
 
 
 def register_instrument(cls: type["InstrumentConfig"]) -> type["InstrumentConfig"]:
-    """Register an instrument config class by class name and aliases."""
+    """Register an instrument, its aliases and its default scan rules."""
+    rules = cls.default_scan_rules
+    if rules is not None:
+        previous = _SCAN_MODE_CONFIGS.get(rules.mode)
+        if previous is not None and previous is not cls and previous.default_scan_rules != rules:
+            raise ValueError(f"Conflicting scan rules for mode {rules.mode!r}")
+        _SCAN_MODE_CONFIGS.setdefault(rules.mode, cls)
     _INSTRUMENT_REGISTRY[_registry_key(cls.__name__)] = cls
     for alias in getattr(cls, "aliases", ()):
         _INSTRUMENT_REGISTRY[_registry_key(alias)] = cls
@@ -335,6 +380,7 @@ class InstrumentConfig:
     energy_range_keV: tuple[float, float]
     detector: str | None = None
     scanner: str | None = None
+    scan_rules: ScanRules | None = field(default=None, kw_only=True)
     modules: tuple[str, ...] = ()
     detector_pattern: str | None = None
     group_min_counts: int | None = None
@@ -400,12 +446,15 @@ class InstrumentConfig:
     bxa: BXAConfig = field(default_factory=BXAConfig)
 
     aliases: ClassVar[tuple[str, ...]] = ()
+    default_scan_rules: ClassVar[ScanRules | None] = None
 
     # 允许的响应文件类型（OGIP 词表；见 response_type 字段注释与参考）
     _RESPONSE_TYPES: ClassVar[tuple[str, ...]] = ("rsp2", "drm", "rsp", "rmf")
 
     def __post_init__(self) -> None:
         """校验 response_type 词表并维护 rmf⇒ARF 配对约束（0.2.0）。"""
+        if self.scan_rules is None:
+            self.scan_rules = self.default_scan_rules
         self.energy_range_keV = self.energy_range_keV
         if (
             self.response_type is not None
@@ -463,6 +512,7 @@ class FXT(InstrumentConfig):
     0.3–10 keV.
     """
 
+    default_scan_rules = _EP_FXT_SCAN
     aliases = ("EP_FXT",)
 
     def __init__(self, **kwargs: Any):
@@ -471,6 +521,7 @@ class FXT(InstrumentConfig):
             "mission": "EP",
             "energy_range_keV": (0.3, 10.0),
             "scanner": "fxt",
+            "pipeline": "ep.fxt",
             "modules": ("FXTA", "FXTB"),
             "group_min_counts": 3,
             "band": "X",
@@ -503,6 +554,7 @@ class FXT(InstrumentConfig):
 class WXT(InstrumentConfig):
     """Einstein Probe Wide-field X-ray Telescope."""
 
+    default_scan_rules = _EP_WXT_SCAN
     aliases = ("EP_WXT",)
 
     def __init__(self, **kwargs: Any):
@@ -825,7 +877,9 @@ class GBM(InstrumentConfig):
             raise ValueError(f"Unknown GBM detector: {detector}. Available: {choices}")
         defaults: dict[str, Any] = {
             "name": f"GBM_{detector}",
+            "scan_rules": _GBM_SCAN,
             "mission": "Fermi",
+            "scanner": "gbm",
             "detector": detector,
             "energy_range_keV": self.detectors[detector],
             "group_min_counts": 25,
@@ -866,6 +920,7 @@ class GBMContinuous(InstrumentConfig):
     ``gbm_drm_gen``) and fixed-shape power-law profile likelihoods.
     """
 
+    default_scan_rules: ClassVar[ScanRules | None] = _GBM_SCAN
     aliases = ("FERMI_GBM_CONTINUOUS", "fermi.gbm")
 
     def __init__(self, **kwargs: Any):
@@ -893,6 +948,7 @@ class GBMContinuous(InstrumentConfig):
         defaults: dict[str, Any] = {
             "name": "GBMContinuous",
             "mission": "Fermi",
+            "scanner": "gbm",
             "energy_range_keV": analysis.nai_band_keV,
             "group_min_counts": 25,
             "band": "Gamma",
@@ -924,6 +980,50 @@ class GBMContinuous(InstrumentConfig):
                 unavailable_reason=None,
             ),
             "gbm_analysis": analysis,
+        }
+        defaults.update(kwargs)
+        super().__init__(**defaults)
+
+
+@register_instrument
+class GBMSpectra(GBMContinuous):
+    """Analyze existing Type I GBM source/background spectra and responses."""
+
+    aliases = ("gbm-spectra", "FERMI_GBM_SPECTRA")
+    # FITS headers identify GBM. The run configuration selects the analysis.
+    default_scan_rules = None
+
+    def __init__(self, **kwargs: Any):
+        kwargs.setdefault("name", "GBMSpectra")
+        kwargs.setdefault("pipeline", "fermi.gbm.spectra")
+        kwargs.setdefault("scan_rules", _GBM_SPECTRA_SCAN)
+        kwargs.setdefault("response_type", "rsp")
+        super().__init__(**kwargs)
+
+
+@register_instrument
+class GRM(InstrumentConfig):
+    """SVOM GRM spectra stored as matching sg01–sg03 PHA, BAK and RSP files."""
+
+    aliases = ("SVOM_GRM",)
+    default_scan_rules = ScanRules(
+        mode="grm",
+        identity=(("TELESCOP", "SVOM"), ("INSTRUME", "GRM")),
+        products=(
+            ("source_pha", r"(?P<detector>sg0[1-3])\.pha"),
+            ("background_pha", r"(?P<detector>sg0[1-3])\.bak"),
+            ("rsp", r"(?P<detector>sg0[1-3])\.rsp"),
+        ),
+        required_roles=("background_pha", "rsp"),
+    )
+
+    def __init__(self, **kwargs: Any):
+        defaults: dict[str, Any] = {
+            "name": "GRM",
+            "mission": "SVOM",
+            "energy_range_keV": (30.0, 5000.0),
+            "response_type": "rsp",
+            "spectrum": SpectrumConfig(group_min_counts=5, fit_energy_range_keV=(30.0, 5000.0)),
         }
         defaults.update(kwargs)
         super().__init__(**defaults)

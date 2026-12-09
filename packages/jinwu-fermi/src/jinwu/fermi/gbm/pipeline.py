@@ -13,7 +13,6 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 import csv
 import functools
-import gzip
 import json
 import logging
 import math
@@ -22,7 +21,8 @@ from pathlib import Path
 import shutil
 import subprocess
 from statistics import NormalDist
-from typing import Any, ClassVar, Iterable, Literal, Mapping, Sequence
+from tempfile import TemporaryDirectory
+from typing import Any, ClassVar, Iterable, Literal, Mapping, NamedTuple, Self, Sequence
 import warnings
 
 import astropy.units as u
@@ -30,7 +30,8 @@ from astropy.coordinates import SkyCoord
 from astropy.time import TimeDelta
 import numpy as np
 
-from jinwu.instruments.config import GBM, GBMAnalysisConfig
+from jinwu.instruments import Catalog
+from jinwu.instruments.config import GBM, GBMAnalysisConfig, InstrumentConfig
 from jinwu.settings import UpperLimitConfig
 from jinwu.workflows.pipeline import (
     InstrumentPipeline,
@@ -38,10 +39,16 @@ from jinwu.workflows.pipeline import (
     PipelineStage,
     PipelineStatus,
     StageResult,
+    _fingerprint,
     register_pipeline,
 )
 from jinwu.utils.provenance import sha256_file as _sha256
 from jinwu.time import Time
+
+from ..detectors import BGO_DETECTORS as _BGO_DETECTORS
+from ..detectors import NAI_DETECTORS as _NAI_DETECTORS
+from ..detectors import _normalise_detector
+from ..layout import find_product_files, validate_archive_rules
 
 __all__ = [
     "GBMFlareInterval",
@@ -70,9 +77,6 @@ __all__ = [
     "powerlaw_energy_flux_per_norm",
     "main",
 ]
-
-_NAI_DETECTORS = tuple(f"n{index}" for index in range(10)) + ("na", "nb")
-_BGO_DETECTORS = ("b0", "b1")
 
 logger = logging.getLogger(__name__)
 
@@ -2007,117 +2011,180 @@ def single_response(
 ) -> Path | tuple[Path, dict[str, Any]]:
     """Return an OGIP single-matrix RSP covering one source segment.
 
-    For RSP2 inputs the default is a midpoint interpolation for backwards
-    compatibility.  When ``time_intervals`` are supplied (normally the TTE
-    GTI overlap), the matrices are exposure weighted across those intervals.
+    For inputs with multiple matrix HDUs, the default is midpoint
+    interpolation. When ``time_intervals`` are supplied (normally the TTE GTI
+    overlap), the matrices are exposure weighted across those intervals.
     A midpoint approximation is retained only when its folded power-law rate
-    differs from the exposure-weighted rate by at most ``midpoint_tolerance``;
-    otherwise the weighted response is written.  The choice and comparison
-    are returned when ``return_metadata=True`` and are also persisted by the
-    pipeline report.
+    differs from the exposure-weighted rate by at most ``midpoint_tolerance``.
+    The choice and comparison are returned when ``return_metadata=True`` and
+    are also persisted by the pipeline report.
 
-    The output is post-processed for the two consumers of this file:
-
-    - PyXspec ``fakeit`` requires the OGIP "SPECRESP MATRIX" name, while
-      ``jinwu.ogip.io.read_rmf`` requires the legacy "MATRIX" name: keep the
-      latter, ``fakeit`` accepts both.
-    - jinwu maps ``fakeit`` output channels (1-based) through the response
-      EBOUNDS CHANNEL column, so stored 0-based channels are renumbered.
+    The output uses the MATRIX extension name and one-based channel labels
+    for the existing XSPEC and JinWu consumers. Input files are treated as
+    read-only, regardless of suffix.
     """
     from astropy.io import fits
 
     rsp_path = Path(rsp_path)
     out_dir = Path(out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
+    out = out_dir / f"gbm_{detector}_response.rsp"
+    if rsp_path.resolve() == out.resolve():
+        raise ValueError(
+            "single_response output must be separate from the input response; "
+            "reference RSP files are read-only"
+        )
     metadata: dict[str, Any] = {
         "input": str(rsp_path.resolve()),
         "detector": str(detector).lower(),
-        "time_weighting": "not_applicable",
+        "time_weighting": "single_matrix_input",
         "midpoint_relative_difference": None,
         "midpoint_tolerance": float(midpoint_tolerance),
         "gti_intervals_met": None,
     }
     if not math.isfinite(float(midpoint_tolerance)) or not 0.0 <= float(midpoint_tolerance) < 1.0:
         raise ValueError("midpoint_tolerance must be finite and in [0, 1)")
-    is_rsp2 = rsp_path.name.lower().endswith((".rsp2", ".rsp2.gz"))
-    rsp2_input = rsp_path
-    temporary_rsp2: Path | None = None
-    if is_rsp2 and rsp_path.name.lower().endswith(".gz"):
-        # GDT accepts an uncompressed RSP2 path more reliably across releases;
-        # keep the archive untouched and stage a private copy for reading.
-        token = "".join(
-            character if character.isalnum() or character in "._-" else "_"
-            for character in rsp_path.stem
-        )
-        temporary_rsp2 = out_dir / f".{token or 'input'}.rsp2"
-        with gzip.open(rsp_path, "rb") as source, temporary_rsp2.open("wb") as target:
-            shutil.copyfileobj(source, target)
-        rsp2_input = temporary_rsp2
-    try:
-        if is_rsp2:
-            from gdt.missions.fermi.gbm.response import GbmRsp2
 
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore")
-                rsp2 = GbmRsp2.open(str(rsp2_input))
-            rsp, response_meta = _select_rsp2_response(
-                rsp2,
-                mid_met=float(mid_met),
-                time_intervals=time_intervals,
-                energy_band_keV=energy_band_keV,
-                photon_index=float(photon_index),
-                midpoint_tolerance=float(midpoint_tolerance),
+    out_dir.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".gbm-rsp-", dir=out_dir) as staging_dir:
+        staged_output = Path(staging_dir) / out.name
+        with fits.open(rsp_path, memmap=False) as hdul:
+            matrices = _gbm_response_matrices(hdul)
+            if not matrices or "EBOUNDS" not in hdul:
+                raise ValueError(f"{rsp_path} lacks EBOUNDS/MATRIX extensions")
+            # Preserve time selection for a valid one-window RSP2. Actual
+            # matrix count decides multi-matrix routing, irrespective of suffix.
+            single_window_rsp2 = (
+                len(matrices) == 1
+                and rsp_path.name.lower().endswith((".rsp2", ".rsp2.gz"))
+                and hdul[0].header.get("DRM_NUM") == 1
+                and all(key in matrices[0].header for key in ("TSTART", "TSTOP", "TRIGTIME"))
             )
-            metadata.update(response_meta)
-            out = out_dir / f"gbm_{detector}_response.rsp"
-            if out.exists():
-                out.unlink()
-            rsp.write(str(out_dir), filename=out.name)
-        else:
-            # Never mutate a caller's downloaded/reference response while
-            # normalizing channels or extension names.  The pipeline writes all
-            # post-processing below its isolated workspace.
-            out = out_dir / f"gbm_{detector}_response.rsp"
-            if rsp_path.resolve() == out.resolve():
-                raise ValueError(
-                    "single_response output must be separate from the input response; "
-                    "reference RSP files are read-only"
+            if len(matrices) > 1 or single_window_rsp2:
+                from gdt.missions.fermi.gbm.response import GbmRsp2
+
+                # GDT takes the declared count, assumes positional HDUs,
+                # and decodes F_CHAN as one-based.
+                ordered_hdus = [hdul[0], hdul["EBOUNDS"], *matrices]
+                rsp2_input = rsp_path
+                if (
+                    rsp_path.suffix.lower() != ".rsp2"
+                    or hdul[0].header.get("DRM_NUM") != len(matrices)
+                    or list(hdul) != ordered_hdus
+                    or any(
+                        hdu.name != "SPECRESP MATRIX" or _gbm_f_chan_origin(hdu) != 1
+                        for hdu in matrices
+                    )
+                ):
+                    rsp2_input = Path(staging_dir) / "input.rsp2"
+                    hdul[0].header["DRM_NUM"] = len(matrices)
+                    for matrix in matrices:
+                        matrix.name = "SPECRESP MATRIX"
+                        _rebase_gbm_f_chan(matrix)
+                    fits.HDUList(ordered_hdus).writeto(rsp2_input, checksum=True)
+
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    rsp2 = GbmRsp2.open(str(rsp2_input))
+                rsp, response_meta = _select_rsp2_response(
+                    rsp2,
+                    mid_met=float(mid_met),
+                    time_intervals=time_intervals,
+                    energy_band_keV=energy_band_keV,
+                    photon_index=float(photon_index),
+                    midpoint_tolerance=float(midpoint_tolerance),
                 )
-            if rsp_path.resolve() != out.resolve():
-                shutil.copy2(rsp_path, out)
-            metadata["time_weighting"] = "single_matrix_input"
-        if not out.exists():
-            raise RuntimeError(f"single-matrix response was not written: {out}")
-        with fits.open(out, mode="update") as hdul:
-            for hdu in hdul:
-                if hdu.name.upper() == "SPECRESP MATRIX":
-                    hdu.name = "MATRIX"
-                    break
-            ebounds = hdul["EBOUNDS"]
-            col_idx = ebounds.columns.names.index("CHANNEL") + 1
-            channels = np.asarray(ebounds.data["CHANNEL"], dtype=int)
-            tlmin = int(ebounds.header.get(f"TLMIN{col_idx}", int(channels.min())))
-            shift = 1 - tlmin
-            if shift:
-                ebounds.data["CHANNEL"] = channels + shift
-                ebounds.header[f"TLMIN{col_idx}"] = 1
-                tlmax = ebounds.header.get(f"TLMAX{col_idx}")
-                if tlmax is not None:
-                    ebounds.header[f"TLMAX{col_idx}"] = int(tlmax) + shift
-            hdul.flush()
-        with fits.open(out, memmap=False) as hdul:
-            names = {hdu.name.upper() for hdu in hdul}
-            if "EBOUNDS" not in names or "MATRIX" not in names:
-                raise ValueError(f"{out} lacks EBOUNDS/MATRIX extensions: {[h.name for h in hdul]}")
-        if return_metadata:
-            return out, metadata
-        return out
-    finally:
-        if temporary_rsp2 is not None:
-            try:
-                temporary_rsp2.unlink()
-            except OSError:
-                pass
+                metadata.update(response_meta)
+
+                # GDT writes the selected dense matrix as-is, so the inherited
+                # sparse group descriptors would mis-index some rows.
+                photon_bins, channels = rsp.drm.matrix.shape
+                rsp._ngrp = np.ones(photon_bins, dtype=np.int16)
+                rsp._fchan = np.ones((photon_bins, 1), dtype=np.int16)
+                rsp._nchan = np.full((photon_bins, 1), channels, dtype=np.int16)
+                rsp.write(staging_dir, filename=out.name)
+                with fits.open(staged_output, mode="update", memmap=False) as generated:
+                    _normalize_single_gbm_response(generated, generated["SPECRESP MATRIX"])
+            else:
+                _normalize_single_gbm_response(hdul, matrices[0])
+                hdul.writeto(staged_output, checksum=True)
+        staged_output.replace(out)
+
+    if return_metadata:
+        return out, metadata
+    return out
+
+
+def _gbm_response_matrices(hdul: Any) -> list[Any]:
+    """Find matrix HDUs by columns and accept legacy dense extension names."""
+    from astropy.io import fits
+
+    matrices = []
+    for hdu in hdul:
+        if isinstance(hdu, (fits.BinTableHDU, fits.TableHDU)):
+            columns = {name.upper() for name in hdu.columns.names or ()}
+            if "MATRIX" in columns and (
+                {"ENERG_LO", "ENERG_HI"}.issubset(columns)
+                or hdu.name.upper() in ("MATRIX", "SPECRESP MATRIX", "SPECRESP")
+            ):
+                matrices.append(hdu)
+    return matrices
+
+
+def _gbm_f_chan_origin(matrix: Any) -> int:
+    column = matrix.columns.names.index("F_CHAN") + 1
+    key = f"TLMIN{column}"
+    value = matrix.header.get(key, 1)
+    try:
+        origin = int(value)
+        if isinstance(value, bool) or float(value) != origin:
+            raise ValueError
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"GBM response {key} for F_CHAN must be an integer") from exc
+    return origin
+
+
+def _rebase_gbm_f_chan(matrix: Any) -> None:
+    """Use GBM's one-based F_CHAN independently of EBOUNDS labels."""
+    if "F_CHAN" not in matrix.columns.names:
+        return  # Legacy, already-dense single-matrix input.
+    column = matrix.columns.names.index("F_CHAN") + 1
+    origin = _gbm_f_chan_origin(matrix)
+    shift = 1 - origin
+    if shift:
+        # Materialize all variable-length columns before editing one so
+        # Astropy rebuilds their shared FITS heap consistently.
+        for field in matrix.columns:
+            if field.format.format in ("P", "Q"):
+                matrix.data.field(field.name)
+        starts = matrix.data["F_CHAN"]
+        channel_count = int(matrix.header["DETCHANS"])
+        scalar_starts = starts.ndim == 1 and starts.dtype.kind != "O"
+        for row, groups in enumerate(matrix.data["N_GRP"]):
+            if not groups:
+                continue
+            first = np.atleast_1d(starts[row])[:int(groups)]
+            offsets = np.asarray([int(value) - origin for value in first])
+            if np.any((offsets < 0) | (offsets >= channel_count)):
+                raise ValueError("GBM F_CHAN lies outside the declared channel origin and range")
+            if scalar_starts:
+                starts[row] = offsets[0] + 1
+            else:
+                starts[row][:int(groups)] = offsets + 1
+        if f"TLMAX{column}" in matrix.header:
+            matrix.header[f"TLMAX{column}"] += shift
+    matrix.header[f"TLMIN{column}"] = 1
+
+
+def _normalize_single_gbm_response(hdul: Any, matrix: Any) -> None:
+    hdul[0].header["DRM_NUM"] = 1
+    matrix.name = "MATRIX"
+    _rebase_gbm_f_chan(matrix)
+    ebounds = hdul["EBOUNDS"]
+    column = ebounds.columns.names.index("CHANNEL") + 1
+    channel = ebounds.data["CHANNEL"]
+    channel[:] = channel - int(channel[0]) + 1
+    ebounds.header[f"TLMIN{column}"] = 1
+    ebounds.header[f"TLMAX{column}"] = int(channel[-1])
 
 
 def _rsp2_time_coordinate(rsp2: Any, value: float) -> float:
@@ -2247,7 +2314,7 @@ def _exposure_weighted_rsp2(rsp2: Any, intervals: Sequence[tuple[float, float]])
     start = intervals[0][0] + trigger if trigger is not None else intervals[0][0]
     stop = intervals[-1][1] + trigger if trigger is not None else intervals[-1][1]
     headers = reference.headers.copy() if getattr(reference, "headers", None) is not None else None
-    result = cls.from_data(
+    return cls.from_data(
         drm,
         start_time=float(start),
         stop_time=float(stop),
@@ -2255,10 +2322,6 @@ def _exposure_weighted_rsp2(rsp2: Any, intervals: Sequence[tuple[float, float]])
         headers=headers,
         detector=getattr(reference, "detector", None),
     )
-    for attribute in ("_fchan", "_nchan", "_ngrp"):
-        if hasattr(reference, attribute):
-            setattr(result, attribute, getattr(reference, attribute))
-    return result
 
 
 def _select_rsp2_response(
@@ -2459,6 +2522,10 @@ def read_ogip_products(pha_path: str | Path, bak_path: str | Path, rsp_path: str
         raise ValueError("BAK energy grid does not match the PHA in-band channels")
     # FIX(M5): validate response matrix before returning
     with fits.open(rsp_path, memmap=False) as hdul:
+        if len(_gbm_response_matrices(hdul)) > 1:
+            raise ValueError(
+                f"{rsp_path} contains multiple response matrices; select one with single_response()"
+            )
         rsp_ebounds = _find_ogip_ebounds(hdul)
         e_names = {str(name).upper(): name for name in (rsp_ebounds.data.names or ())}
         r_lo = np.asarray(rsp_ebounds.data[e_names["E_MIN"]], dtype=float)
@@ -2480,20 +2547,31 @@ def read_ogip_products(pha_path: str | Path, bak_path: str | Path, rsp_path: str
         matrix_names = {
             str(name).upper(): name for name in (matrix_hdu.data.names or ())
         }
-        raw_matrix = matrix_hdu.data[matrix_names["MATRIX"]]
-        # Variable-length FITS arrays come back as object arrays of rows.
-        try:
-            rsp_matrix = np.asarray(raw_matrix, dtype=float)
-        except (TypeError, ValueError):
-            rsp_matrix = np.asarray(
-                [np.asarray(row, dtype=float) for row in raw_matrix],
-                dtype=float,
+        # Sparse OGIP rows must be expanded onto the EBOUNDS grid. Keep
+        # the direct dense path for legacy inputs without group descriptors.
+        sparse_groups = {"N_GRP", "F_CHAN", "N_CHAN"}.issubset(matrix_names) and any(
+            int(groups) != 1
+            or not np.array_equal(np.atleast_1d(channels)[:1], [detchans])
+            for groups, channels in zip(
+                matrix_hdu.data[matrix_names["N_GRP"]],
+                matrix_hdu.data[matrix_names["N_CHAN"]],
+                strict=True,
             )
-        if rsp_matrix.dtype == object:
-            rsp_matrix = np.asarray(
-                [np.asarray(row, dtype=float) for row in raw_matrix],
-                dtype=float,
-            )
+        )
+        if sparse_groups:
+            from jinwu.io import read_rsp
+
+            rsp_matrix = read_rsp(rsp_path).dense_matrix
+        else:
+            raw_matrix = matrix_hdu.data[matrix_names["MATRIX"]]
+            # Variable-length FITS arrays come back as object arrays of rows.
+            try:
+                rsp_matrix = np.asarray(raw_matrix, dtype=float)
+            except (TypeError, ValueError):
+                rsp_matrix = np.asarray(
+                    [np.asarray(row, dtype=float) for row in raw_matrix],
+                    dtype=float,
+                )
         if (
             rsp_matrix.ndim != 2
             or not np.all(np.isfinite(rsp_matrix))
@@ -2793,6 +2871,11 @@ class GBMPipelineInput(PipelineInput):
                 object.__setattr__(self, name, checked)
         object.__setattr__(self, "poshist_paths", tuple(str(path) for path in self.poshist_paths))
 
+    @property
+    def target_name(self) -> str:
+        """Astronomical target name, separate from the pipeline run ID."""
+        return self.source_name
+
     # FIX(M13): cache interval object to avoid repeated astropy Time/SkyCoord construction
     @functools.cached_property
     def interval(self) -> GBMFlareInterval:
@@ -2817,6 +2900,12 @@ class GBMPipelineResult:
     stages: Mapping[str, str] = field(default_factory=dict)
     products: Mapping[str, str] = field(default_factory=dict)
     warnings: tuple[str, ...] = ()
+
+
+class _CatalogProduct(NamedTuple):
+    role: Literal["poshist", "tte", "cspec"]
+    detector: str | None
+    path: Path
 
 
 @register_pipeline("fermi.gbm")
@@ -2854,8 +2943,57 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
         PipelineStage("report", ("coverage", "windows", "fit")),
     )
 
-    def __init__(self, input_data: GBMPipelineInput, *, config: Any):
+    @classmethod
+    def from_catalog(
+        cls,
+        catalog: Catalog,
+        *,
+        config: InstrumentConfig,
+        target_name: str | None = None,
+        ra_deg: float,
+        dec_deg: float,
+        start_utc: str,
+        stop_utc: str,
+        output_root: str | Path | None = None,
+        download: bool = False,
+        source_windows_met: tuple[tuple[float, float], ...] | None = None,
+        background_windows_met: tuple[tuple[float, float], ...] | None = None,
+        poshist_paths: Sequence[str | Path] = (),
+        target_id: str | None = None,
+        source_name: str | None = None,
+    ) -> Self:
+        """Bind a scanned GBM archive to one target and UTC interval.
+
+        Use only files listed in the catalog and, with explicit download, those
+        returned by the archive fetcher. An explicit position-history selection
+        must be a subset of the catalog. Legacy ``source_name`` is an alias for
+        ``target_name``, while ``target_id`` remains an optional separate run ID.
+        """
+        if target_name is None:
+            target_name = source_name
+        elif source_name is not None and target_name.strip() != source_name.strip():
+            raise ValueError("target_name and source_name must agree")
+        if target_name is None:
+            raise TypeError("target_name is required")
+        input_data = GBMPipelineInput(
+            root=catalog.root,
+            target_id=target_name.strip() if target_id is None else target_id,
+            source_name=target_name,
+            ra_deg=ra_deg, dec_deg=dec_deg, start_utc=start_utc, stop_utc=stop_utc,
+            output_root=output_root, download=download,
+            source_windows_met=source_windows_met, background_windows_met=background_windows_met,
+            poshist_paths=tuple(str(path) for path in poshist_paths),
+        )
+        return cls(input_data, config=config, catalog=catalog)
+
+    def __init__(
+        self, input_data: GBMPipelineInput, *, config: Any, catalog: Catalog | None = None,
+    ):
         super().__init__(input_data, config=config)
+        self._catalog_products = None if catalog is None else self._snapshot_catalog(catalog)
+        self._catalog_download_key = (
+            None if catalog is None else _fingerprint((input_data, self._catalog_products))
+        )
         self._stage_handlers = {
             "preflight": self._stage_preflight,
             "coverage": self._stage_coverage,
@@ -2869,19 +3007,137 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
             "report": self._stage_report,
         }
 
+    def _snapshot_catalog(self, catalog: Catalog) -> tuple[_CatalogProduct, ...]:
+        if catalog.root.expanduser().resolve() != self.input.resolved_root():
+            raise ValueError("GBM input root must match catalog.root")
+        products: dict[Path, _CatalogProduct] = {}
+        for manifest in catalog.manifests:
+            if (manifest.instrument.strip().lower() != "gbm"
+                    or manifest.scan_mode not in {None, "gbm"} or manifest.layout == "gbm_spectra"):
+                raise ValueError("GBM continuous analysis requires an archive catalog scanned in gbm mode")
+            for item in manifest.files:
+                if item.role not in {"poshist", "tte", "cspec"}:
+                    continue
+                if item.instrument.strip().lower() != "gbm":
+                    raise ValueError(f"Non-GBM product in the continuous catalog: {item.path}")
+                path = item.path.expanduser().resolve()
+                if item.role == "poshist":
+                    product = _CatalogProduct("poshist", None, path)
+                elif item.detector is not None:
+                    detector = _normalise_detector(item.detector)[0]
+                    product = _CatalogProduct("tte" if item.role == "tte" else "cspec", detector, path)
+                else:
+                    raise ValueError(f"GBM catalog product lacks a detector: {path}")
+                if products.setdefault(path, product) != product:
+                    raise ValueError(f"Conflicting roles or detectors for GBM catalog file {path}")
+        if self.input.poshist_paths:
+            requested = tuple(self.input.resolve_path(path) for path in self.input.poshist_paths)
+            supplied = {product.path for product in products.values() if product.role == "poshist"}
+            if set(requested) - supplied:
+                raise ValueError("Explicit GBM position history must be present in the supplied catalog")
+            selected = tuple(_CatalogProduct("poshist", None, path) for path in requested)
+            archive = tuple(product for product in products.values() if product.role != "poshist")
+            return tuple(dict.fromkeys((*selected, *archive)))
+        return tuple(products.values())
+
+    def _catalog_files(
+        self, role: str, detector: str | None, downloads: Sequence[_CatalogProduct],
+    ) -> list[Path]:
+        return list(dict.fromkeys(
+            item.path for item in (*(self._catalog_products or ()), *downloads)
+            if item.role == role and item.detector == detector and item.path.is_file()
+        ))
+
+    def _fetched_products(
+        self, manifest: GBMDataManifest, *, detectors: Sequence[str] = (),
+    ) -> tuple[_CatalogProduct, ...]:
+        """Admit only explicit fetch results stored in this run's cache."""
+        products = []
+        inputs: tuple[tuple[Literal["poshist", "tte", "cspec"], tuple[Path, ...]], ...] = (
+            ("poshist", manifest.poshist_paths), ("tte", manifest.tte_paths), ("cspec", manifest.cspec_paths),
+        )
+        for role, paths in inputs:
+            for path in paths:
+                path = path.resolve()
+                detector = _detector_of(path.name) if role != "poshist" else None
+                if path.is_file() and path.is_relative_to(self._cache_dir.resolve()) and (
+                    role == "poshist" or detector in detectors
+                ):
+                    products.append(_CatalogProduct(role, detector, path))
+        return tuple(dict.fromkeys(products))
+
+    def _recorded_catalog_downloads(
+        self, stage: Literal["coverage", "download"],
+    ) -> tuple[_CatalogProduct, ...]:
+        if self._catalog_download_key is None or not self.input.download:
+            return ()
+        filename = "coverage.json" if stage == "coverage" else "data_manifest.json"
+        try:
+            payload = json.loads((self.workspace / filename).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, json.JSONDecodeError):
+            return ()
+        record = payload.get("catalog_downloads") if isinstance(payload, dict) else None
+        if not isinstance(record, dict) or record.get("selection") != self._catalog_download_key:
+            return ()
+        files = record.get("files")
+        if not isinstance(files, list):
+            return ()
+        products = []
+        for item in files:
+            if not isinstance(item, list) or len(item) != 3:
+                continue
+            role, detector, value = item
+            if not isinstance(value, str):
+                continue
+            path = Path(value).resolve()
+            if not path.is_relative_to(self._cache_dir.resolve()):
+                continue
+            if stage == "coverage" and role == "poshist" and detector is None:
+                products.append(_CatalogProduct("poshist", None, path))
+            elif (stage == "download" and role in ("tte", "cspec") and detector is not None
+                  and detector == _detector_of(path.name)):
+                products.append(_CatalogProduct("tte" if role == "tte" else "cspec", detector, path))
+        return tuple(dict.fromkeys(products))
+
+    def _catalog_download_record(self, files: Sequence[_CatalogProduct]) -> dict:
+        return {
+            "selection": self._catalog_download_key,
+            "files": [(item.role, item.detector, str(item.path)) for item in files],
+        }
+
     # -- framework hooks ----------------------------------------------------
 
     def validate_input(self) -> None:
         # GBMPipelineInput.__post_init__ already validates coordinates, times
         # and windows; rebuild the interval to fail fast on any drift.
         _ = self.input.interval
+        configured_scanner = getattr(self.config, "scanner", None)
+        rules = getattr(self.config, "scan_rules", None)
+        if configured_scanner is not None and configured_scanner.strip().casefold() != "gbm":
+            raise ValueError("The GBM pipeline requires the 'gbm' scanner for TTE and CSPEC")
+        if configured_scanner is None and rules is not None and rules.products:
+            raise ValueError("Set scanner='gbm' to apply product pattern overrides in the GBM pipeline")
+        validate_archive_rules(rules)
 
     def include_config_in_input_fingerprint(self) -> bool:
         """Keep GBM preparation caches independent from fit-only options."""
         return False
 
     def stage_input_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
-        """Recheck downloaded TTE/CSPEC contents when resuming preparation."""
+        """Track the inventory inputs, including paths which went missing."""
+        if self._catalog_products is not None:
+            if stage.name == "coverage":
+                return tuple(sorted({
+                    item.path for item in (*self._catalog_products, *self._recorded_catalog_downloads("coverage"))
+                    if item.role == "poshist"
+                }))
+            if stage.name in {"download", "windows", "lightcurve", "spectra", "response"}:
+                files = (*self._catalog_products, *self._recorded_catalog_downloads("download"))
+                paths = {item.path for item in files if stage.name == "response" or item.role != "poshist"}
+                if stage.name == "response":
+                    paths.update(item.path for item in self._recorded_catalog_downloads("coverage"))
+                return tuple(sorted(paths))
+            return ()
         manifest = self.workspace / "data_manifest.json"
         if stage.name not in {"download", "windows", "lightcurve", "spectra", "response"} or not manifest.is_file():
             return ()
@@ -2894,14 +3150,43 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                 paths.update(self._find_product_files(kind, detector, self._search_roots()))
         return tuple(sorted(paths))
 
+    def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
+        """Invalidate cached discovery when the shared archive lookup changes."""
+        plugin = Path(__file__).resolve().parents[1]
+        if stage.name == "detectors":
+            return (plugin / "detectors.py",)
+        if stage.name == "download":
+            return (plugin / "layout.py",)
+        return ()
+
     def stage_config_dependencies(self, stage: PipelineStage) -> Any:
         config = self.config
-        common = {
+        common: dict[str, Any] = {
             "instrument": (config.name, config.pipeline),
             "execution": config.execution,
         }
         analysis = getattr(config, "gbm_analysis", None)
-        if stage.name in {"preflight", "coverage", "detectors", "download"}:
+        if isinstance(analysis, GBMAnalysisConfig) and stage.name not in {"fit", "report"}:
+            # These settings are only consumed after PHA/BAK and response preparation.
+            analysis = asdict(analysis)
+            for key in ("photon_index_sensitivity", "significance_threshold_sigma",
+                        "fractional_systematic_floor", "bat_comparable_band_keV"):
+                analysis.pop(key)
+        if self._catalog_products is not None and stage.name in {"coverage", "download"}:
+            role_is_poshist = stage.name == "coverage"
+            common["catalog_selection"] = tuple(
+                item for item in self._catalog_products if (item.role == "poshist") == role_is_poshist
+            )
+        if stage.name == "download":
+            return {
+                **common,
+                "gbm_analysis": analysis,
+                "scanner": getattr(config, "scanner", None),
+                "scan_rules": getattr(config, "scan_rules", None),
+            }
+        if stage.name == "detectors":
+            return {**common, "gbm_analysis": analysis, "detector": getattr(config, "detector", None)}
+        if stage.name in {"preflight", "coverage"}:
             return {**common, "gbm_analysis": analysis}
         if stage.name in {"windows", "lightcurve", "spectra"}:
             return {**common, "gbm_analysis": analysis}
@@ -3134,9 +3419,13 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
 
     def _stage_coverage(self, context: Mapping[str, StageResult]) -> StageResult:
         interval = self._interval
-        candidates = [Path(path).expanduser() for path in self.input.poshist_paths]
-        if not candidates:
-            candidates = self._find_poshist_files(interval)
+        downloads = self._recorded_catalog_downloads("coverage")
+        if self._catalog_products is None:
+            candidates = [Path(path).expanduser() for path in self.input.poshist_paths]
+            if not candidates:
+                candidates = self._find_poshist_files(interval)
+        else:
+            candidates = self._catalog_files("poshist", None, downloads)
         poshist_path, coverage = self._select_covering_poshist(interval, candidates)
         if (coverage is None or coverage.status == "data_missing") and self.input.download:
             # No usable local file, or the local file does not cover the
@@ -3146,14 +3435,23 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                 destination=self._cache_dir,
                 products=("poshist",),
             )
-            fetched_path, fetched_coverage = self._select_covering_poshist(
-                interval, manifest.poshist_paths
-            )
+            fetched = manifest.poshist_paths
+            if self._catalog_products is not None:
+                new_files = self._fetched_products(manifest)
+                downloads = tuple(dict.fromkeys((*downloads, *new_files)))
+                fetched = tuple(item.path for item in new_files if item.role == "poshist")
+            fetched_path, fetched_coverage = self._select_covering_poshist(interval, fetched)
             if fetched_coverage is not None and fetched_coverage.status != "data_missing":
                 poshist_path, coverage = fetched_path, fetched_coverage
         if coverage is None:
             coverage = check_gbm_coverage(interval, None)
         payload = coverage.to_dict()
+        if self._catalog_products is not None:
+            payload["catalog_downloads"] = self._catalog_download_record(downloads)
+            payload["poshist_origin"] = (
+                "catalog" if any(item.path == poshist_path for item in self._catalog_products)
+                else "fetch" if poshist_path is not None else None
+            )
         out = self._write_json(self.workspace / "coverage.json", payload)
         if coverage.status in {"none", "data_missing"}:
             reasons = ", ".join(coverage.reasons) or "no visibility"
@@ -3168,6 +3466,11 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
     def _stage_detectors(self, context: Mapping[str, StageResult]) -> StageResult:
         coverage = self._coverage_from_payload(context["coverage"].data)
         analysis = self._analysis
+        configured_detector = getattr(self.config, "detector", None)
+        if configured_detector:
+            detector = _normalise_detector(configured_detector)[0]
+            angles = {name: angle for name, angle in coverage.detector_angles_deg.items() if name == detector}
+            coverage = replace(coverage, detector_angles_deg=angles)
         selection = select_gbm_detectors(
             coverage,
             max_nai_angle=analysis.max_nai_angle_deg,
@@ -3190,19 +3493,7 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
     def _find_product_files(
         self, kind: str, detector: str, roots: Sequence[Path]
     ) -> list[Path]:
-        found: list[Path] = []
-        seen: set[Path] = set()
-        suffixes = ("fit", "fit.gz", "pha", "pha.gz") if kind == "cspec" else ("fit", "fit.gz")
-        for root in roots:
-            for suffix in suffixes:
-                pattern = f"glg_{kind}_{detector}_*.{suffix}"
-                for path in sorted(root.rglob(pattern)):
-                    resolved = path.resolve()
-                    if resolved in seen or not path.is_file() or path.stat().st_size < 2880:
-                        continue
-                    seen.add(resolved)
-                    found.append(resolved)
-        return found
+        return find_product_files(kind, detector, roots, rules=getattr(self.config, "scan_rules", None))
 
     def _stage_download(self, context: Mapping[str, StageResult]) -> StageResult:
         analysis = self._analysis
@@ -3212,10 +3503,16 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
         context_s = analysis.background_context_max_s + analysis.background_guard_min_s
         source_windows = self.input.source_windows_met or context["coverage"].data["segments_met"]
 
-        def scan():
-            roots = self._search_roots()
-            tte = {det: self._find_product_files("tte", det, roots) for det in detectors}
-            cspec = {det: self._find_product_files("cspec", det, roots) for det in detectors}
+        downloads = self._recorded_catalog_downloads("download")
+
+        def resolve_products():
+            if self._catalog_products is None:
+                roots = self._search_roots()
+                tte = {det: self._find_product_files("tte", det, roots) for det in detectors}
+                cspec = {det: self._find_product_files("cspec", det, roots) for det in detectors}
+            else:
+                tte = {det: self._catalog_files("tte", det, downloads) for det in detectors}
+                cspec = {det: self._catalog_files("cspec", det, downloads) for det in detectors}
             coverage = {}
             for det in detectors:
                 required = list(source_windows)
@@ -3250,24 +3547,35 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
             ]
             return tte, cspec, coverage, missing
 
-        tte, cspec, coverage, missing = scan()
+        tte, cspec, coverage, missing = resolve_products()
         if missing and self.input.download:
             required = [window for item in coverage.values() for window in item["required_intervals_met"]]
             start = min([interval.start_met - context_s] + [left for left, _ in required])
             stop = max([interval.stop_met + context_s] + [right for _, right in required])
-            fetch_gbm_products_for_interval(
+            fetched = fetch_gbm_products_for_interval(
                 Time(start, format="fermi"), Time(stop, format="fermi"),
                 destination=self._cache_dir,
                 detectors=detectors,
-                products=("tte", "cspec", "poshist"),
+                products=("tte", "cspec", "poshist") if self._catalog_products is None else ("tte", "cspec"),
             )
-            tte, cspec, coverage, missing = scan()
+            if self._catalog_products is not None:
+                new_files = tuple(item for item in self._fetched_products(fetched, detectors=detectors)
+                                  if item.role != "poshist")
+                downloads = tuple(dict.fromkeys((*downloads, *new_files)))
+            tte, cspec, coverage, missing = resolve_products()
         payload = {
             "tte": {det: [str(path) for path in tte[det]] for det in detectors},
             "cspec": {det: [str(path) for path in cspec[det]] for det in detectors},
             "poshist_path": context["coverage"].data.get("poshist_path"),
             "tte_coverage": coverage,
         }
+        if self._catalog_products is not None:
+            payload["catalog_downloads"] = self._catalog_download_record(downloads)
+            catalog_paths = {item.path for item in self._catalog_products}
+            payload["data_origins"] = {
+                str(path): "catalog" if path in catalog_paths else "fetch"
+                for group in (tte, cspec) for paths in group.values() for path in paths
+            }
         manifest_path = self._write_json(self.workspace / "data_manifest.json", payload)
         if missing:
             return StageResult(
@@ -3780,267 +4088,20 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
         return StageResult(outputs={"response": str(out), "response_dir": str(out_dir)}, data=payload)
 
     def _stage_fit(self, context: Mapping[str, StageResult]) -> StageResult:
-        analysis = self._analysis
-        try:
-            import xspec
-
-            xspec.Xset.chatter = 0
-            xspec.Xset.logChatter = 0
-        except Exception as exc:
-            return StageResult(
-                PipelineStatus.NEEDS_REVIEW,
-                message=(
-                    "xspec_unavailable: PyXspec could not initialize for the "
-                    f"response-aware profile likelihood ({type(exc).__name__}: {exc})"
-                ),
-                data={
-                    "science_result": "not_computed",
-                    "warnings": (
-                        f"xspec_unavailable:{type(exc).__name__}:{exc}",
-                    ),
-                },
-            )
-        seg = tuple(context["windows"].data["segment_met"])
-        spectra_data = context["spectra"].data
-        rsp_paths = context["response"].data["rsp"]
-        windows_per_det = context["windows"].data["per_detector"]
         fit_dir = self.workspace / "fit"
-        fit_dir.mkdir(parents=True, exist_ok=True)
-        groups: dict[str, list[dict[str, Any]]] = {"nai": [], "bgo": []}
-        warnings_list: list[str] = []
-        for det, spec in spectra_data["per_detector"].items():
-            try:
-                ogip = read_ogip_products(spec["pha"], spec["bak"], rsp_paths[det])
-            except Exception as exc:
-                # A corrupt or channel-mismatched detector product must not
-                # prevent an independent detector group from being analysed.
-                warnings_list.append(
-                    f"det_{det}:ogip_validation_failed:{type(exc).__name__}:{exc}"
-                )
-                continue
-            if ogip["sigma_note"].startswith("background_sigma=sqrt"):
-                warnings_list.append(f"det_{det}:bak_stat_err_zero")
-            groups[spec["kind"]].append(
-                {
-                    "detector": det,
-                    "kind": spec["kind"],
-                    "band": tuple(spec["band_keV"]),
-                    "rsp": Path(rsp_paths[det]),
-                    "pha": Path(spec["pha"]),
-                    "bak": Path(spec["bak"]),
-                    "background_variants": {
-                        int(order): Path(path)
-                        for order, path in spec.get("background_variants", {}).items()
-                    },
-                    "background_order": int(
-                        spec.get("background", {}).get("polynomial_order", -1)
-                    ),
-                    "background_windows_met": windows_per_det[det]["background_windows_met"],
-                    "ogip": ogip,
-                    "background_validation": spec.get("background", {}).get("residual_validation"),
-                }
-            )
-            validation = spec.get("background", {}).get("residual_validation")
-            if validation is None:
-                # A profile based on a background model without an off-source
-                # residual check is conditional only.  Keep the detector in
-                # the joint fit for diagnostics, but prevent the report from
-                # presenting its result as a validated science measurement.
-                warnings_list.append(f"det_{det}:background_residuals_unavailable")
-            elif isinstance(validation, Mapping) and not validation.get("passed", False):
-                warnings_list.append(f"det_{det}:background_residuals_need_review")
-        fits_by_group: dict[str, list[dict[str, Any]]] = {"nai": [], "bgo": []}
-        systematics: dict[str, float] = {}
-        for kind, group in groups.items():
-            if not group:
-                continue
-            band = group[0]["band"]
-            # Background covariance is already carried by the Gaussian
-            # nuisance in ``read_ogip_products``.  Converting its uncertainty
-            # into an additional fractional systematic double-counts the same
-            # information.  A non-zero floor remains an explicit opt-in for a
-            # separately calibrated analysis, never a 5% default.
-            fractional = float(analysis.fractional_systematic_floor or 0.0)
-            systematics[kind] = fractional
-            if fractional > 0:
-                warnings_list.append(
-                    f"{kind}_explicit_fractional_systematic={fractional:.3f}"
-                )
-            for gamma in analysis.photon_indices:
-                logger.info("GBM fit: %s group gamma=%g", kind, gamma)
-                orders = sorted(
-                    {
-                        int(item["background_order"])
-                        for item in group
-                        if int(item.get("background_order", -1)) >= 0
-                    }
-                    | {
-                        int(order)
-                        for item in group
-                        for order in item.get("background_variants", {})
-                    }
-                )
-                variants: list[dict[str, Any]] = []
-                for order in orders or [-1]:
-                    variant_group = []
-                    for item in group:
-                        variant = item["background_variants"].get(order)
-                        variant_group.append(
-                            item
-                            if variant is None
-                            else {**item, "bak": variant}
-                        )
-                    variant_dir = fit_dir / kind
-                    if order >= 0:
-                        variant_dir = variant_dir / f"background_order{order}"
-                    try:
-                        variant_result = _run_gamma_fit(
-                            variant_group,
-                            band,
-                            gamma,
-                            seg,
-                            variant_dir,
-                            fractional,
-                            analysis,
-                            background_order=(None if order < 0 else order),
-                            upper_limit_policy=self.config.upper_limit,
-                        )
-                    except Exception as exc:
-                        reason = (
-                            f"detector_group_{kind}_gamma_{gamma:g}_fit_failed:"
-                            f"{type(exc).__name__}:{exc}"
-                        )
-                        warnings_list.append(reason)
-                        logger.warning("%s", reason)
-                        variant_result = _unavailable_gbm_fit(
-                            band=band,
-                            gamma=gamma,
-                            background_order=(None if order < 0 else order),
-                            reason=reason,
-                            sigma=analysis.significance_threshold_sigma,
-                            false_alarm_probability=self.config.upper_limit.detection_false_alarm_probability,
-                            target_power=self.config.upper_limit.detection_power,
-                        )
-                    variants.append(variant_result)
-                # Upper limits are the quantity that must remain conservative
-                # across acceptable background models.  For a detected fit,
-                # retaining the largest bound is still the safe reported
-                # profile while the individual variant outputs stay auditable.
-                selected = max(
-                    variants,
-                    key=lambda item: (
-                        -math.inf
-                        if item.get("amplitude_upper") is None
-                        else float(item["amplitude_upper"])
-                    ),
-                )
-                if len(variants) > 1:
-                    selected = {
-                        **selected,
-                        "background_model_variants": variants,
-                        "conservative_background_model_set": [
-                            item.get("background_order") for item in variants
-                        ],
-                    }
-                fits_by_group[kind].append(selected)
-        primary_nai = next(
-            (
-                fit
-                for fit in fits_by_group["nai"]
-                if fit["gamma"] == analysis.photon_index_primary
-                and _gbm_fit_is_ready(fit)
-            ),
-            None,
+        result = _fit_gbm_spectra(
+            spectra=context["spectra"].data["per_detector"],
+            rsp_paths=context["response"].data["rsp"],
+            seg=tuple(context["windows"].data["segment_met"]),
+            windows_per_det=context["windows"].data["per_detector"],
+            fit_dir=fit_dir,
+            analysis=self._analysis,
+            upper_limit=self.config.upper_limit,
         )
-        primary_bgo = next(
-            (
-                fit
-                for fit in fits_by_group["bgo"]
-                if fit["gamma"] == analysis.photon_index_primary
-                and _gbm_fit_is_ready(fit)
-            ),
-            None,
-        )
-        primary_fit = primary_nai or primary_bgo
-        if primary_fit is None:
-            payload = {
-                "analysis_status": "needs_review",
-                "science_result": "not_computed",
-                "fits": fits_by_group,
-                "observed_upper_bound": _unavailable_gbm_observed(
-                    band=tuple(analysis.bat_comparable_band_keV),
-                    gamma=analysis.photon_index_primary,
-                    reason=(
-                        "No detector group produced a finite validated "
-                        "PHA/BAK/RSP profile."
-                    ),
-                    sigma=analysis.significance_threshold_sigma,
-                ),
-                "detection_sensitivity": _unavailable_gbm_sensitivity(
-                    band=tuple(analysis.bat_comparable_band_keV),
-                    reason=(
-                        "No detector group produced a finite validated "
-                        "PHA/BAK/RSP profile."
-                    ),
-                    sigma=analysis.significance_threshold_sigma,
-                    false_alarm_probability=self.config.upper_limit.detection_false_alarm_probability,
-                    target_power=self.config.upper_limit.detection_power,
-                ),
-                "background": [
-                    item.get("background")
-                    for group_items in fits_by_group.values()
-                    for item in group_items
-                    if isinstance(item, Mapping) and item.get("background") is not None
-                ],
-                "fractional_systematics": systematics,
-                "warnings": tuple(warnings_list),
-            }
-            out = self._write_json(fit_dir / "fit_summary.json", payload)
-            return StageResult(
-                outputs={"fit": str(out), "fit_dir": str(fit_dir)},
-                data=payload,
-            )
-        threshold = analysis.significance_threshold_sigma
-        significant = primary_fit["significance_sigma"] >= threshold
-        science_result = (
-            f"detection_{threshold:g}sigma" if significant else f"upper_limit_{threshold:g}sigma"
-        )
-        background_review = any(
-            str(flag).endswith(
-                ("background_residuals_need_review", "background_residuals_unavailable")
-            )
-            for flag in warnings_list
-        )
-        fit_review = any(
-            not _gbm_fit_is_ready(item)
-            for group_items in fits_by_group.values()
-            for item in group_items
-        )
-        payload = {
-            "analysis_status": "needs_review" if background_review or fit_review else "ready",
-            "science_result": science_result,
-            "fits": fits_by_group,
-            # Expose the primary pair at the file root while retaining every
-            # detector/group/gamma variant under ``fits`` for auditability.
-            "observed_upper_bound": primary_fit.get("observed_upper_bound"),
-            "detection_sensitivity": primary_fit.get("detection_sensitivity"),
-            "background": [
-                item.get("background")
-                for group_items in fits_by_group.values()
-                for item in group_items
-                if isinstance(item, Mapping) and item.get("background") is not None
-            ],
-            "fractional_systematics": systematics,
-            "significance": {
-                "nai": primary_nai["significance_sigma"] if primary_nai else None,
-                "bgo": primary_bgo["significance_sigma"] if primary_bgo else None,
-                "primary": primary_fit["significance_sigma"],
-                "threshold_sigma": threshold,
-            },
-            "warnings": tuple(warnings_list),
-        }
-        out = self._write_json(fit_dir / "fit_summary.json", payload)
-        return StageResult(outputs={"fit": str(out), "fit_dir": str(fit_dir)}, data=payload)
+        if result.status == PipelineStatus.COMPLETED:
+            out = self._write_json(fit_dir / "fit_summary.json", result.data)
+            result.outputs.update(fit=str(out), fit_dir=str(fit_dir))
+        return result
 
     def _stage_report(self, context: Mapping[str, StageResult]) -> StageResult:
         analysis = self._analysis
@@ -4206,6 +4267,292 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
             },
         )
 
+
+def _fit_gbm_spectra(
+    *,
+    spectra: Mapping[str, Mapping[str, Any]],
+    rsp_paths: Mapping[str, str],
+    seg: tuple[float, float],
+    windows_per_det: Mapping[str, Mapping[str, Any]],
+    fit_dir: Path,
+    analysis: GBMAnalysisConfig,
+    upper_limit: UpperLimitConfig,
+    require_all: bool = False,
+) -> StageResult:
+    """Validate response-aligned products and profile their NaI/BGO groups."""
+    try:
+        import xspec
+
+        xspec.Xset.chatter = 0
+        xspec.Xset.logChatter = 0
+    except Exception as exc:
+        return StageResult(
+            PipelineStatus.NEEDS_REVIEW,
+            message=(
+                "xspec_unavailable: PyXspec could not initialize for the "
+                f"response-aware profile likelihood ({type(exc).__name__}: {exc})"
+            ),
+            data={
+                "science_result": "not_computed",
+                "warnings": (
+                    f"xspec_unavailable:{type(exc).__name__}:{exc}",
+                ),
+            },
+        )
+    fit_dir.mkdir(parents=True, exist_ok=True)
+    groups: dict[str, list[dict[str, Any]]] = {"nai": [], "bgo": []}
+    warnings_list: list[str] = []
+    detector_inputs: dict[str, Any] = {}
+    for det, spec in spectra.items():
+        try:
+            ogip = read_ogip_products(spec["pha"], spec["bak"], rsp_paths[det])
+        except Exception as exc:
+            # A corrupt or channel-mismatched detector product must not
+            # prevent an independent detector group from being analysed.
+            warnings_list.append(
+                f"det_{det}:ogip_validation_failed:{type(exc).__name__}:{exc}"
+            )
+            continue
+        if require_all:
+            detector_inputs[det] = {
+                "source_pha": str(spec["pha"]),
+                "background_pha": str(spec["bak"]),
+                "response": str(rsp_paths[det]),
+                "fit_band_keV": list(spec["band_keV"]),
+                "response_channel_indices": np.flatnonzero(ogip["channel_mask"]).tolist(),
+                "exposure_s": ogip["exposure_s"],
+                "background_exposure_s": ogip["background_exposure_s"],
+                "background_error_source": ogip["background_error_source"],
+                "background_covariance_source": ogip["background_covariance_source"],
+            }
+        if ogip["sigma_note"].startswith("background_sigma=sqrt"):
+            warnings_list.append(f"det_{det}:bak_stat_err_zero")
+        groups[spec["kind"]].append(
+            {
+                "detector": det,
+                "kind": spec["kind"],
+                "band": tuple(spec["band_keV"]),
+                "rsp": Path(rsp_paths[det]),
+                "pha": Path(spec["pha"]),
+                "bak": Path(spec["bak"]),
+                "background_variants": {
+                    int(order): Path(path)
+                    for order, path in spec.get("background_variants", {}).items()
+                },
+                "background_order": int(
+                    spec.get("background", {}).get("polynomial_order", -1)
+                ),
+                "background_windows_met": windows_per_det[det]["background_windows_met"],
+                "ogip": ogip,
+                "background_validation": spec.get("background", {}).get("residual_validation"),
+            }
+        )
+        validation = spec.get("background", {}).get("residual_validation")
+        if validation is None:
+            # A profile based on a background model without an off-source
+            # residual check is conditional only.  Keep the detector in
+            # the joint fit for diagnostics, but prevent the report from
+            # presenting its result as a validated science measurement.
+            warnings_list.append(f"det_{det}:background_residuals_unavailable")
+        elif isinstance(validation, Mapping) and not validation.get("passed", False):
+            warnings_list.append(f"det_{det}:background_residuals_need_review")
+    if require_all and len(detector_inputs) != len(spectra):
+        return StageResult(
+            PipelineStatus.NEEDS_REVIEW,
+            data={"science_result": "not_computed", "warnings": tuple(warnings_list)},
+            message="One or more selected GBM spectra failed PHA/BAK/RSP validation.",
+        )
+    fits_by_group: dict[str, list[dict[str, Any]]] = {"nai": [], "bgo": []}
+    systematics: dict[str, float] = {}
+    for kind, group in groups.items():
+        if not group:
+            continue
+        band = group[0]["band"]
+        # Background covariance is already carried by the Gaussian
+        # nuisance in ``read_ogip_products``.  Converting its uncertainty
+        # into an additional fractional systematic double-counts the same
+        # information.  A non-zero floor remains an explicit opt-in for a
+        # separately calibrated analysis, never a 5% default.
+        fractional = float(analysis.fractional_systematic_floor or 0.0)
+        systematics[kind] = fractional
+        if fractional > 0:
+            warnings_list.append(
+                f"{kind}_explicit_fractional_systematic={fractional:.3f}"
+            )
+        for gamma in analysis.photon_indices:
+            logger.info("GBM fit: %s group gamma=%g", kind, gamma)
+            orders = sorted(
+                {
+                    int(item["background_order"])
+                    for item in group
+                    if int(item.get("background_order", -1)) >= 0
+                }
+                | {
+                    int(order)
+                    for item in group
+                    for order in item.get("background_variants", {})
+                }
+            )
+            variants: list[dict[str, Any]] = []
+            for order in orders or [-1]:
+                variant_group = []
+                for item in group:
+                    variant = item["background_variants"].get(order)
+                    variant_group.append(
+                        item
+                        if variant is None
+                        else {**item, "bak": variant}
+                    )
+                variant_dir = fit_dir / kind
+                if order >= 0:
+                    variant_dir = variant_dir / f"background_order{order}"
+                try:
+                    variant_result = _run_gamma_fit(
+                        variant_group,
+                        band,
+                        gamma,
+                        seg,
+                        variant_dir,
+                        fractional,
+                        analysis,
+                        background_order=(None if order < 0 else order),
+                        upper_limit_policy=upper_limit,
+                    )
+                except Exception as exc:
+                    reason = (
+                        f"detector_group_{kind}_gamma_{gamma:g}_fit_failed:"
+                        f"{type(exc).__name__}:{exc}"
+                    )
+                    warnings_list.append(reason)
+                    logger.warning("%s", reason)
+                    variant_result = _unavailable_gbm_fit(
+                        band=band,
+                        gamma=gamma,
+                        background_order=(None if order < 0 else order),
+                        reason=reason,
+                        sigma=analysis.significance_threshold_sigma,
+                        false_alarm_probability=upper_limit.detection_false_alarm_probability,
+                        target_power=upper_limit.detection_power,
+                    )
+                variants.append(variant_result)
+            # Upper limits are the quantity that must remain conservative
+            # across acceptable background models.  For a detected fit,
+            # retaining the largest bound is still the safe reported
+            # profile while the individual variant outputs stay auditable.
+            selected = max(
+                variants,
+                key=lambda item: (
+                    -math.inf
+                    if item.get("amplitude_upper") is None
+                    else float(item["amplitude_upper"])
+                ),
+            )
+            if len(variants) > 1:
+                selected = {
+                    **selected,
+                    "background_model_variants": variants,
+                    "conservative_background_model_set": [
+                        item.get("background_order") for item in variants
+                    ],
+                }
+            fits_by_group[kind].append(selected)
+    primary_nai = next(
+        (
+            fit
+            for fit in fits_by_group["nai"]
+            if fit["gamma"] == analysis.photon_index_primary
+            and _gbm_fit_is_ready(fit)
+        ),
+        None,
+    )
+    primary_bgo = next(
+        (
+            fit
+            for fit in fits_by_group["bgo"]
+            if fit["gamma"] == analysis.photon_index_primary
+            and _gbm_fit_is_ready(fit)
+        ),
+        None,
+    )
+    primary_fit = primary_nai or primary_bgo
+    if primary_fit is None:
+        payload = {
+            "analysis_status": "needs_review",
+            "science_result": "not_computed",
+            "fits": fits_by_group,
+            "observed_upper_bound": _unavailable_gbm_observed(
+                band=tuple(analysis.bat_comparable_band_keV),
+                gamma=analysis.photon_index_primary,
+                reason=(
+                    "No detector group produced a finite validated "
+                    "PHA/BAK/RSP profile."
+                ),
+                sigma=analysis.significance_threshold_sigma,
+            ),
+            "detection_sensitivity": _unavailable_gbm_sensitivity(
+                band=tuple(analysis.bat_comparable_band_keV),
+                reason=(
+                    "No detector group produced a finite validated "
+                    "PHA/BAK/RSP profile."
+                ),
+                sigma=analysis.significance_threshold_sigma,
+                false_alarm_probability=upper_limit.detection_false_alarm_probability,
+                target_power=upper_limit.detection_power,
+            ),
+            "background": [
+                item.get("background")
+                for group_items in fits_by_group.values()
+                for item in group_items
+                if isinstance(item, Mapping) and item.get("background") is not None
+            ],
+            "fractional_systematics": systematics,
+            "warnings": tuple(warnings_list),
+        }
+        if require_all:
+            payload["detectors"] = detector_inputs
+        return StageResult(data=payload)
+    threshold = analysis.significance_threshold_sigma
+    significant = primary_fit["significance_sigma"] >= threshold
+    science_result = (
+        f"detection_{threshold:g}sigma" if significant else f"upper_limit_{threshold:g}sigma"
+    )
+    background_review = any(
+        str(flag).endswith(
+            ("background_residuals_need_review", "background_residuals_unavailable")
+        )
+        for flag in warnings_list
+    )
+    fit_review = any(
+        not _gbm_fit_is_ready(item)
+        for group_items in fits_by_group.values()
+        for item in group_items
+    )
+    payload = {
+        "analysis_status": "needs_review" if background_review or fit_review else "ready",
+        "science_result": science_result,
+        "fits": fits_by_group,
+        # Expose the primary pair at the file root while retaining every
+        # detector/group/gamma variant under ``fits`` for auditability.
+        "observed_upper_bound": primary_fit.get("observed_upper_bound"),
+        "detection_sensitivity": primary_fit.get("detection_sensitivity"),
+        "background": [
+            item.get("background")
+            for group_items in fits_by_group.values()
+            for item in group_items
+            if isinstance(item, Mapping) and item.get("background") is not None
+        ],
+        "fractional_systematics": systematics,
+        "significance": {
+            "nai": primary_nai["significance_sigma"] if primary_nai else None,
+            "bgo": primary_bgo["significance_sigma"] if primary_bgo else None,
+            "primary": primary_fit["significance_sigma"],
+            "threshold_sigma": threshold,
+        },
+        "warnings": tuple(warnings_list),
+    }
+    if require_all:
+        payload["detectors"] = detector_inputs
+    return StageResult(data=payload)
 
 def _unavailable_gbm_observed(
     *,

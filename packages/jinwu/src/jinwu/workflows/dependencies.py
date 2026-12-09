@@ -15,9 +15,8 @@ _SHARED = {
         "settings.py",
     ),
     "instruments/config.py": ("settings.py",),
-    "ogip/datasets.py": (
-        "timing/binning.py",
-    ),
+    "instruments/base.py": ("instruments/config.py",),
+    "ogip/datasets.py": ("ogip/bins.py",),
     "spectral/fit.py": (
         "integrations/xspec/fit.py",
         "spectral/model_comparison.py",
@@ -44,13 +43,15 @@ _SHARED = {
         "spectral/parameters.py",
     ),
     "timing/rebin_rs.py": (
-        "timing/binning.py",
+        "ogip/bins.py",
     ),
     "workflows/source_analysis.py": (
         "utils/provenance.py",
     ),
     "spectral/spectrum_prep.py": (
+        "io/__init__.py",
         "ogip/grouping.py",
+        "ogip/validation.py",
         "instruments/base.py",
         "instruments/ep.py",
         "integrations/heasoft_grouping.py",
@@ -61,7 +62,8 @@ _SHARED = {
         "timing/fit.py",
     ),
     "timing/timescale.py": (
-        "timing/binning.py",
+        "io/events.py", "io/fits.py", "io/lightcurve.py",
+        "ogip/bins.py", "ogip/rebin.py", "timing/blocks.py",
     ),
     "spectral/upperlimit.py": (
         "statistics/upperlimit.py",
@@ -69,18 +71,67 @@ _SHARED = {
         "integrations/xspec/session.py",
         "utils/provenance.py",
     ),
-    "timing/binning.py": ("ogip/bins.py", "gti.py", "time.py", "ftools/xselect_mdb.py"),
-    "ogip/operations.py": ("gti.py",),
-    "integrations/xselect.py": ("ftools/fextract.py", "ogip/operations.py", "ftools/xselect_mdb.py"),
+    "timing/binning.py": (
+        "ogip/bins.py", "ogip/data.py", "ogip/lightcurve.py", "ogip/rebin.py",
+        "ogip/xselect.py", "timing/blocks.py",
+    ),
+    "ogip/bins.py": ("ogip/base.py", "gti.py", "time.py", "ftools/xselect_mdb.py"),
+    "integrations/xselect.py": (
+        "integrations/libxselect.py", "ogip/events.py", "ogip/selection.py",
+        "io/api.py", "io/events.py", "io/spectrum.py",
+    ),
+    "integrations/libxselect.py": ("ftools/xselect_mdb.py",),
     "ftools/xselect_mdb.py": ("ftools/xselect.mdb",),
-    "ftools/fextract.py": ("ogip/operations.py",),
+    "ftools/fextract.py": ("ogip/events.py", "ogip/extract.py"),
+    "ftools/ftselect.py": ("io/events.py",),
+    "ftools/region.py": ("io/events.py", "ogip/selection.py"),
     "timing/fit.py": ("plotting/plotstyle.py",),
-    "plotting/plot.py": ("plotting/plotstyle.py",),
-    "ogip/data.py": ("ogip/bins.py", "time.py"),
-    "ogip/io.py": ("time.py",),
+    "plotting/plot.py": ("plotting/libogip.py", "plotting/plotstyle.py"),
+    "plotting/libogip.py": ("plotting/plotstyle.py",),
+    "ogip/data.py": ("ogip/events.py", "ogip/lightcurve.py", "ogip/response.py", "ogip/spectrum.py"),
+    "ogip/events.py": (
+        "io/events.py", "io/lightcurve.py", "io/product.py", "ogip/bins.py", "ogip/extract.py",
+        "ogip/lightcurve.py", "ogip/response.py", "ogip/selection.py", "ogip/spectrum.py",
+        "ogip/xselect.py", "timing/duration.py",
+    ),
+    "ogip/xselect.py": (
+        "ftools/ftselect.py", "ftools/region.py", "ftools/xselect_mdb.py", "io/events.py",
+        "ogip/lightcurve.py", "ogip/selection.py", "ogip/spectrum.py",
+    ),
+    "timing/duration.py": ("plotting/libogip.py", "timing/timescale.py"),
+    "ogip/extract.py": (
+        "integrations/commands.py", "integrations/libxselect.py",
+        "io/events.py", "io/lightcurve.py", "io/product.py", "io/spectrum.py",
+        "ogip/lightcurve.py", "ogip/selection.py", "ogip/spectrum.py", "ogip/xselect.py",
+    ),
+    "ogip/rebin.py": (
+        "integrations/commands.py", "integrations/libxselect.py", "io/events.py", "io/lightcurve.py",
+        "ogip/bins.py", "ogip/selection.py",
+    ),
+    "ogip/lightcurve.py": ("io/lightcurve.py", "ogip/bins.py", "ogip/rebin.py", "ogip/validation.py"),
+    "ogip/spectrum.py": (
+        "integrations/heasoft_grouping.py", "io/product.py", "io/spectrum.py", "ogip/validation.py",
+    ),
+    "ogip/response.py": ("ftools/ftrbnrmf.py", "ogip/base.py", "ogip/validation.py"),
+    "ogip/selection.py": ("gti.py", "ogip/base.py", "time.py"),
+    "io/__init__.py": (
+        "io/api.py", "io/events.py", "io/fits.py", "io/lightcurve.py", "io/product.py",
+        "io/response.py", "io/spectrum.py",
+    ),
+    "io/api.py": (
+        "io/events.py", "io/fits.py", "io/lightcurve.py", "io/response.py", "io/spectrum.py",
+        "ogip/events.py", "ogip/lightcurve.py", "ogip/response.py", "ogip/spectrum.py",
+    ),
+    "io/events.py": ("io/fits.py",),
+    "io/fits.py": ("ogip/base.py", "ogip/validation.py", "time.py"),
+    "io/lightcurve.py": ("io/fits.py", "io/product.py"),
+    "io/product.py": ("integrations/libxselect.py", "io/fits.py"),
+    "io/response.py": ("io/fits.py", "ogip/response.py"),
+    "io/spectrum.py": ("io/fits.py", "io/product.py"),
+    "ogip/io/__init__.py": ("io/__init__.py",),
     "ogip/base.py": ("time.py",),
     "spectral/galactic.py": ("integrations/nhtot.py",),
-    "ftools/grppha_hsp.py": ("ogip/io.py",),
+    "ftools/grppha_hsp.py": ("io/api.py",),
 }
 
 

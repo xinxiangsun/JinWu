@@ -1,14 +1,14 @@
 """Rust-accelerated rebinning for LightcurveData.
 
-This module provides a fast Rust implementation of the core rebinning
-algorithm used by `ops.rebin_lightcurve()`.  The Python implementation
-remains the default; use `rebin_lightcurve_rs()` as an accelerated
-alternative with identical numerical results.
+Use ``rebin_lightcurve_rs()`` for explicit fractional overlap projection.
+The standard event-first and whole-bin rebin methods are available from
+``LightcurveData.rebin()``.
 """
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Literal, Optional
+from typing import Literal, Optional
+import warnings
 
 import numpy as np
 
@@ -18,8 +18,7 @@ try:
 except ImportError:
     _HAS_RUST = False
 
-if TYPE_CHECKING:
-    from jinwu.ogip.data import LightcurveData
+from jinwu.ogip.lightcurve import LightcurveData
 
 __all__ = ["rebin_lightcurve_rs", "_HAS_RUST"]
 
@@ -95,8 +94,7 @@ def rebin_lightcurve_rs(
             "Install with: pip install 'jinwu[rust]'"
         )
 
-    from jinwu.ogip.data import LightcurveData
-    from jinwu.timing.binning import _effective_exposure_from_lc, _infer_bin_geometry
+    from jinwu.ogip.bins import _effective_exposure_from_lc, _infer_bin_geometry
 
     if method == "auto":
         method = "mean" if lc.is_rate else "sum"
@@ -121,8 +119,17 @@ def rebin_lightcurve_rs(
     orig_left, orig_right, orig_width = _infer_bin_geometry(lc)
 
     max_bin = float(np.max(orig_width)) if orig_width.size else float(binsize)
+    requested_width = binsize
     if binsize < max_bin:
         binsize = max_bin
+    warnings.warn(
+        f"重分箱使用显式 Rust 重叠投影。最长旧箱 {max_bin:g} s，请求 {requested_width:g} s，"
+        f"采用 {binsize:g} s。建议提供匹配 EVT 后用 rebin(event_path=...) 重新计数。 "
+        f"Rebin uses explicitly requested Rust overlap projection. Longest input bin {max_bin:g} s, "
+        f"requested {requested_width:g} s, applied {binsize:g} s. "
+        "Prefer counting from a matching EVT with rebin(event_path=...).",
+        RuntimeWarning, stacklevel=2,
+    )
 
     if align_ref is not None:
         ref = float(align_ref)

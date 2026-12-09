@@ -8,10 +8,10 @@ No calibration, pile-up correction, or spectral shape is invented.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 import os
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Self, Sequence
 import copy
 
 import numpy as np
@@ -23,8 +23,8 @@ from jinwu.instruments.config import FXT, InstrumentConfig
 from jinwu.spectral.fit import fit_xray_models
 from jinwu.spectral.galactic import resolve_galactic_absorption
 from jinwu.gti import exposure_per_bins, merge_gti
-from jinwu.instruments import DataFile, Manifest, SpectrumBundle, scan
-from jinwu.ogip.io import channel_mask_from_ebounds, read_pha, read_rmf
+from jinwu.instruments import Catalog, DataFile, FXTScanner, Manifest, SpectrumBundle, scan
+from jinwu.io import channel_mask_from_ebounds, read_pha, read_rmf
 from jinwu.workflows.pipeline import PipelineInput, register_pipeline
 from jinwu.workflows.products import (
     FluxCurveResult, FluxPoint, NetLightcurve, build_net_lightcurve, collect_runtime_environment,
@@ -79,6 +79,11 @@ class FXTInput(PipelineInput):
     obsids: tuple[str, ...] = ()
     segment_seconds: float | None = None
     segment_window_s: tuple[float, float] | None = None
+
+    @property
+    def target_name(self) -> str:
+        """Astronomical name used in product titles."""
+        return self.target_id
 
 
 @dataclass(slots=True)
@@ -191,8 +196,35 @@ class FXTPipeline:
     additional NH); no spectrum from another epoch is silently inherited.
     """
 
+    @classmethod
+    def from_catalog(
+        cls, catalog: Catalog, *, config: InstrumentConfig, target_name: str | None = None,
+        ra_deg: float, dec_deg: float, output_root: Path | str | None = None,
+        target_id: str | None = None, **kwargs: Any,
+    ) -> Self:
+        """Analyze the supplied FXT selection for an astronomical target.
+
+        Use the catalog root for relative paths. ``target_id`` is the legacy
+        keyword for ``target_name``.
+        """
+        if target_name is None:
+            target_name = target_id
+        elif target_id is not None and target_id != target_name:
+            raise ValueError("target_name and target_id must agree")
+        if target_name is None:
+            raise TypeError("target_name is required")
+        input_options = {
+            item.name: kwargs.pop(item.name)
+            for item in fields(FXTInput)
+            if item.name != "root" and item.name in kwargs
+        }
+        input_data = FXTInput(root=catalog.root, target_id=target_name, ra_deg=ra_deg,
+                              dec_deg=dec_deg, output_root=output_root, **input_options)
+        return cls(input_data, config=config, catalog=catalog, **kwargs)
+
     def __init__(
         self, input_data: FXTInput, *, config: InstrumentConfig | None = None,
+        catalog: Catalog | None = None,
         galactic_nh_1e22: float | None = None,
         candidate_keys: Sequence[str] | None = None,
         fit_energy_range: tuple[float, float] | None = None,
@@ -264,45 +296,115 @@ class FXTPipeline:
         if controlled.intersection(self.fit_options):
             raise ValueError("Use FXTPipeline arguments rather than duplicate controlled fit_options")
 
-    def _discover(self, outdir: Path, overwrite: bool):
+        self._catalog = None
+        if catalog is not None:
+            if input_data.spectra:
+                raise ValueError("Supply either an FXT catalog or explicit spectra")
+            if Path(catalog.root).expanduser().resolve() != input_data.resolved_root():
+                raise ValueError("FXT input root must match catalog.root")
+            instruments = sorted({manifest.instrument.upper() for manifest in catalog.manifests})
+            if instruments != ["FXT"]:
+                raise ValueError(f"FXT catalog requires FXT manifests; found {', '.join(instruments) or 'none'}")
+            self._catalog = self._select_catalog(catalog, require_source=True)
+
+    def _select_catalog(self, catalog: Catalog, *, require_source: bool = False) -> Catalog:
+        """Restrict spectrum bundles and associated products to the selected scopes."""
+        obsids = set(self.input.obsids)
+        modules = FXTScanner.for_config(self.config).modules or ("FXTA", "FXTB")
+        selected = [
+            (manifest, [
+                bundle for bundle in manifest.bundles
+                if (not obsids or bundle.obsid in obsids) and bundle.module in modules
+            ])
+            for manifest in catalog.manifests
+        ]
+        available_obsids = set()
+        source_label_by_scope = {}
+        source_labels_by_obsid: dict[str, set[str]] = {}
+        for _, bundles in selected:
+            for bundle in bundles:
+                key = (bundle.obsid, bundle.module)
+                if key in source_label_by_scope:
+                    raise ValueError(f"Ambiguous FXT spectra for {key}; select a version/region explicitly")
+                for diagnostic in bundle.diagnostics:
+                    if diagnostic.startswith("ambiguous "):
+                        raise ValueError(f"Ambiguous FXT spectra for {key}: {diagnostic}")
+                source_pha = bundle.source_pha
+                source_label = bundle.source_label
+                if source_pha is not None:
+                    source_label = source_pha.source_label or source_label
+                    if source_pha.instrument.upper() != "FXT" or (require_source and not bundle.obsid):
+                        raise ValueError(f"FXT spectrum must have FXT identity and an observation ID: {source_pha.path}")
+                    available_obsids.add(bundle.obsid)
+                    if require_source and bundle.obsid and source_label is not None:
+                        source_labels = source_labels_by_obsid.setdefault(bundle.obsid, set())
+                        source_labels.add(source_label)
+                        if len(source_labels) > 1:
+                            raise ValueError(
+                                f"Ambiguous FXT sources for {bundle.obsid}: {', '.join(sorted(source_labels))}; "
+                                "select one source explicitly"
+                            )
+                source_label_by_scope[key] = source_label
+
+        missing = obsids - available_obsids
+        if missing:
+            raise ValueError(f"No FXT source spectrum for requested observations: {sorted(missing)}")
+        if require_source:
+            if not available_obsids:
+                choices = ", ".join(f"{bundle.obsid}/{bundle.module}" for bundle in catalog.bundles)
+                raise ValueError(f"No FXT source spectrum for modules {modules}; candidates: {choices or 'none'}")
+            unknown = set(self.input.intervals).union(self.input.nondetection_obsids) - available_obsids
+            if unknown:
+                raise ValueError(f"Requested FXT observations have no spectra: {sorted(unknown)}")
+        if not source_label_by_scope:
+            return catalog
+
+        manifests = []
+        for manifest, bundles in selected:
+            files = [
+                item for item in manifest.files
+                if any(
+                    (item.obsid or manifest.obsid) in (None, obsid)
+                    and (item.module or item.detector or manifest.module) in (None, module)
+                    and item.source_label in (None, source_label)
+                    for (obsid, module), source_label in source_label_by_scope.items()
+                )
+            ]
+            if bundles or files:
+                manifests.append(replace(manifest, bundles=bundles, files=files))
+        return replace(catalog, manifests=manifests)
+
+    def _catalog_for_run(self) -> Catalog:
+        if self._catalog is not None:
+            return self._catalog
+        return self._select_catalog(scan(self.input.resolved_root(), config=self.config))
+
+    def _discover(self, outdir: Path, overwrite: bool, *, catalog: Catalog | None = None):
         obsids = set(self.input.obsids)
         if self.input.spectra:
             missing = obsids - {item.obsid for item in self.input.spectra}
             if missing:
                 raise ValueError(f"No FXT spectrum for requested observations: {sorted(missing)}")
             return [item for item in self.input.spectra if not obsids or item.obsid in obsids], []
-        catalog = scan(self.input.resolved_root(), instrument="FXT")
-        if obsids:
-            missing = obsids - {bundle.obsid for bundle in catalog.bundles if bundle.source_pha}
-            if missing:
-                raise ValueError(f"No FXT source spectrum for requested observations: {sorted(missing)}")
-            catalog.manifests = [
-                replace(item, bundles=[bundle for bundle in item.bundles if bundle.obsid in obsids])
-                for item in catalog.manifests
-                if any(bundle.obsid in obsids for bundle in item.bundles)
-            ]
-        # Reject duplicate versions/regions before core preparation's last-wins pairing.
-        seen = set()
-        for bundle in catalog.bundles:
-            key = (bundle.obsid, bundle.module)
-            if key in seen:
-                raise ValueError(f"Ambiguous FXT spectra for {key}; select a version/region explicitly")
-            seen.add(key)
+        if catalog is None:
+            catalog = self._catalog_for_run()
         prepared = prepare_spectra(
-            catalog, outdir=outdir / "prepared", group_min=self.config.spectrum.group_min_counts,
+            catalog, outdir=outdir / "prepared", config=self.config,
             fit_energy_range_keV=self.fit_band, overwrite=overwrite,
         )
-        source_ids = {bundle.source_pha.path: bundle.source_pha.source_id
-                      for bundle in catalog.bundles if bundle.source_pha is not None}
+        source_labels_by_path = {
+            bundle.source_pha.path: bundle.source_pha.source_label or bundle.source_label
+            for bundle in catalog.bundles if bundle.source_pha is not None
+        }
         for spectrum in prepared.spectra:
-            spectrum.source_id = source_ids.get(spectrum.source_pha, spectrum.source_id)
+            spectrum.source_id = source_labels_by_path.get(spectrum.source_pha, spectrum.source_id)
         return prepared.spectra, catalog.manifests
 
     def _region_events(self, spectrum, manifests):
         key = f"{spectrum.obsid}:{spectrum.module}"
         candidates = [file for manifest in manifests for file in manifest.files
                       if file.obsid == spectrum.obsid and file.module == spectrum.module
-                      and file.role == "cleaned_event" and file.source_id == spectrum.source_id]
+                      and file.role == "cleaned_event" and file.source_label == spectrum.source_id]
         event = self.input.event_files.get(key)
         for role, regions in (("src", self.input.source_regions), ("bkg", self.input.background_regions)):
             if event is not None:
@@ -397,7 +499,7 @@ class FXTPipeline:
                 DataFile(Path(spectrum.rmf), "rmf", "supplied", "EP", "FXT"), spectrum.module, spectrum.obsid)
             manifest = Manifest(outdir, "EP", "FXT", "explicit", bundles=[bundle])
             prepared = prepare_spectra(
-                manifest, outdir=outdir / "prepared", group_min=self.config.spectrum.group_min_counts,
+                manifest, outdir=outdir / "prepared", config=self.config,
                 fit_energy_range_keV=self.fit_band, overwrite=overwrite,
             )
             extracted.extend(prepared.spectra)
@@ -438,6 +540,7 @@ class FXTPipeline:
         report = output / "fxt_result.json"
         if report.exists() and not overwrite:
             raise FileExistsError(f"Preserve existing results: {report}; select a new output directory")
+        catalog = None if self.input.spectra else self._catalog_for_run()
         output.mkdir(parents=True, exist_ok=True)
         result = FXTResult(output, "missing_inputs")
         t0 = float(Time(self.input.trigger_time_utc, format="isot", scale="utc").ep) if self.input.trigger_time_utc else 0.0
@@ -447,7 +550,7 @@ class FXTPipeline:
             nh_result = resolve_galactic_absorption(self.input.ra_deg, self.input.dec_deg,
                                                   cache_path=output / "galactic_absorption.json")
             nh = nh_result.tbabs_nh_1e22
-        spectra, manifests = self._discover(output, overwrite)
+        spectra, manifests = self._discover(output, overwrite, catalog=catalog)
         by_obsid = {}
         for spectrum in spectra:
             if not spectrum.obsid or spectrum.module not in {"FXTA", "FXTB"}:
@@ -593,7 +696,7 @@ class FXTPipeline:
             products = save_flux_curve(
                 FluxCurveResult(tuple(flux_points)), output / "flux_curve",
                 formats=self.curve_plot_formats, dpi=200, figsize=(7, 4.5),
-                title=f"{self.input.target_id} — FXT",
+                title=f"{self.input.target_name} — FXT",
                 xlabel="Time since T0 [s]" if self.input.trigger_time_utc else "EP mission time [s]",
                 ylabel=(f"Unabsorbed {self.flux_band[0]:g}–{self.flux_band[1]:g} keV flux\n"
                         "[erg cm$^{-2}$ s$^{-1}$]"),

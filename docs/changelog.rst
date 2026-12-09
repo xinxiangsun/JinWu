@@ -6,6 +6,17 @@ Changelog
 
 * LF 红移外推、背景先验、模拟光变、模拟能谱和触发预测从公开 JinWu 源码与发行配置移出。
 
+v0.5.0 (2026-12-09)
+-------------------
+
+* FITS 读写集中到 ``jinwu.io``，支持原生 RSP 和 RSP2，并保留旧 I/O 导入。
+* ``EventData.rebin()`` 为事件行添加 ``TIME_BIN``，事件转计数光变改用
+  ``jinwu.timing.rebin_events_to_lightcurve()``。区域光变提取用 ``extract_lightcurve()``。
+* ``PhaData.group()`` 使用 HEASoft ``ftgrouppha`` 在原始通道网格上分组。
+  对象级 ``PhaData.rebin()`` 和 ``rebin_pha()`` 已移除，迁移见 :doc:`compatibility`。
+* FXT、WXT 和 GBM 流水线接受扫描结果。GBM 分别支持连续档案和已有成品谱，
+  GRM 的谱准备可直接接收带完整 RSP 的公开扫描结果。
+
 v0.4.0
 ------
 

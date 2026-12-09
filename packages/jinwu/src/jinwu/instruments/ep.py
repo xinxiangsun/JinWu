@@ -6,9 +6,18 @@ from pathlib import Path
 import re
 from typing import Any, Iterable
 
-from astropy.io import fits
+from jinwu.utils.provenance import sha256_file
 
-from .base import DataFile, JointSpectrumBundle, LayoutScanner, Manifest, SpectrumBundle, register_scanner
+from .base import (
+    DataFile,
+    JointSpectrumBundle,
+    LayoutScanner,
+    Manifest,
+    SpectrumBundle,
+    read_scan_header,
+    register_scanner,
+)
+from .config import InstrumentConfig
 
 _HEADER_KEYS = (
     "TELESCOP",
@@ -24,30 +33,10 @@ _HEADER_KEYS = (
 _FITS_SUFFIXES = {".arf", ".fits", ".fit", ".pha", ".rmf", ".evt"}
 
 
-def _clean_header_value(value: Any) -> str | None:
-    if value in (None, ""):
-        return None
-    text = str(value).strip()
-    return text or None
-
-
 def _header(path: Path) -> dict[str, str]:
-    """Read the small cross-instrument header subset used by scanners."""
     if path.suffix.lower() not in _FITS_SUFFIXES:
         return {}
-    try:
-        with fits.open(path, memmap=False) as hdus:
-            values: dict[str, str] = {}
-            for hdu in hdus:
-                for key in _HEADER_KEYS:
-                    if key in values:
-                        continue
-                    value = _clean_header_value(hdu.header.get(key))
-                    if value is not None:
-                        values[key] = value
-            return values
-    except OSError:
-        return {}
+    return {k: v for k, v in read_scan_header(path).items() if k in _HEADER_KEYS}
 
 
 def _identity_warnings(
@@ -152,6 +141,17 @@ def _candidate_by_basename(candidates: Iterable[DataFile], name: str | None) -> 
             and candidate.path.resolve().name == basename]
 
 
+def _prefer_wxt_products(files: list[DataFile], root: Path) -> list[DataFile]:
+    """Prefer canonical shallow products and collapse identical peers."""
+    if len(files) < 2:
+        return files
+    minimum_depth = min(len(item.path.relative_to(root).parts) for item in files)
+    shallow = [item for item in files if len(item.path.relative_to(root).parts) == minimum_depth]
+    if len(shallow) > 1 and len({sha256_file(item.path) for item in shallow}) == 1:
+        return [min(shallow, key=lambda item: item.path)]
+    return shallow
+
+
 def _choose_related(
     source: DataFile,
     candidates: list[DataFile],
@@ -159,28 +159,45 @@ def _choose_related(
     relation: str,
     label: str,
     diagnostics: list[str],
+    wxt_root: Path | None = None,
 ) -> DataFile | None:
-    relation_value = source.header.get(relation)
-    has_relation = bool(relation_value and relation_value.strip().upper() not in {"NONE", "NULL"})
-    related = _candidate_by_basename(candidates, relation_value)
-    if len(related) == 1:
-        return related[0]
-    if len(related) > 1:
-        diagnostics.append(f"{label} relation {relation} resolves to multiple files")
-        return None
-    if has_relation:
-        diagnostics.append(
-            f"{source.path.name} references missing {label} file {relation_value}"
-        )
-        return None
+    value = source.header.get(relation)
+    if value and value.strip().upper() not in {"NONE", "NULL"}:
+        reference = Path(value).expanduser()
+        expected = (source.path.parent / reference).resolve()
+        exact = [item for item in candidates if item.path.resolve() == expected]
+        # Archive layouts can relocate the response or expose a symlink to it.
+        related = exact or _candidate_by_basename(candidates, value)
+        if not related:
+            diagnostics.append(f"{source.path.name} references missing {label} file {value}")
+            return None
+        candidates = related
+    elif wxt_root is not None:
+        exact_source = [item for item in candidates if item.source_id == source.source_id]
+        candidates = exact_source or candidates
+        siblings = [item for item in candidates if item.path.parent == source.path.parent]
+        candidates = siblings or candidates
+    if wxt_root is not None:
+        candidates = _prefer_wxt_products(candidates, wxt_root)
     if len(candidates) == 1:
         return candidates[0]
     if not candidates:
         diagnostics.append(f"missing {label} for {source.path.name}")
     else:
-        names = ", ".join(candidate.path.name for candidate in candidates)
+        names = ", ".join(str(item.path) for item in candidates)
         diagnostics.append(f"ambiguous {label} for {source.path.name}: {names}")
     return None
+
+
+def _compatible_identity(
+    item: DataFile, *, instrument: str, obsid: str | None, detector: str | None,
+) -> bool:
+    item_detector = item.module or item.detector
+    return (
+        (obsid is None or item.obsid in {None, obsid})
+        and (detector is None or item_detector in {None, detector})
+        and not _identity_warnings(item.header, instrument=instrument, obsid=obsid, detector=detector)
+    )
 
 
 def _bundle_from_fxt_files(files: list[DataFile], *, obsid: str | None, module: str | None) -> SpectrumBundle:
@@ -200,29 +217,39 @@ def _bundle_from_fxt_files(files: list[DataFile], *, obsid: str | None, module: 
             diagnostics.append(f"ambiguous source PHA for {module or 'FXT'}: {names}")
         return SpectrumBundle(None, None, None, None, module, obsid, diagnostics, "partial")
 
+    candidates = [
+        item for item in files
+        if item.path.parent == source.path.parent and item.source_id == source.source_id
+        and _compatible_identity(item, instrument="FXT", obsid=obsid, detector=module)
+        and (source.source_id is not None or all(
+            item.meta.get(key) == source.meta.get(key)
+            for key in ("datamode", "filter", "pointing", "version", "release")
+        ))
+    ]
     background = _choose_related(
         source,
-        [data_file for data_file in files if data_file.role == "background_pha"],
+        [data_file for data_file in candidates if data_file.role == "background_pha"],
         relation="BACKFILE",
         label="background PHA",
         diagnostics=diagnostics,
     )
     arf = _choose_related(
         source,
-        [data_file for data_file in files if data_file.role == "arf"],
+        [data_file for data_file in candidates if data_file.role == "arf"],
         relation="ANCRFILE",
         label="ARF",
         diagnostics=diagnostics,
     )
     rmf = _choose_related(
         source,
-        [data_file for data_file in files if data_file.role == "rmf"],
+        [data_file for data_file in candidates if data_file.role == "rmf"],
         relation="RESPFILE",
         label="RMF",
         diagnostics=diagnostics,
     )
     status = "ready" if background and arf and rmf else "partial"
-    return SpectrumBundle(source, background, arf, rmf, module, obsid, diagnostics, status)
+    return SpectrumBundle(source, background, arf, rmf, module, obsid, diagnostics, status,
+                          source_id=source.source_id)
 
 
 def _wxt_bundle_candidates(
@@ -244,88 +271,92 @@ def _wxt_bundle_candidates(
     ]
 
 
-def _bundles_from_wxt_files(
-    files: list[DataFile],
+def _wxt_response(
+    manifest: Manifest,
+    role: str,
     *,
-    obsid: str | None,
-    detector: str | None,
-) -> list[SpectrumBundle]:
-    source_ids = sorted(
-        {
-            data_file.source_id
-            for data_file in files
-            if data_file.role == "source_pha" and data_file.source_id is not None
-        }
-    )
-    bundles: list[SpectrumBundle] = []
+    source_id: str | None,
+    source: DataFile | None,
+    diagnostics: list[str],
+) -> DataFile | None:
+    files = [
+        item for item in _wxt_bundle_candidates(manifest.files, role=role, source_id=source_id, shared=True)
+        if _compatible_identity(item, instrument="WXT", obsid=manifest.obsid, detector=manifest.detector)
+    ]
+    if source is not None:
+        return _choose_related(
+            source, files,
+            relation={"arf": "ANCRFILE", "rmf": "RESPFILE"}[role],
+            label=role.upper(), diagnostics=diagnostics, wxt_root=manifest.root,
+        )
 
+    exact_source = [item for item in files if item.source_id == source_id]
+    files = _prefer_wxt_products(exact_source or files, manifest.root)
+    if len(files) == 1:
+        return files[0]
+    if not files:
+        diagnostics.append(f"WXT directory is missing required role: {role}")
+    else:
+        names = ", ".join(str(item.path) for item in files)
+        diagnostics.append(f"Ambiguous WXT {role}: {names}")
+    return None
+
+
+def resolve_wxt_response(manifest: Manifest, role: str, *, source_id: str | None) -> Path:
+    """Resolve a scanned ARF/RMF using the same rules as WXT spectrum bundles."""
+    bundle = next((item for item in manifest.bundles if item.source_id == source_id), None)
+    candidate = (bundle.arf if role == "arf" else bundle.rmf) if bundle else None
+    if candidate is None:
+        diagnostics: list[str] = []
+        candidate = _wxt_response(
+            manifest, role,
+            source_id=source_id, source=bundle.source_pha if bundle else None,
+            diagnostics=diagnostics,
+        )
+        if candidate is None:
+            raise ValueError("; ".join(diagnostics))
+    return candidate.path.resolve()
+
+
+def _bundles_from_wxt_files(manifest: Manifest) -> list[SpectrumBundle]:
+    files = [
+        item for item in manifest.files
+        if _compatible_identity(item, instrument="WXT", obsid=manifest.obsid, detector=manifest.detector)
+    ]
+    source_ids = sorted({item.source_id for item in files if item.role == "source_pha" and item.source_id is not None})
+    bundles: list[SpectrumBundle] = []
     for source_id in source_ids:
         diagnostics: list[str] = []
-        sources = [
-            data_file
-            for data_file in _wxt_bundle_candidates(files, role="source_pha", source_id=source_id)
-            if _identity_ok(data_file.header, instrument="WXT", obsid=obsid, detector=detector)
-        ]
-        source = sources[0] if len(sources) == 1 else None
-        if source is None:
+        sources = _prefer_wxt_products([
+            item for item in _wxt_bundle_candidates(files, role="source_pha", source_id=source_id)
+            if item.header
+        ], manifest.root)
+        if len(sources) != 1:
+            label = f"{manifest.detector or 'WXT'} {source_id}"
             if not sources:
-                diagnostics.append(f"missing validated source PHA for {detector or 'WXT'} {source_id}")
+                diagnostics.append(f"missing validated source PHA for {label}")
             else:
-                names = ", ".join(data_file.path.name for data_file in sources)
-                diagnostics.append(f"ambiguous source PHA for {detector or 'WXT'} {source_id}: {names}")
+                names = ", ".join(str(item.path) for item in sources)
+                diagnostics.append(f"ambiguous source PHA for {label}: {names}")
             bundles.append(
-                SpectrumBundle(
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    obsid,
-                    diagnostics,
-                    "partial",
-                    detector=detector,
-                    source_id=source_id,
-                )
+                SpectrumBundle(None, None, None, None, None, manifest.obsid, diagnostics, "partial",
+                               detector=manifest.detector, source_id=source_id),
             )
             continue
 
+        source = sources[0]
         background = _choose_related(
             source,
             _wxt_bundle_candidates(files, role="background_pha", source_id=source_id),
-            relation="BACKFILE",
-            label="background PHA",
-            diagnostics=diagnostics,
+            relation="BACKFILE", label="background PHA", diagnostics=diagnostics, wxt_root=manifest.root,
         )
-        arf = _choose_related(
-            source,
-            _wxt_bundle_candidates(files, role="arf", source_id=source_id),
-            relation="ANCRFILE",
-            label="ARF",
-            diagnostics=diagnostics,
-        )
-        rmf = _choose_related(
-            source,
-            _wxt_bundle_candidates(files, role="rmf", source_id=source_id, shared=True),
-            relation="RESPFILE",
-            label="RMF",
-            diagnostics=diagnostics,
-        )
+        arf = _wxt_response(manifest, "arf", source=source, source_id=source_id, diagnostics=diagnostics)
+        rmf = _wxt_response(manifest, "rmf", source=source, source_id=source_id, diagnostics=diagnostics)
         status = "ready" if background and arf and rmf else "partial"
         bundles.append(
-            SpectrumBundle(
-                source,
-                background,
-                arf,
-                rmf,
-                None,
-                obsid,
-                diagnostics,
-                status,
-                detector=detector,
-                source_id=source_id,
-            )
+            SpectrumBundle(source, background, arf, rmf, None, manifest.obsid, diagnostics, status,
+                           detector=manifest.detector, source_id=source_id)
         )
-
     return bundles
 
 
@@ -334,6 +365,21 @@ class FXTScanner(LayoutScanner):
     aliases = ("ep/fxt", "ep_fxt")
     key = "fxt"
     instrument = "FXT"
+
+    def __init__(self, modules: tuple[str, ...] = ()) -> None:
+        self.modules = modules
+
+    @classmethod
+    def for_config(cls, config: InstrumentConfig) -> FXTScanner:
+        enabled = tuple(dict.fromkeys(module.upper() for module in config.modules))
+        if set(enabled) - {"FXTA", "FXTB"}:
+            raise ValueError(f"Unsupported FXT modules: {enabled!r}")
+        if config.detector:
+            detector = config.detector.upper()
+            if detector not in (enabled or ("FXTA", "FXTB")):
+                raise ValueError(f"FXT detector {detector!r} is excluded by the configured modules")
+            enabled = (detector,)
+        return cls(enabled)
 
     _flat_root = re.compile(
         r"^ep(?P<obsid>\d{11})_FXT(?P<module>[AB])(?:_[A-Za-z0-9]+)+$",
@@ -361,21 +407,22 @@ class FXTScanner(LayoutScanner):
     _flat_pha_response = re.compile(
         r"^fxt_(?P<module>[ab])_(?P<obsid>\d{11})_(?P<mode>ff|pw|tm)_"
         r"(?P<filter>0[123])_(?P<pointing>po|sl)_(?P<region>src|bkg)_"
-        r"(?P<source_id>\d+)(?P<grouped>_grp)?_(?P<version>[A-Za-z0-9]+)"
+        r"(?:(?P<source_id>\d+)_)?(?:(?P<grouped>grp)_)?(?P<version>[A-Za-z0-9]+)"
         r"(?:_(?P<release>[A-Za-z0-9]+))?\.(?P<suffix>pha|arf|rmf)$",
         re.IGNORECASE,
     )
     _flat_extracted_event = re.compile(
         r"^fxt_(?P<module>[ab])_(?P<obsid>\d{11})_(?P<mode>ff|pw|tm)_"
-        r"(?P<filter>0[123])_(?P<pointing>po|sl)_(?P<region>src|bkg)_"
-        r"(?P<source_id>\d+)_cl_(?P<version>[A-Za-z0-9]+)"
+        r"(?P<filter>0[123])_(?P<pointing>po|sl)_"
+        r"(?:(?P<region>src|bkg)_(?P<source_id>\d+)_cl|cl_(?P<reprocessed_region>src|bkg))_"
+        r"(?P<version>[A-Za-z0-9]+)"
         r"(?:_(?P<release>[A-Za-z0-9]+))?\.fits$",
         re.IGNORECASE,
     )
     _flat_lightcurve = re.compile(
         r"^fxt_(?P<module>[ab])_(?P<obsid>\d{11})_(?P<mode>ff|pw|tm)_"
         r"(?P<filter>0[123])_(?P<pointing>po|sl)_(?P<region>src|bkg)_"
-        r"(?P<source_id>\d+)_w_(?P<binsize>[A-Za-z0-9]+)_"
+        r"(?:(?P<source_id>\d+)_w_(?P<binsize>[A-Za-z0-9]+)_)?"
         r"(?P<version>[A-Za-z0-9]+)(?:_(?P<release>[A-Za-z0-9]+))?\.lc$",
         re.IGNORECASE,
     )
@@ -383,7 +430,16 @@ class FXTScanner(LayoutScanner):
     @classmethod
     def joint_bundles(cls, bundles: Iterable[SpectrumBundle]) -> list[JointSpectrumBundle]:
         """Pair ready A/B bundles per observation, keeping the last ready duplicate."""
-        modules = ("FXTA", "FXTB")
+        return cls._pair_modules(bundles, ("FXTA", "FXTB"))
+
+    def select_joint_bundles(self, bundles: Iterable[SpectrumBundle]) -> list[JointSpectrumBundle]:
+        modules = self.modules or ("FXTA", "FXTB")
+        return self._pair_modules(bundles, modules) if len(modules) > 1 else []
+
+    @classmethod
+    def _pair_modules(
+        cls, bundles: Iterable[SpectrumBundle], modules: tuple[str, ...],
+    ) -> list[JointSpectrumBundle]:
         by_obsid: dict[str, dict[str, SpectrumBundle]] = {}
         for bundle in bundles:
             if not bundle.ready or not bundle.obsid or bundle.module not in modules:
@@ -453,6 +509,8 @@ class FXTScanner(LayoutScanner):
             if not match:
                 continue
             module = _module_name(match.group("module"))
+            if self.modules and module not in self.modules:
+                continue
             event_type = match.group("event_type").lower()
             role = "unfiltered_event" if event_type == "evt" else "frame_store_event"
             data_file = _data_file(
@@ -478,13 +536,16 @@ class FXTScanner(LayoutScanner):
             match = self._clean_event.match(path.name)
             if not match:
                 continue
+            module = _module_name(match.group("module"))
+            if self.modules and module not in self.modules:
+                continue
             data_file = _data_file(
                 path,
                 role="cleaned_event",
                 provenance="pipeline",
                 instrument="FXT",
                 obsid=match.group("obsid"),
-                module=_module_name(match.group("module")),
+                module=module,
                 meta={
                     "datamode": match.group("mode").upper(),
                     "filter": match.group("filter"),
@@ -525,9 +586,11 @@ class FXTScanner(LayoutScanner):
             module=module,
         )
 
+        files_by_scope: dict[tuple[str | None, str | None], list[DataFile]] = {}
         for path in sorted(root.iterdir()):
             if not path.is_file():
                 continue
+            data_file: DataFile | None
             match = self._flat_pha_response.match(path.name)
             if match:
                 data_file = self._flat_pha_or_response(path, match)
@@ -556,22 +619,27 @@ class FXTScanner(LayoutScanner):
                         data_file = self._flat_ancillary(path, obsid=obsid, module=module)
             if data_file is None:
                 continue
+            if self.modules and data_file.module and data_file.module not in self.modules:
+                continue
             manifest.files.append(data_file)
             _append_identity_warnings(
                 manifest,
                 data_file,
                 require_header=data_file.path.suffix.lower() in _FITS_SUFFIXES,
             )
-            obsid = obsid or data_file.obsid or data_file.header.get("OBS_ID")
-            module = module or data_file.module or data_file.header.get("DETNAM")
+            if data_file.role in {"source_pha", "background_pha", "arf", "rmf"}:
+                files_by_scope.setdefault((data_file.obsid, data_file.module), []).append(data_file)
 
-        manifest.obsid = obsid
-        manifest.module = module
-        bundle = _bundle_from_fxt_files(manifest.files, obsid=obsid, module=module)
-        if any(data_file.role == "source_pha" for data_file in manifest.files):
-            manifest.bundles.append(bundle)
-            manifest.diagnostics.extend(bundle.diagnostics)
-        if not manifest.files or manifest.warnings or (manifest.bundles and not bundle.ready):
+        observations = {item.obsid for item in manifest.files if item.obsid is not None}
+        modules = {item.module for item in manifest.files if item.module is not None}
+        manifest.obsid = next(iter(observations)) if len(observations) == 1 else None
+        manifest.module = next(iter(modules)) if len(modules) == 1 else None
+        for (obsid, module), files in files_by_scope.items():
+            if any(item.role == "source_pha" for item in files):
+                bundle = _bundle_from_fxt_files(files, obsid=obsid, module=module)
+                manifest.bundles.append(bundle)
+                manifest.diagnostics.extend(bundle.diagnostics)
+        if not manifest.files or manifest.warnings or any(not item.ready for item in manifest.bundles):
             manifest.status = "partial"
         return manifest
 
@@ -619,7 +687,7 @@ class FXTScanner(LayoutScanner):
             "datamode": match.group("mode").upper(),
             "filter": match.group("filter"),
             "pointing": match.group("pointing").lower(),
-            "region": match.group("region").lower(),
+            "region": (match.group("region") or match.group("reprocessed_region")).lower(),
             "version": match.group("version"),
             "release": match.group("release"),
         }
@@ -665,6 +733,20 @@ class WXTScanner(LayoutScanner):
     key = "wxt"
     instrument = "WXT"
 
+    def __init__(self, detector: str | None = None, detector_pattern: str | None = None) -> None:
+        self.detector = detector.upper() if detector else None
+        self.detector_pattern = re.compile(detector_pattern, re.IGNORECASE) if detector_pattern else None
+
+    @classmethod
+    def for_config(cls, config: InstrumentConfig) -> WXTScanner:
+        return cls(config.detector, config.detector_pattern)
+
+    def _selected(self, detector: str | None) -> bool:
+        return detector is None or (
+            (self.detector is None or detector == self.detector)
+            and (self.detector_pattern is None or self.detector_pattern.fullmatch(detector) is not None)
+        )
+
     _flat_root = re.compile(
         r"^ep(?P<obsid>\d{11})wxt(?P<detector>CMOS\d+)(?:[A-Za-z0-9_]+)?$",
         re.IGNORECASE,
@@ -682,6 +764,8 @@ class WXTScanner(LayoutScanner):
         root_match = self._flat_root.match(root.name)
         obsid = root_match.group("obsid") if root_match else None
         detector = root_match.group("detector").upper() if root_match else None
+        if not self._selected(detector):
+            raise ValueError(f"WXT directory detector {detector} excluded by the instrument configuration")
         manifest = Manifest(
             root=root,
             mission="EP",
@@ -702,6 +786,8 @@ class WXTScanner(LayoutScanner):
                 continue
             path_obsid = match.group("obsid") if match else obsid
             path_detector = f"CMOS{match.group('cmos')}" if match else detector
+            if not self._selected(path_detector):
+                continue
             source_id = self._source_id(match.group("rest")) if match else None
             data_file = _data_file(
                 path,
@@ -724,9 +810,7 @@ class WXTScanner(LayoutScanner):
         manifest.obsid = obsid
         manifest.detector = detector
         if any(data_file.role == "source_pha" for data_file in manifest.files):
-            manifest.bundles.extend(
-                _bundles_from_wxt_files(manifest.files, obsid=obsid, detector=detector)
-            )
+            manifest.bundles.extend(_bundles_from_wxt_files(manifest))
             for bundle in manifest.bundles:
                 manifest.diagnostics.extend(bundle.diagnostics)
         if (
