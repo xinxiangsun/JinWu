@@ -375,7 +375,6 @@ def _plot_fit(result, figure, name, min_counts, *, figsize=None):
         for axis, panel in zip(fig.axes[:2], ("ldata", "eeufspec"), strict=True):
             if not any(line.get_linestyle() == "-" for line in axis.lines):
                 raise RuntimeError(f"No positive XSPEC model values for {panel}")
-        fig.axes[0].set_xscale("log")
         fig.axes[0].set_xlim(_BAND[0] * 0.98, _BAND[1] * 1.02)
         fig.axes[0].set_ylabel("Net rate density\n" r"(ct s$^{-1}$ keV$^{-1}$)")
         fig.axes[-1].xaxis.set_major_locator(FixedLocator([0.5, 0.7, 1.0, 1.5, 2.0, 3.0, 4.0]))

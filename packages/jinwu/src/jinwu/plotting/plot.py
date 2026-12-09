@@ -785,7 +785,7 @@ def plotfit(
 ) -> Tuple[Optional[Path], Optional[Figure]]:
     """
     XSPEC 光谱拟合结果绘图
-    Matplotlib 的计数谱和展开谱采用对数纵轴，残差和比值面板采用线性纵轴。
+    Matplotlib 面板共享对数能量横轴。计数谱和展开谱采用对数纵轴，残差和比值采用线性纵轴。
 
     参数:
         srcname: 源名称
@@ -864,6 +864,7 @@ def plotfit(
         xspec.Plot.setGroup(None)
     from matplotlib.cbook import normalize_kwargs
     from matplotlib.lines import Line2D
+    from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
 
     palette = get_style()["palette"]
     grouped = spectrum_labels is not None or _xspec_plot_groups(xspec) > 1
@@ -889,6 +890,7 @@ def plotfit(
     for index in range(n_panels):
         share_with = axes[0] if axes else None
         axes.append(fig.add_subplot(grid[index], sharex=share_with))
+    axes[0].set_xscale("log")
 
     xspec.Plot.device = "/null"
     xspec.Plot.xAxis = "keV"
@@ -1000,8 +1002,17 @@ def plotfit(
         if has_model and not positive_y:  # ratio 面板
             ax.axhline(1, color=palette["reference"], linestyle="--")
 
+    # Short energy spans need plain labels with enough room on a single column.
+    emin, emax = axes[-1].get_xlim()
+    if emax / emin < 16:
+        energy_axis = axes[-1].xaxis
+        energy_axis.set_major_locator(MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]))
+        energy_axis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+        energy_axis.set_minor_formatter(NullFormatter())
+
     # 图例只放首个面板。
-    _dedup_legend(axes[0], loc="upper right", frameon=True, framealpha=0.3)
+    _dedup_legend(axes[0], loc="upper right", frameon=True, framealpha=0.3,
+                  handlelength=1.2, handletextpad=0.4)
 
     output_file = None
     if output_format:

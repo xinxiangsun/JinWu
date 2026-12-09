@@ -85,7 +85,7 @@ def test_native_plotfit_closes_postscript_before_conversion(monkeypatch, tmp_pat
     )
 
 
-def test_matplotlib_plotfit_uses_log_y_for_spectra_only(monkeypatch, tmp_path):
+def test_matplotlib_plotfit_uses_log_energy_and_log_y_for_spectra_only(monkeypatch, tmp_path):
     import matplotlib.pyplot as plt
     from jinwu.plotting import plot
 
@@ -107,6 +107,7 @@ def test_matplotlib_plotfit_uses_log_y_for_spectra_only(monkeypatch, tmp_path):
         outputdir=tmp_path, output_format="", title="Y-axis scales",
     )
     try:
+        assert all(ax.get_xscale() == "log" for ax in figure.axes)
         assert [ax.get_yscale() for ax in figure.axes] == ["log", "log", "log", "linear", "linear"]
         for ax in figure.axes[:3]:
             np.testing.assert_array_equal(ax.containers[0].lines[0].get_ydata(), [1.0])

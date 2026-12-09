@@ -567,6 +567,7 @@ def test_plotfit_auto_layout_preserves_ratios(panels, heights, ratios, columns, 
         np.testing.assert_allclose(fig.get_size_inches(), np.array((width, heights[columns - 1])) * scale)
         np.testing.assert_allclose(fig.axes[0].get_gridspec().get_height_ratios(), ratios)
         fig.canvas.draw()
+        assert all(axis.get_xscale() == "log" for axis in fig.axes)
         for upper, lower in zip(fig.axes, fig.axes[1:]):
             assert upper.get_shared_x_axes().joined(upper, lower)
             assert upper.bbox.y0 == pytest.approx(lower.bbox.y1, abs=0.5)
@@ -598,9 +599,12 @@ def test_plotfit_single_column_generated_title_fits(scale, tmp_path, monkeypatch
         assert legend_box.y1 > spectrum.bbox.y0 + 0.9 * spectrum.bbox.height
         assert legend.get_frame_on() and legend.get_frame().get_alpha() == pytest.approx(0.3)
         energy_axis = fig.axes[-1]
-        assert energy_axis.get_xscale() == "linear"
-        xmin, xmax = energy_axis.get_xlim()
-        assert sum(xmin <= tick <= xmax for tick in energy_axis.get_xticks()) >= 3
+        assert energy_axis.get_xscale() == "log"
+        visible_labels = [tick.label1 for tick in energy_axis.xaxis._update_ticks()
+                          if tick.label1.get_visible() and tick.label1.get_text()]
+        assert len(visible_labels) >= 3
+        tick_boxes = [label.get_window_extent(fig.canvas.get_renderer()) for label in visible_labels]
+        assert not any(left.overlaps(right) for left, right in zip(tick_boxes, tick_boxes[1:]))
 
 
 @pytest.mark.parametrize("options", [
