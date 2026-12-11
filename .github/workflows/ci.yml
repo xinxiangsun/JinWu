@@ -39,7 +39,7 @@ jobs:
           sudo apt-get install -y libhealpix-cxx-dev libsharp-dev libcfitsio-dev
       - name: Install monorepo packages (editable) + pytest
         run: |
-          pip install -e 'packages/jinwu[cluster]' -e packages/jinwu-ep -e packages/jinwu-swift -e packages/jinwu-fermi -e packages/jinwu-gw -e packages/jinwu-gecam pytest corner
+          pip install -e 'packages/jinwu[cluster,coordination]' -e packages/jinwu-ep -e packages/jinwu-swift -e packages/jinwu-fermi -e packages/jinwu-gw -e packages/jinwu-gecam -e packages/jinwu-coordination pytest corner
           pip list
       - name: Run offline test suite
         # 离线门禁：核心回归 + 插件契约 + 教程示例（AUD-05）+ 缓存依赖声明
@@ -48,6 +48,6 @@ jobs:
         # 的部分文件按 .gitignore 规则被忽略，仓库内跟踪的测试必须显式存在
         # （publish.yml 的 wheel-gate 也引用其中三个文件）。
         run: |
-          python -m pytest test/ packages/jinwu/tests packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests -p no:cacheprovider \
+          python -m pytest test/ packages/jinwu/tests packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests packages/jinwu-coordination/tests -p no:cacheprovider \
             -m 'not network and not heasoft and not real_data' \
             -ra --strict-markers

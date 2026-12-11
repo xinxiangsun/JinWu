@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "jinwu-coordination"
+version = "0.5.4"
+description = "Multi-instrument observation coordination for high-energy transients."
+readme = "README.md"
+license = { text = "GPL-3.0-or-later" }
+requires-python = ">=3.11"
+dependencies = ["jinwu>=0.5.3,<0.6"]
+
+[project.urls]
+Repository = "https://github.com/xinxiangsun/jinwu"
+Documentation = "https://jinwu.readthedocs.io"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["jinwu.coordination*"]

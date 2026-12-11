@@ -19,6 +19,7 @@ CATEGORIES = [
     ("host", "星表与聚类"), ("ep", "Einstein Probe"),
     ("swift", "Swift"), ("fermi", "Fermi / GBM"), ("gecam", "GECAMTools"),
     ("gw", "GW 定位与覆盖"),
+    ("coordination", "多仪器协同观测"),
 ]
 
 _OGIP_DATA = (

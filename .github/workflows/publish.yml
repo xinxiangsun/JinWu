@@ -27,7 +27,10 @@ jobs:
           if match is None:
               raise SystemExit("Publish requires a release tag; dispatch with --ref vX.Y.Z.")
           expected = match.group(1)
-          packages = ("jinwu", "jinwu-ep", "jinwu-swift", "jinwu-fermi", "jinwu-gw", "jinwu-gecam", "jinwurs")
+          packages = (
+              "jinwu", "jinwu-ep", "jinwu-swift", "jinwu-fermi",
+              "jinwu-gw", "jinwu-gecam", "jinwu-coordination", "jinwurs",
+          )
           for package in packages:
               path = Path("packages") / package / "pyproject.toml"
               actual = tomllib.loads(path.read_text())["project"]["version"]
@@ -50,7 +53,7 @@ jobs:
           print(f"All {len(packages)} packages and both conda recipes match v{expected}")
           PY
 
-  # ── Python (jinwu, jinwu-ep, jinwu-swift, jinwu-fermi, jinwu-gw, jinwu-gecam) ──
+  # ── Core and Python plugins ──
   build-python:
     needs: [check-release]
     runs-on: ubuntu-latest
@@ -69,7 +72,7 @@ jobs:
       - name: Build all Python distributions
         run: |
           pip install build
-          for pkg in packages/jinwu packages/jinwu-ep packages/jinwu-swift packages/jinwu-fermi packages/jinwu-gw packages/jinwu-gecam; do
+          for pkg in packages/jinwu packages/jinwu-ep packages/jinwu-swift packages/jinwu-fermi packages/jinwu-gw packages/jinwu-gecam packages/jinwu-coordination; do
             echo "::group::build $pkg"
             python -m build "$pkg" --outdir dist/
             echo "::endgroup::"
@@ -188,6 +191,9 @@ jobs:
           import jinwu.fermi
           import jinwu.gw
           import jinwu.gecam
+          from jinwu.coordination import plot_coverage_timeline
+
+          assert callable(plot_coverage_timeline)
 
           names = sorted(e.name for e in entry_points(group="jinwu.instruments"))
           assert {"ep", "swift", "fermi", "gw", "gecam"} <= set(names), f"missing entry points: {names}"
@@ -204,7 +210,7 @@ jobs:
       - name: Run offline gate tests against installed wheels
         run: |
           wheel-env/bin/python -m pytest \
-            test/test_quickstart_examples.py test/test_stage_code_deps.py test/test_gr.py packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests \
+            test/test_quickstart_examples.py test/test_stage_code_deps.py test/test_gr.py packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests packages/jinwu-coordination/tests \
             -p no:cacheprovider -m 'not network and not heasoft and not real_data' -ra
 
   # ── Publish + Release ──────────────────────────────

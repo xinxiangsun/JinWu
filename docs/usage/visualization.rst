@@ -19,6 +19,61 @@
 叠加前核查时间参考、能段、物理单位与背景处理，不能因曲线画在同一张图就直接比较。
 ``LightcurveFitter.plot_fit`` 返回主图/残差图两个 Axes，见 :doc:`lightcurve`。
 
+多仪器观测时段
+--------------
+
+安装 :doc:`../installation` 中的 ``jinwu-coordination`` 后，可以在同一时间轴上
+比较各仪器的覆盖区间。每台仪器一行，观测间隔留白。下面的区间为示意数据。
+
+.. code-block:: python
+
+   import astropy.units as u
+   from jinwu.time import Time
+   from jinwu.coordination import plot_coverage_timeline
+
+   t0 = Time("2026-01-01T00:00:00", scale="utc")
+   windows = {
+       "Swift/BAT": [(t0 - 40*u.s, t0 + 60*u.s)],
+       "SVOM/ECLAIRs": [(t0 - 25*u.s, t0 + 90*u.s)],
+       "Fermi/GBM": [(t0 - 45*u.s, t0 + 20*u.s), (t0 + 45*u.s, t0 + 105*u.s)],
+       "SVOM/GRM": [(t0 + 10*u.s, t0 + 80*u.s)],
+   }
+   fig, ax = plot_coverage_timeline(windows, t0=t0, figsize=(8, 3))
+   fig.savefig("coverage.png", dpi=300, bbox_inches=None)
+
+默认横轴为相对 ``t0`` 的秒数。用 ``xmode="utc"`` 显示 UTC 日期。
+区间端点落在闰秒内时，使用相对秒轴。
+传入 ``ax=`` 可以在已有图中绘制，例如与使用同一 ``t0`` 的光变曲线共享横轴。
+已确认无覆盖的仪器可用空列表保留空行。同一仪器中重叠及相接的区间合并。
+输入是一组已确定的区间。绘制目标覆盖时，先确认区间包含目标在视场内且
+观测可用的条件。手工记录、GTI 提取和观测匹配的结果都可以整理成示例中的映射。
+
+用 ``jinwu.coordination.read_gti`` 从 FITS 读出绝对起止时刻，再把各仪器的
+结果放入同一个映射，用共同的 ``t0`` 绘图。扩展可以用 ``ext=`` 指定。
+找不到 GTI 时会报错，空 GTI 表返回空列表。
+
+.. code-block:: python
+
+   from jinwu.coordination import plot_coverage_timeline, read_gti
+   from jinwu.plotting.plotstyle import paper_style
+   from jinwu.time import Time
+
+   t0 = Time("2026-01-19T00:13:08.8249", scale="utc")
+   windows = {
+       "EP/WXT": read_gti("wxt_source.evt"),
+       "Swift/BAT": read_gti("bat_survey.dph.gz"),
+       "Fermi/GBM": read_gti("gbm_tte.fit.gz"),
+       "SVOM/GRM": read_gti("grm_spectrum.pha", time_format="svom"),
+   }
+   with paper_style(template="aastex701", columns=2):
+       fig, ax = plot_coverage_timeline(windows, t0=t0)
+       fig.savefig("coverage_gti.png", dpi=300, bbox_inches=None)
+
+缺少历元的 GRM 产品需要先核实使用的时间格式，再传入 ``time_format``。
+未校时的 Swift/BAT 文件走 JinWu 的 ``swiftmet`` 转换，使用可选依赖
+``swiftbat``。已校时文件使用 FITS 头给出的时间参考。
+文件 GTI 反映各自产品的有效时间，谱文件可只包含其谱提取窗。
+
 样式与保存
 ------------
 

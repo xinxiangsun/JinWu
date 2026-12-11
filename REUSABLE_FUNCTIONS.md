@@ -256,3 +256,5 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `OpticalObservation` | `jinwu.photometry` | 保存原报光学测量、逐点出处，换算 AB 与 Fν 并支持值班接续 | 是 |
 | `save_flux_density` / `one_kev_flux_density` | `jinwu.ep.epta.flux_density` | 保存逐点光学和 1 keV 通量密度，与已有谱模型和置信口径对应 | 是 |
 | `TApipeline.open` / `update` / `history` | `jinwu.ep.epta.pipeline` | 写入新的观测和测光，在 Notebook 继续同一源并保留版本 | 是 |
+| `plot_coverage_timeline` | `jinwu.coordination` | 按仪器绘制观测区间，支持触发相对秒数、UTC 日期和共享横轴 | 是 |
+| `read_gti` | `jinwu.coordination` | 读取 WXT、BAT、GBM、GRM 等 FITS 产品的 GTI 为绝对时间对，直接供多仪器时间图使用 | 是 |

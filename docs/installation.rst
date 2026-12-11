@@ -49,6 +49,9 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
    * - GW coverage
      - ``jinwu-gw``
      - HEALPix / MOC；GBM 几何另需 POSHIST
+   * - 多仪器观测时段
+     - ``jinwu-coordination`` / ``jinwu[coordination]`` （源码新增）
+     - 使用 Astropy 时间和 Matplotlib，见 :doc:`usage/visualization`
    * - BXA / UltraNest
      - ``jinwu[bxa]``
      - 可导入的 PyXspec；源码要求 BXA ≥ 5
@@ -89,13 +92,14 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
    conda activate hea
    python -m pip install -e ./packages/jinwu
    # 日常分析依赖
-   python -m pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam
+   python -m pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam -e ./packages/jinwu-coordination
    python -m pip install -e ./packages/jinwu-gecam
    python -m pip install -e ./packages/jinwu-ep
    # 按需选择，extras 必须加引号
    python -m pip install -e './packages/jinwu-swift[ukssdc,survey]'
    python -m pip install -e './packages/jinwu-fermi[search,rsp]'
    python -m pip install -e ./packages/jinwu-gw
+   python -m pip install -e ./packages/jinwu-coordination
    python -m pip install -e './packages/jinwu[bxa]'
 
 源码安装适用于开发与尚未发布的后续变更；复现发布版时请检出相应版本标签。

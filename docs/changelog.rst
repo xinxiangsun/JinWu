@@ -6,6 +6,14 @@ Changelog
 
 * LF 红移外推、背景先验、模拟光变、模拟能谱和触发预测从公开 JinWu 源码与发行配置移出。
 
+v0.5.4 (2026-12-11)
+-------------------
+
+* 新增 ``jinwu-coordination``。可读取 WXT、BAT、GBM 和 GRM FITS 产品的
+  GTI，并在同一相对时间或 UTC 日期轴上比较仪器覆盖。未校时的 BAT 时间复用
+  JinWu 的 Swift MET 转换。示例见 :doc:`usage/visualization`。
+* XSPEC 能谱和残差面板共享对数能量轴，面板相接并使用半透明图例。
+
 v0.5.3 (2026-12-09)
 -------------------
 

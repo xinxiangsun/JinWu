@@ -2,10 +2,10 @@
 
 # ============================================================
 #  jinwu monorepo 一键构建与发布
-#  发行包: packages/{jinwu,jinwu-ep,jinwu-swift,jinwu-fermi,jinwu-gw,jinwu-gecam,jinwurs}
+#  发行包: packages/{jinwu,jinwu-ep,jinwu-swift,jinwu-fermi,jinwu-gw,jinwu-gecam,jinwu-coordination,jinwurs}
 # ============================================================
 
-PY_PACKAGES = packages/jinwu packages/jinwu-ep packages/jinwu-swift packages/jinwu-fermi packages/jinwu-gw packages/jinwu-gecam
+PY_PACKAGES = packages/jinwu packages/jinwu-ep packages/jinwu-swift packages/jinwu-fermi packages/jinwu-gw packages/jinwu-gecam packages/jinwu-coordination
 
 # 自动探测 Python 解释器（部分环境无裸 `python` 命令，只有 python3）
 PYTHON := $(shell command -v python3 2>/dev/null || command -v python)
@@ -13,7 +13,7 @@ PYTHON := $(shell command -v python3 2>/dev/null || command -v python)
 help:
 	@echo "用法:"
 	@echo "  make release   — 同步版本号 + git tag + push（唯一需要记的命令）"
-	@echo "  make sync      — 从 packages/jinwu/pyproject.toml 同步版本号到 Cargo/recipe/仪器包"
+	@echo "  make sync      — 从 packages/jinwu/pyproject.toml 同步版本号到 Cargo/recipe/插件包"
 	@echo "  make build     — 构建全部 Python wheel + sdist"
 	@echo "  make clean     — 删除临时文件（保留 dist/ ）"
 	@echo "  make check     — 运行测试"
@@ -92,7 +92,7 @@ publish: build rust-build sha256
 # 测试
 # -----------------------------------------------------------
 check:
-	$(PYTHON) -m pytest test/ packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests -x -q
+	$(PYTHON) -m pytest test/ packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests packages/jinwu-coordination/tests -x -q
 
 # -----------------------------------------------------------
 # 从 packages/jinwu/pyproject.toml 读取版本号，同步到所有文件
@@ -107,7 +107,7 @@ sync:
 	@# Cargo.toml / pyproject.toml (jinwurs)
 	@sed -i 's/^version = ".*"/version = "$(_VERSION)"/' packages/jinwurs/Cargo.toml
 	@sed -i 's/^version = ".*"/version = "$(_VERSION)"/' packages/jinwurs/pyproject.toml
-	@# 仪器包版本（锁步发布）
+	@# 插件包版本（锁步发布）
 	@for pkg in $(filter-out packages/jinwu,$(PY_PACKAGES)); do \
 		sed -i 's/^version = ".*"/version = "$(_VERSION)"/' "$$pkg/pyproject.toml"; \
 	done
@@ -120,8 +120,7 @@ sync:
 release: sync
 	@echo ""
 	@echo "→ 提交变更..."
-	git add packages/jinwu/pyproject.toml packages/jinwu-ep/pyproject.toml \
-		packages/jinwu-swift/pyproject.toml packages/jinwu-fermi/pyproject.toml packages/jinwu-gw/pyproject.toml packages/jinwu-gecam/pyproject.toml \
+	git add $(addsuffix /pyproject.toml,$(PY_PACKAGES)) \
 		packages/jinwurs/Cargo.toml packages/jinwurs/pyproject.toml packages/jinwurs/README.md \
 		recipe/meta.yaml packages/jinwurs/conda-recipe/meta.yaml
 	git diff --cached --stat
