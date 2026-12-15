@@ -69,7 +69,8 @@ def plot_transient_evolution(
     from matplotlib.lines import Line2D
 
     from jinwu.plotting.plotstyle import (
-        apply_style, get_style, series_style, resolve_layout, save_figure, set_log_axis,
+        apply_style, fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure, series_style,
+        set_log_axis, set_plot_title,
     )
 
     time_zeros = {row.get("t0_utc") for row in rows if row.get("t0_utc")}
@@ -133,8 +134,8 @@ def plot_transient_evolution(
             "additional_nh_1e22": "o", "total_effective_nh_1e22": "^",
         }
         additional_styles = {
-            "local_stellar_absorption": ("Local stellar absorber", "P"),
-            "observer_frame_effective": ("Additional absorber (z = 0 equivalent)", "o"),
+            "local_stellar_absorption": ("Stellar absorber", "P"),
+            "observer_frame_effective": ("Extra (z=0 equiv.)", "o"),
             "at_provided_redshift": ("Additional absorber", "D"),
         }
         fixed_galactic = {
@@ -172,9 +173,9 @@ def plot_transient_evolution(
                 marker = "+" if fixed else markers[key]
                 if estimate["status"] == "conditional_flux":
                     marker = "x"
-                    legend["T100-calibrated flux"] = Line2D(
+                    legend["T100 scaling"] = Line2D(
                         [], [], ls="none", marker=marker, color=palette["reference"],
-                        label="T100-calibrated flux",
+                        label="T100 scaling",
                     )
                 if key == "additional_nh_1e22":
                     interpretation = row.get("extra_nh_interpretation")
@@ -185,7 +186,7 @@ def plot_transient_evolution(
                     if not fixed:
                         marker = additional_marker
                 elif key == "total_effective_nh_1e22":
-                    label = "Total effective column (z = 0)"
+                    label = r"Total $N_\mathrm{H}$ (z=0)"
                 else:
                     label = "Fitted Galactic"
                 if key in fields[2]:
@@ -219,12 +220,14 @@ def plot_transient_evolution(
         separator = "\n" if narrow else "   ·   "
         axes[-1].set_xlabel("Observer time since T0 (s)" + (separator + t0_label if t0_label else ""),
                             loc="right" if narrow else "center")
+        if title is None:
+            title = "Spectral evolution"
         if title:
-            fig.suptitle(title)
+            set_plot_title(fig, title)
         if seen_review:
-            legend["Fit requires review"] = Line2D(
+            legend["Review fit"] = Line2D(
                 [], [], ls="none", marker="o", markerfacecolor="none",
-                color=palette["reference"], label="Fit requires review",
+                color=palette["reference"], label="Review fit",
             )
         if seen_shared:
             legend["Shared fit span"] = Line2D(
@@ -239,7 +242,9 @@ def plot_transient_evolution(
             for label, handle in nh_legend.items():
                 handle.set_label(label)
                 handles.append(handle)
-            fig.legend(handles=handles, loc="outside lower center", ncols=1 if narrow else 3)
+            place_legend(fig, handles, ncols=3, grow=figsize is None,
+                         handlelength=1.4, handletextpad=.4, columnspacing=1)
+        fit_panel_aspect(axes[0], figsize=figsize)
         return save_figure(fig, output, formats=("png",), **layout["savefig_kwargs"])["png"]
     finally:
         plt.close(fig)

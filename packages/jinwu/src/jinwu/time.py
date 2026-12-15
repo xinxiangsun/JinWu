@@ -1151,191 +1151,68 @@ def plot_time_intervals(
     >>> fig = plot_time_intervals(intervals, save_path='time_comparison.png')
     """
     import matplotlib.pyplot as plt
-    from matplotlib.dates import AutoDateLocator, DateFormatter
-    from jinwu.plotting.plotstyle import get_style, series_style, apply_style, resolve_layout
+    from matplotlib.dates import AutoDateLocator, ConciseDateFormatter
+    from jinwu.plotting.plotstyle import (
+        apply_style, fit_panel_aspect, get_style, resolve_layout, series_style, set_plot_title,
+    )
 
-    apply_style()
-    palette = get_style()["palette"]
-    # 创建图形
     n_axes = int(show_utc) + int(show_relative)
     if n_axes == 0:
         raise ValueError("At least one time axis must be shown")
+    if not intervals:
+        raise ValueError("At least one time interval is required")
+    for row in intervals:
+        if not isinstance(row["start"], Time) or not isinstance(row["end"], Time):
+            raise TypeError(f"时间段 '{row['name']}' 的 start/end 必须是 Time 对象")
+    if reference_time is None:
+        reference_time = intervals[0]["start"]
 
+    apply_style()
+    palette = get_style()["palette"]
     layout = resolve_layout("single" if n_axes == 1 else "stack", nrows=n_axes, figsize=figsize)
-    fig, axes = plt.subplots(n_axes, 1, sharex=False, **layout["figure_kwargs"])
-    # Compare width in font-size units so export scaling changes neither branch.
-    narrow = fig.get_figwidth() * 72 / plt.rcParams["font.size"] < 50
-    if n_axes == 1:
-        axes = [axes]
+    fig, axes = plt.subplots(n_axes, 1, squeeze=False, **layout["figure_kwargs"])
+    axes = axes[:, 0]
+    narrow = fig.get_figwidth() * 72 / plt.rcParams["font.size"] < 38
+    labels = []
+    separator = "\n" if narrow else "  "
+    for i, row in enumerate(intervals):
+        start, end = row["start"], row["end"]
+        duration = (end - start).to_value("s")
+        style = series_style(i)
+        bar = dict(y=i, height=.44, color=row.get("color", style["color"]),
+                   edgecolor=palette["reference"], hatch=style["hatch"], alpha=.7,
+                   label=row["name"])
+        # Row labels stay clear even for very short intervals near either edge.
+        labels.append(f"{row['name']}{separator}{duration:.1f} s")
+        if show_utc:
+            # The date axis takes timedeltas, not floating-point hours.
+            left = start.utc.datetime
+            axes[0].barh(left=left, width=end.utc.datetime - left, **bar)
+        if show_relative:
+            left = (start - reference_time).to_value("s")
+            axes[-1].barh(left=left, width=duration, **bar)
 
-    # 准备数据
-    n_intervals = len(intervals)
-    
-    # 找出全局时间范围（使用第一个时间段的刻度）
-    all_times = []
-    for interval in intervals:
-        start = interval['start']
-        end = interval['end']
-        
-        # 类型检查（绘图前确保是 Time 对象）
-        if not isinstance(start, Time) or not isinstance(end, Time):
-            raise TypeError(f"时间段 '{interval['name']}' 的 start/end 必须是 Time 对象")
-        
-        all_times.extend([start, end])
-    
-    # 转换到统一的时间刻度用于绘图
-    plot_times = [t.datetime for t in all_times]
-    
-    ax_idx = 0
-    
-    # 绘制 UTC 时间轴
+    for ax in axes:
+        ax.set_yticks(range(len(labels)), labels=labels)
+        ax.set_ylim(len(labels) - .5, -.5)
+        ax.margins(x=.04)
+        ax.tick_params(axis="y", which="both", length=0)
+        ax.grid(True, alpha=.3, axis="x")
+    set_plot_title(axes[0], title, fontweight="bold")
     if show_utc:
-        ax = axes[ax_idx]
-        
-        for i, interval in enumerate(intervals):
-            style = series_style(i)
-            color = interval.get('color', style['color'])
-            name = interval['name']
-            start = interval['start']
-            end = interval['end']
-            
-            # 类型检查（绘图前确保是 Time 对象）
-            if not isinstance(start, Time) or not isinstance(end, Time):
-                raise TypeError(f"时间段 '{name}' 的 start/end 必须是 Time 对象")
-            
-            start_dt = start.datetime
-            end_dt = end.datetime
-            duration = (end - start).to_value('s')
-            
-            # 绘制时间条
-            ax.barh(
-                y=i,
-                width=(end_dt - start_dt).total_seconds() / 3600,  # 转换为小时
-                left=start_dt,
-                height=0.6,
-                color=color,
-                edgecolor=palette['reference'],
-                hatch=style['hatch'],
-                alpha=0.7,
-                label=f"{name} ({duration:.1f} s)"
-            )
-            
-            # 添加标签；窄画布直接把时长写在条内，避免图例覆盖数据。
-            bar_label = (f"  {name} ({duration:.1f} s)" if narrow
-                         else f"  {name}")
-            ax.text(
-                start_dt,
-                i,
-                bar_label,
-                va='center',
-                ha='left',
-                fontweight='bold'
-            )
-        
-        ax.set_yticks(range(n_intervals))
-        ax.set_yticklabels([])
-        ax.set_xlabel('UTC Time')
-        ax.set_title(title, fontweight='bold')
-        ax.grid(True, alpha=0.3, axis='x')
-        if not narrow:
-            ax.legend(loc='upper right')
-        
-        # 格式化时间轴；窄画布减少刻度并省略年份，避免标签重叠。
-        if narrow:
-            ax.xaxis.set_major_locator(AutoDateLocator(maxticks=4))
-            ax.xaxis.set_major_formatter(DateFormatter('%m-%d\n%H:%M'))
-        else:
-            ax.xaxis.set_major_formatter(DateFormatter('%Y-%m-%d\n%H:%M:%S'))
-        plt.setp(ax.xaxis.get_majorticklabels(), rotation=0, ha='center')
-        
-        ax_idx += 1
-    
-    # 绘制相对时间轴
+        locator = AutoDateLocator(minticks=3, maxticks=4 if narrow else 7)
+        axes[0].xaxis.set_major_locator(locator)
+        axes[0].xaxis.set_major_formatter(ConciseDateFormatter(locator))
+        axes[0].set_xlabel("UTC", loc="left")
     if show_relative:
-        if reference_time is None:
-            # 如果没有指定参考时间，使用第一个时间段的起始时间
-            ref = intervals[0]['start']
-            if not isinstance(ref, Time):
-                raise TypeError(f"时间段 '{intervals[0]['name']}' 的 start 必须是 Time 对象")
-            reference_time = ref
-        
-        ax = axes[ax_idx]
-        
-        for i, interval in enumerate(intervals):
-            style = series_style(i)
-            color = interval.get('color', style['color'])
-            name = interval['name']
-            start = interval['start']
-            end = interval['end']
-            
-            # 类型检查
-            if not isinstance(start, Time) or not isinstance(end, Time):
-                raise TypeError(f"时间段 '{name}' 的 start/end 必须是 Time 对象")
-            
-            # 相对时间（秒）
-            start_rel = (start - reference_time).to_value('s')
-            end_rel = (end - reference_time).to_value('s')
-            duration = end_rel - start_rel
-            
-            # 绘制时间条
-            ax.barh(
-                y=i,
-                width=duration,
-                left=start_rel,
-                height=0.6,
-                color=color,
-                edgecolor=palette['reference'],
-                hatch=style['hatch'],
-                alpha=0.7,
-                label=f"{name} ({duration:.1f} s)"
-            )
-            
-            # 添加标签；窄画布直接把时长写在条内，避免图例覆盖数据。
-            bar_label = (f"  {name} ({duration:.1f} s)" if narrow
-                         else f"  {name}")
-            ax.text(
-                start_rel,
-                i,
-                bar_label,
-                va='center',
-                ha='left',
-                fontweight='bold'
-            )
-            
-            # 标注起止时间；窄画布省略，避免与刻度或相邻条重叠。
-            if not narrow:
-                annotation_size = plt.rcParams['font.size']
-                ax.text(
-                    start_rel,
-                    i - 0.35,
-                    f"{start_rel:.1f}",
-                    va='top',
-                    ha='left',
-                    fontsize=annotation_size,
-                    color=palette['muted']
-                )
-                ax.text(
-                    end_rel,
-                    i - 0.35,
-                    f"{end_rel:.1f}",
-                    va='top',
-                    ha='right',
-                    fontsize=annotation_size,
-                    color=palette['muted']
-                )
-        
-        # 标记参考时间（T=0）
-        ax.axvline(0, color=palette['reference'], linestyle='--', alpha=0.7, label='Reference Time T0')
-        
-        ax.set_yticks(range(n_intervals))
-        ax.set_yticklabels([])
-        ax.set_xlabel(f'Relative Time (s)\nT0 = {reference_time.iso}')
-        if not show_utc:
-            ax.set_title(title, fontweight='bold')
-        ax.grid(True, alpha=0.3, axis='x')
-        if not narrow:
-            ax.legend(loc='upper right')
-    
+        # Keep the same time span on both axes, even with a distant T0.
+        axes[-1].set_xlim(axes[-1].get_xlim())
+        axes[-1].axvline(0, color=palette["reference"], linestyle="--", alpha=.7, label="T0")
+        axes[-1].set_xlabel(f"Time since T0 (s)\nT0 = {reference_time.utc.isot} UTC",
+                            loc="right" if narrow else "center")
+    min_height = len(labels) * (3 if narrow else 1.8) * plt.rcParams["font.size"] / 72
+    fit_panel_aspect(axes[0], figsize=figsize, min_height=min_height)
+
     if save_path:
         from jinwu.plotting.plotstyle import save_figure
 

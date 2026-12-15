@@ -20,6 +20,7 @@ exponential、gaussian、constant 和 linear。
 
    import numpy as np
    from jinwu.timing.fit import LightcurveFitter
+   from jinwu.plotting.plotstyle import save_figure
 
    t = np.logspace(-1, 1, 30)
    y = 100.0 * t**(-1.5)
@@ -34,7 +35,7 @@ exponential、gaussian、constant 和 linear。
    assert np.isfinite(result.chisq)
    print(result.summary())
    ax, ax_res = fitter.plot_fit(result)
-   ax.figure.savefig('fit.png', dpi=150, bbox_inches='tight')
+   save_figure(ax.figure, 'fit.png')
 
 ``powerlaw`` 中 norm 与 t0 有尺度退化，上例验证程序调用，不能用于独立约束三者。
 观测拟合可使用固定 t0 的自定义 Astropy 模型，或依据物理先验选取可辨识参数化。

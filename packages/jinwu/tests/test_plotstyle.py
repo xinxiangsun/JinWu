@@ -27,8 +27,8 @@ def isolated_style(monkeypatch):
         yield
 
 
-@pytest.mark.parametrize("theme,size", [("paper", (8, 4.8)), ("dark", (12, 6.5))])
-def test_spectrum_standard_export_preserves_canvas(tmp_path, theme, size):
+@pytest.mark.parametrize("theme,size", [("paper", (8, 4.8)), ("dark", (10.5, 6.5))])
+def test_spectrum_tight_export_matches_standard_layout(tmp_path, theme, size):
     from types import SimpleNamespace
     import matplotlib.pyplot as plt
     from PIL import Image
@@ -81,7 +81,7 @@ assert mpl.get_backend() == "svg"
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-@pytest.mark.parametrize("columns,height", [(1, 2.6), (2, 3.3)])
+@pytest.mark.parametrize("columns,height", [(1, 2.6), (2, 4.3)])
 @pytest.mark.parametrize("render_scale", [1, 2])
 def test_auto_paper_singleton_rc_and_legacy_figsize(columns, height, render_scale):
     before = mpl.rcParams.copy()
@@ -97,31 +97,34 @@ def test_auto_paper_singleton_rc_and_legacy_figsize(columns, height, render_scal
     assert mpl.rcParams == before
 
 
-# Candidate dimensions from the approved plan, deliberately independent of
-# implementation tables. None marks a combination outside automatic capacity.
+# Base dimensions, before adding any external legend. None marks a combination outside automatic capacity.
 _LAYOUT_CASES = [
-    ("single", 1, 1, 2.6, 3.3, (8, 4.8), (12, 6.5)),
-    ("stack", 1, 1, 2.6, 3.3, (8, 4.8), (12, 6.5)),
-    ("stack", 2, 1, 4.1, 4.6, (8, 6.4), (12, 6.5)),
-    ("stack", 3, 1, 5.6, 6.0, (8, 8.0), (12, 6.5)),
-    ("stack", 4, 1, 7.1, 7.4, (8, 9.6), None),
-    ("residual", 2, 1, 3.4, 4.0, (8, 6.0), (12, 6.5)),
-    ("spectrum", 2, 1, 3.8, 4.4, (8, 6.0), (12, 6.5)),
-    ("spectrum", 3, 1, 5.4, 5.8, (8, 8.0), (12, 6.5)),
-    ("txx", 2, 1, 3.5, 4.0, (8, 6.0), (12, 6.5)),
-    ("txx", 3, 1, 5.6, 6.0, (8, 8.0), (12, 6.5)),
-    ("evolution", 3, 1, 5.6, 6.0, (8, 8.0), (12, 6.5)),
-    ("grid", 1, 1, 2.6, 3.3, (8, 4.8), (12, 6.5)),
-    ("grid", 2, 1, 4.1, 4.6, (8, 6.4), (12, 6.5)),
-    ("grid", 3, 1, 5.6, 6.0, (8, 8.0), (12, 6.5)),
-    ("grid", 4, 1, 7.1, 7.4, (8, 9.6), None),
-    ("grid", 1, 2, None, 3.3, (10, 4.8), (12, 5.0)),
+    ("single", 1, 1, 2.6, 4.3, (8, 4.8), (10.5, 6.5)),
+    ("stack", 1, 1, 2.6, 4.3, (8, 4.8), (10.5, 6.5)),
+    ("stack", 2, 1, 4.1, 5.8, (8, 6.4), (9, 6.5)),
+    ("stack", 3, 1, 5.6, 6.9, (8, 8.0), (8, 6.5)),
+    ("stack", 4, 1, 7.1, 7.8, (8, 9.6), None),
+    ("residual", 2, 1, 3.4, 5.0, (8, 6.0), (10, 6.5)),
+    ("spectrum", 2, 1, 3.8, 5.3, (8, 6.0), (10, 6.5)),
+    ("spectrum", 3, 1, 5.4, 6.8, (8, 8.0), (8, 6.5)),
+    ("txx", 2, 1, 3.1, 4.8, (8, 6.0), (10, 6.5)),
+    ("txx", 3, 1, 5.6, 6.7, (8, 8.0), (8, 6.5)),
+    ("evolution", 3, 1, 5.6, 6.7, (8, 8.0), (10, 6.5)),
+    ("grid", 1, 1, 2.6, 4.3, (8, 4.8), (10.5, 6.5)),
+    ("grid", 2, 1, 4.1, 5.8, (8, 6.4), (9, 6.5)),
+    ("grid", 3, 1, 5.6, 6.9, (8, 8.0), (8, 6.5)),
+    ("grid", 4, 1, 7.1, 7.8, (8, 9.6), None),
+    ("grid", 1, 2, None, 2.7, (10, 4.8), (12, 5.0)),
     ("grid", 2, 2, None, 5.8, (10, 8.0), (12, 6.5)),
     ("grid", 3, 2, None, 7.8, (10, 11.2), None),
     ("corner", 2, 2, "square", "square", (6, 6), (6.5, 6.5)),
     ("corner", 3, 3, None, "square", (8, 8), (6.5, 6.5)),
     ("corner", 4, 4, None, "square", (10, 10), None),
 ]
+
+
+def _tight_options(scale=1):
+    return {"bbox_inches": "tight", "pad_inches": mpl.rcParamsDefault["figure.constrained_layout.w_pad"] * scale}
 
 
 @pytest.mark.parametrize("case", _LAYOUT_CASES)
@@ -136,7 +139,7 @@ def test_screen_layout_candidates(case, theme):
             with pytest.warns(UserWarning, match="not.*standard"):
                 result = style.resolve_layout(kind, nrows=rows, ncols=cols, fallback=(9, 13))
             assert result["figure_kwargs"]["figsize"] == (9, 13)
-            assert result["savefig_kwargs"] == {}
+            assert result["savefig_kwargs"] == _tight_options()
         return
     with style.style_context(theme):
         before = mpl.rcParams.copy()
@@ -144,7 +147,7 @@ def test_screen_layout_candidates(case, theme):
         assert result == {
             "figure_kwargs": {"figsize": expected,
                               "layout": "none" if kind == "corner" else "constrained"},
-            "gridspec_kw": {}, "savefig_kwargs": {"bbox_inches": None},
+            "gridspec_kw": {}, "savefig_kwargs": _tight_options(),
         }
         assert mpl.rcParams == before
 
@@ -154,10 +157,10 @@ def test_layout_queries_are_independent_without_initialization():
     first = style.resolve_layout()
     first["figure_kwargs"]["figsize"] = (99, 99)
     first["gridspec_kw"]["height_ratios"] = [99]
-    first["savefig_kwargs"]["bbox_inches"] = "tight"
+    first["savefig_kwargs"]["bbox_inches"] = None
     assert style.resolve_layout() == {
         "figure_kwargs": {"figsize": (8, 4.8), "layout": "constrained"},
-        "gridspec_kw": {}, "savefig_kwargs": {"bbox_inches": None},
+        "gridspec_kw": {}, "savefig_kwargs": _tight_options(),
     }
     assert mpl.rcParams == before
     assert not style._STYLE_APPLIED
@@ -177,7 +180,7 @@ def test_paper_layout_candidates(case, columns, render_scale):
                 result = style.resolve_layout(kind, nrows=rows, ncols=cols, fallback=(9, 13))
             assert result["figure_kwargs"]["figsize"] == pytest.approx(
                 (mpl.rcParams["figure.figsize"][0], 13 * render_scale))
-            assert result["savefig_kwargs"] == {"bbox_inches": None}
+            assert result["savefig_kwargs"] == _tight_options(render_scale)
         return
     width = (7.1 - .3125 - 6 / 72.27) / 2 if columns == 1 else 7.1
     height = width if height == "square" else height
@@ -186,18 +189,21 @@ def test_paper_layout_candidates(case, columns, render_scale):
         result = style.resolve_layout(kind, nrows=rows, ncols=cols)
         assert result["figure_kwargs"]["figsize"] == pytest.approx(
             (width * render_scale, height * render_scale))
-        assert result["savefig_kwargs"] == {"bbox_inches": None}
+        assert result["savefig_kwargs"] == _tight_options(render_scale)
         assert mpl.rcParams == before
 
 
 @pytest.mark.parametrize("paper_first", [False, True])
 def test_auto_paper_policy_survives_nested_themes_and_errors(paper_first):
     before = mpl.rcParams.copy()
+    single = (7.1 - .3125 - 6 / 72.27) / 2
+    fraction = (4 - single) / (7.1 - single)
+    stack = (8, 2 * (5.6 + fraction * (6.9 - 5.6)))
     contexts = (style.paper_style(width=4, columns=2, font_family="DejaVu Serif", render_scale=2),
                 style.style_context("dark"))
     with contexts[0 if paper_first else 1], contexts[1 if paper_first else 0]:
         expected_rc = mpl.rcParams.copy()
-        assert style.resolve_layout("stack", nrows=3)["figure_kwargs"]["figsize"] == (8, 12)
+        assert style.resolve_layout("stack", nrows=3)["figure_kwargs"]["figsize"] == pytest.approx(stack)
         with pytest.raises(RuntimeError):
             with style.style_context("mono"):
                 with style.paper_style(template="aastex701", height=3, render_scale=1):
@@ -205,14 +211,24 @@ def test_auto_paper_policy_survives_nested_themes_and_errors(paper_first):
                     with style.paper_style(template="aastex701", columns=2, render_scale=1):
                         assert style.resolve_layout("grid", nrows=2, ncols=2)["figure_kwargs"]["figsize"] == (7.1, 5.8)
                     assert style.resolve_layout()["figure_kwargs"]["figsize"][1] == 3
-                assert style.resolve_layout("stack", nrows=3)["figure_kwargs"]["figsize"] == (8, 12)
+                assert style.resolve_layout("stack", nrows=3)["figure_kwargs"]["figsize"] == pytest.approx(stack)
                 raise RuntimeError("restore auto policy")
         assert mpl.rcParams == expected_rc
         style.apply_style("dark")
-        assert style.resolve_layout()["figure_kwargs"]["figsize"] == (8, 6.6)
-        assert style.resolve_layout("stack", nrows=3)["figure_kwargs"]["figsize"] == (8, 12)
+        assert style.resolve_layout()["figure_kwargs"]["figsize"] == pytest.approx(
+            (8, 2 * (2.6 + fraction * (4.3 - 2.6))))
+        assert style.resolve_layout("stack", nrows=3)["figure_kwargs"]["figsize"] == pytest.approx(stack)
     assert mpl.rcParams == before
     assert style.resolve_layout()["figure_kwargs"]["figsize"] == (8, 4.8)
+
+
+@pytest.mark.parametrize("columns,rows,cols", [(1, 1, 1), (1, 2, 1), (2, 1, 2)])
+def test_square_image_cells_keep_native_geometry(columns, rows, cols):
+    with style.paper_style(template="aastex702", columns=columns, render_scale=2):
+        layout = style.resolve_layout("image", nrows=rows, ncols=cols)
+        width, height = layout["figure_kwargs"]["figsize"]
+        assert width == mpl.rcParams["figure.figsize"][0]
+        assert width / cols == pytest.approx(height / rows)
 
 
 @pytest.mark.parametrize("height", [None, 2.7])
@@ -221,10 +237,10 @@ def test_layout_explicit_size_wins_over_paper_and_capacity(height, render_scale)
     kwargs = {"kind": "corner", "nrows": 9, "ncols": 9, "figsize": (4, 5)}
     expected = {"figsize": (4, 5), "layout": "none"}
     assert style.resolve_layout(**kwargs)["figure_kwargs"] == expected
-    assert style.resolve_layout(**kwargs)["savefig_kwargs"] == {}
+    assert style.resolve_layout(**kwargs)["savefig_kwargs"] == _tight_options()
     with style.paper_style(template="aastex701", height=height, render_scale=render_scale):
         assert style.resolve_layout(**kwargs)["figure_kwargs"] == expected
-        assert style.resolve_layout(**kwargs)["savefig_kwargs"] == {"bbox_inches": None}
+        assert style.resolve_layout(**kwargs)["savefig_kwargs"] == _tight_options(render_scale)
         if height is not None:
             assert style.resolve_layout("stack", nrows=99)["figure_kwargs"]["figsize"] == pytest.approx(
                 (mpl.rcParams["figure.figsize"][0], height * render_scale))
@@ -244,7 +260,7 @@ def test_outside_capacity_fallback_keeps_old_size_or_paper_width(kind, rows, col
         with pytest.warns(UserWarning, match="may exceed.*page"):
             result = style.resolve_layout(kind, nrows=rows, ncols=cols, fallback=(10, 7))
         assert result["figure_kwargs"]["figsize"] == ((8, 14) if paper else (10, 7))
-        assert result["savefig_kwargs"] == ({"bbox_inches": None} if paper else {})
+        assert result["savefig_kwargs"] == _tight_options(2 if paper else 1)
         assert mpl.rcParams == before
 
 
@@ -318,7 +334,7 @@ def test_auto_layout_resolves_each_figure_without_mutating_existing_artists(tmp_
         single_ax = single.subplots()
         single_ax.plot([1, 2], [3, 4])
         original = single.get_size_inches().copy(), single_ax.lines[0].get_linewidth()
-        for kind, rows, cols, height in [("stack", 3, 1, 6), ("grid", 2, 2, 5.8)]:
+        for kind, rows, cols, height in [("stack", 3, 1, 6.9), ("grid", 2, 2, 5.8)]:
             layout = style.resolve_layout(kind, nrows=rows, ncols=cols)
             fig = Figure(**layout["figure_kwargs"])
             FigureCanvasAgg(fig)
@@ -337,7 +353,7 @@ def test_auto_layout_resolves_each_figure_without_mutating_existing_artists(tmp_
         assert mpl.rcParams == before
 
 
-def test_resolver_does_not_change_legacy_nonpaper_save_default(tmp_path):
+def test_fixed_canvas_override_wins_over_tight_rc(tmp_path):
     from PIL import Image
 
     style.apply_style("paper")
@@ -346,13 +362,81 @@ def test_resolver_does_not_change_legacy_nonpaper_save_default(tmp_path):
     FigureCanvasAgg(fig)
     ax = fig.subplots()
     ax.plot([0, 1], [0, 1])
-    full = style.save_figure(fig, tmp_path / "full", dpi=50, **layout["savefig_kwargs"])
-    legacy = style.save_figure(fig, tmp_path / "legacy", dpi=50)
+    full = style.save_figure(fig, tmp_path / "full", dpi=50, bbox_inches=None)
+    cropped = style.save_figure(fig, tmp_path / "cropped", dpi=50, pad_inches=.25)
     with Image.open(full["png"]) as png:
         assert png.size == (400, 240)
-    with Image.open(legacy["png"]) as png:
-        assert png.size != (400, 240)
+    with Image.open(cropped["png"]) as png:
+        assert png.size == pytest.approx((421, 261), abs=1)
     assert mpl.rcParams["savefig.bbox"] == "tight"
+
+
+def test_content_crop_keeps_overhanging_artists_and_scaled_padding(tmp_path):
+    from PIL import Image
+
+    with style.paper_style(template="aastex702", render_scale=2, pad_inches=.05):
+        layout = style.resolve_layout()
+        fig = Figure(figsize=(4, 2), layout="none", dpi=100)
+        FigureCanvasAgg(fig)
+        ax = fig.add_axes([.35, .35, .35, .45])
+        ax.plot([0, 1], [0, 1], label="Source")
+        ax.set_ylabel("An intentionally long label on a short canvas")
+        legend = ax.legend(loc="center left", bbox_to_anchor=(2, .5))
+        legend.set_in_layout(False)
+        note = fig.text(-.25, .5, "Note")
+        note.set_in_layout(False)
+        fig.canvas.draw()
+        span = legend.get_window_extent().x1 - note.get_window_extent().x0
+        height = ax.yaxis.label.get_window_extent().height
+        assert span > fig.bbox.width and height > fig.bbox.height
+    # The layout carries export settings beyond the original context.
+    with style.style_context("dark", bbox_inches=None):
+        assert style.resolve_layout()["savefig_kwargs"] == {"bbox_inches": None}
+        full = style.save_figure(fig, tmp_path / "fixed", dpi=100)
+        options = dict(layout["savefig_kwargs"], bbox_extra_artists=[note], dpi=100)
+        padded = style.save_figure(fig, tmp_path / "padded", **options)
+        options["pad_inches"] = 0
+        tight = style.save_figure(fig, tmp_path / "tight", **options)
+        with Image.open(full["png"]) as full_im, Image.open(tight["png"]) as cropped, \
+                Image.open(padded["png"]) as padded_im:
+            assert full_im.size == (400, 200)
+            assert cropped.size == pytest.approx((span, height), abs=1)
+            assert padded_im.size == pytest.approx((span + 20, height + 20), abs=1)
+    assert not legend.get_in_layout() and not note.get_in_layout()
+    assert fig.get_size_inches() == pytest.approx([4, 2])
+
+
+def test_manual_legend_reserves_external_strip_without_moving_data():
+    with style.style_context("mono"):
+        fig = Figure(figsize=(4, 3), layout="none")
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
+        ax.set_xlabel("Time (s)")
+        for i in range(6):
+            ax.plot([0, 1], [i, i + 1], label=f"Detector {i}")
+        original = ax.get_position().bounds
+        legend = style.place_legend(ax)
+        fig.canvas.draw()
+        assert legend.get_window_extent().y1 < ax.get_tightbbox().y0
+        assert ax.get_position().bounds == original
+
+
+def test_long_key_wraps_between_words_and_keeps_math():
+    with style.paper_style(template="aastex702"):
+        fig = Figure(**style.resolve_layout()["figure_kwargs"])
+        FigureCanvasAgg(fig)
+        ax = fig.subplots()
+        formula = r"$N_\mathrm{H} = 5 \times 10^{19}$"
+        label = f"Absorption model with a fixed {formula} column"
+        ax.plot([0, 1], [0, 1], label=label)
+        key = style.place_legend(ax)
+        style.fit_panel_aspect(ax)
+        fig.canvas.draw()
+        display = key.texts[0].get_text()
+        assert "\n" in display and formula in display
+        assert " ".join(display.splitlines()) == label
+        assert key.get_window_extent().width < fig.bbox.width
+        assert not key.get_window_extent().overlaps(ax.get_tightbbox())
 
 
 def test_numeric_default_font_preserves_legacy_resolution_and_warning():
@@ -419,6 +503,9 @@ def test_saved_png_keeps_final_canvas_and_explicit_overrides(tmp_path, render_sc
     {"font_size": 0}, {"font_size": -1}, {"font_size": float("nan")},
     {"render_scale": 0}, {"render_scale": -1}, {"render_scale": float("inf")},
     {"render_scale": "2"}, {"render_scale": True}, {"render_scale": 1e308},
+    {"bbox_inches": "auto"}, {"pad_inches": -1}, {"pad_inches": float("nan")},
+    {"panel_aspect": True}, {"panel_aspect": 0}, {"panel_aspect": float("inf")},
+    {"show_titles": "yes"},
     {"font_family": ""}, {"font_family": 3},
     {"template": None, "width": None},
 ])
@@ -570,16 +657,27 @@ def test_boxplot_render_scale_compensates_default_geometry(patch_artist, part, a
 
 @pytest.mark.parametrize("columns", [1, 2])
 @pytest.mark.parametrize("usetex", [False, True])
-def test_aastex_defaults_match_final_column_size_and_text_path(columns, usetex):
+@pytest.mark.parametrize("template", ["aastex701", "aastex702"])
+def test_aastex_defaults_match_final_column_size_and_text_path(columns, usetex, template):
     mpl.rcParams["text.usetex"] = usetex
     mpl.rcParams["text.latex.preamble"] = r"\usepackage{amsmath}"
     before = mpl.rcParams.copy()
     width = (7.1 - 0.3125 - 6 / 72.27) / 2 if columns == 1 else 7.1
     target = 10 if usetex else 10 * 72 / 72.27
-    with style.paper_style(template="aastex701", columns=columns, height=2.4):
+    with style.paper_style(template=template, columns=columns, height=2.4):
         assert mpl.rcParams["figure.figsize"] == pytest.approx([width, 2.4])
         assert mpl.rcParams["font.size"] == pytest.approx(target)
-        assert mpl.rcParams["font.family"][0] == "cmr10"
+        if usetex:
+            assert mpl.rcParams["font.family"][0] == "cmr10"
+        else:
+            from matplotlib.font_manager import findfont
+            from matplotlib.ft2font import FT2Font
+            font = FT2Font(findfont(mpl.rcParams["font.family"][0]))
+            for char in "°²±µ<>|":
+                index = font.get_char_index(ord(char))
+                assert index and font.get_glyph_name(index) not in {
+                    "fl", "ffi", "ffl", "grave", "exclamdown", "questiondown", "endash",
+                }
         assert mpl.rcParams["mathtext.fontset"] == "cm"
         assert mpl.rcParams["axes.formatter.use_mathtext"]
         assert mpl.rcParams["text.usetex"] is usetex

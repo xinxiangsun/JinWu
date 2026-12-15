@@ -7,6 +7,7 @@ _PACKAGE = Path(__file__).resolve().parents[1]
 
 _SHARED = {
     "spectral/bxa_fit.py": (
+        "reporting/spectral.py",
         "integrations/xspec/prepare.py",
         "integrations/xspec/results.py",
         "integrations/xspec/products.py",
@@ -18,6 +19,7 @@ _SHARED = {
     "instruments/base.py": ("instruments/config.py",),
     "ogip/datasets.py": ("ogip/bins.py",),
     "spectral/fit.py": (
+        "reporting/spectral.py",
         "integrations/xspec/fit.py",
         "spectral/model_comparison.py",
         "settings.py",
@@ -36,7 +38,13 @@ _SHARED = {
     "workflows/pipeline.py": (
         "utils/provenance.py",
     ),
-    "instruments/ep_reports.py": ("spectral/parameters.py",),
+    "instruments/ep_reports.py": ("reporting/ep.py",),
+    "reporting/ep.py": ("reporting/ta.py", "reporting/timing.py", "time.py"),
+    "reporting/timing.py": ("reporting/values.py",),
+    "reporting/ta.py": ("reporting/spectral.py", "photometry.py"),
+    "reporting/spectral.py": ("reporting/xspec.py", "spectral/model_comparison.py", "spectral/parameters.py"),
+    "reporting/xspec.py": ("reporting/values.py",),
+    "integrations/xspec/results.py": ("spectral/parameters.py", "reporting/xspec.py"),
     "integrations/xspec/products.py": ("utils/provenance.py", "integrations/xspec/session.py"),
     "workflows/products.py": (
         "utils/provenance.py",
@@ -66,6 +74,7 @@ _SHARED = {
         "ogip/bins.py", "ogip/rebin.py", "timing/blocks.py",
     ),
     "spectral/upperlimit.py": (
+        "reporting/spectral.py",
         "statistics/upperlimit.py",
         "integrations/xspec/fit.py",
         "integrations/xspec/session.py",
@@ -85,7 +94,8 @@ _SHARED = {
     "ftools/fextract.py": ("ogip/events.py", "ogip/extract.py"),
     "ftools/ftselect.py": ("io/events.py",),
     "ftools/region.py": ("io/events.py", "ogip/selection.py"),
-    "timing/fit.py": ("plotting/plotstyle.py",),
+    "timing/fit.py": ("plotting/plotstyle.py", "reporting/timing.py"),
+    "plotting/plotstyle.py": ("reporting/values.py",),
     "plotting/plot.py": ("plotting/libogip.py", "plotting/plotstyle.py"),
     "plotting/libogip.py": ("plotting/plotstyle.py",),
     "ogip/data.py": ("ogip/events.py", "ogip/lightcurve.py", "ogip/response.py", "ogip/spectrum.py"),
@@ -98,7 +108,7 @@ _SHARED = {
         "ftools/ftselect.py", "ftools/region.py", "ftools/xselect_mdb.py", "io/events.py",
         "ogip/lightcurve.py", "ogip/selection.py", "ogip/spectrum.py",
     ),
-    "timing/duration.py": ("plotting/libogip.py", "timing/timescale.py"),
+    "timing/duration.py": ("plotting/libogip.py", "timing/timescale.py", "reporting/timing.py"),
     "ogip/extract.py": (
         "integrations/commands.py", "integrations/libxselect.py",
         "io/events.py", "io/lightcurve.py", "io/product.py", "io/spectrum.py",

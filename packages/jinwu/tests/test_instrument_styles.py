@@ -2,6 +2,7 @@
 from pathlib import Path
 
 import matplotlib as mpl
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.figure import Figure
 from matplotlib.colors import to_rgba
 import numpy as np
@@ -25,7 +26,7 @@ def saved_figures(monkeypatch):
 
 
 def _assert_text_inside_canvas(fig):
-    fig.canvas.draw()
+    FigureCanvasAgg(fig).draw()
     renderer = fig.canvas.get_renderer()
     texts = [text for ax in fig.axes for text in (ax.xaxis.label, ax.yaxis.label, ax.title)]
     texts += [text for ax in fig.axes if ax.get_legend() for text in ax.get_legend().get_texts()]
@@ -35,6 +36,21 @@ def _assert_text_inside_canvas(fig):
         box = text.get_window_extent(renderer)
         assert box.x0 >= -1 and box.y0 >= -1, text.get_text()
         assert box.x1 <= fig.bbox.width + 1 and box.y1 <= fig.bbox.height + 1, text.get_text()
+
+
+def _assert_crop_margins(image, options, fig):
+    """Verify visible content, including axis-label ends outside a short canvas."""
+    from PIL import Image, ImageChops
+
+    rgb = image.convert("RGB")
+    background = Image.new("RGB", image.size, rgb.getpixel((0, 0)))
+    left, top, right, bottom = ImageChops.difference(rgb, background).getbbox()
+    margins = np.array([left, top, image.width - right, image.height - bottom])
+    pad = options["pad_inches"] * options["dpi"]
+    # Strokes can extend past spines. Matplotlib 3.11 includes the font's
+    # full descent even for labels whose glyphs do not extend below baseline.
+    em = fig.axes[-1].xaxis.label.get_fontsize() * options["dpi"] / 72
+    assert np.all(margins > pad * .55) and np.all(margins < pad + .36 * em), margins
 
 
 def _assert_xy_tick_labels_separate(ax):
@@ -126,7 +142,7 @@ def test_mvt_local_style_preserves_band_and_process_state(tmp_path, saved_figure
         np.testing.assert_allclose(haar.containers[0].lines[0].get_ydata(), [2, 4])
         assert haar.containers[0].lines[0].get_markersize() == 8
         assert lc.get_legend().get_texts()[0].get_fontsize() == 14
-        assert fig._suptitle.get_fontsize() == 14
+        assert fig._suptitle is None
         band = curve.collections[0]
         np.testing.assert_allclose(band.get_facecolors()[0], to_rgba(plotstyle.get_style()["palette"]["band"], .25))
         np.testing.assert_allclose(band.get_edgecolors()[0], to_rgba(plotstyle.get_style()["palette"]["band"]))
@@ -177,10 +193,9 @@ def test_mvt_standard_labels_and_log_ticks_fit(tmp_path, saved_figures, mvt_summ
 
 @pytest.mark.parametrize("figsize", [None, (10, 8)])
 @pytest.mark.parametrize("render_scale", [None, 1, 2])
-def test_mvt_layout_keeps_png_canvas(tmp_path, saved_figures, mvt_summary, figsize, render_scale):
+def test_mvt_crop_matches_constrained_layout(tmp_path, saved_figures, mvt_summary, figsize, render_scale):
     from contextlib import nullcontext
     from PIL import Image
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from jinwu.fermi.gbm.mvt.plots import make_mvt_plots
 
     paper = (nullcontext() if render_scale is None else plotstyle.paper_style(
@@ -192,19 +207,20 @@ def test_mvt_layout_keeps_png_canvas(tmp_path, saved_figures, mvt_summary, figsi
         assert mpl.get_backend() == backend
     for name in ("mvt_diagnostics.png", "mvt_resampling.png"):
         fig, options = saved_figures[name]
-        standard = (np.array([7.1, 5.8 if name == "mvt_diagnostics.png" else 3.3]) * render_scale
-                    if render_scale is not None else (12, 6.5))
-        expected = figsize or standard
-        np.testing.assert_allclose(fig.get_size_inches(), expected)
+        if render_scale and not figsize:
+            assert fig.get_figwidth() == pytest.approx(7.1 * render_scale)
+            assert fig.axes[0].bbox.width / fig.axes[0].bbox.height == pytest.approx(1.7, rel=.04)
+        else:
+            standard = (12 if name == "mvt_diagnostics.png" else 10.5, 6.5)
+            np.testing.assert_allclose(fig.get_size_inches(), figsize or standard)
         assert fig.get_constrained_layout()
         assert isinstance(fig.canvas, FigureCanvasAgg)
         assert fig.canvas.manager is None
-        if figsize is None or render_scale is not None:
-            assert options["bbox_inches"] is None
-            with Image.open(tmp_path / name) as image:
-                np.testing.assert_allclose(image.size, np.array(expected) * options["dpi"], atol=1)
-        else:
-            assert options["bbox_inches"] == "tight"
+        assert options["bbox_inches"] == "tight"
+        with Image.open(tmp_path / name) as image:
+            # The fractional outer axes and raster crop each round to pixels.
+            np.testing.assert_allclose(image.size, fig.get_size_inches() * options["dpi"], atol=2)
+            _assert_crop_margins(image, options, fig)
     assert len(saved_figures["mvt_diagnostics.png"][0].axes) == 4
     assert set(outputs) == {"diagnostics_plot", "resampling_plot"}
 
@@ -259,7 +275,6 @@ def test_search_stack_layout_preserves_all_detectors(tmp_path, saved_figures, nr
     from PIL import Image
     from types import SimpleNamespace
     from astropy.table import QTable
-    from matplotlib.backends.backend_agg import FigureCanvasAgg
     from jinwu.fermi.gbm.subthreshold.plots import make_search_plots
 
     prepared = SimpleNamespace(detectors=[f"n{i}" for i in range(nrows)], edges=np.arange(5.) * .128,
@@ -275,10 +290,12 @@ def test_search_stack_layout_preserves_all_detectors(tmp_path, saved_figures, nr
         assert mpl.get_backend() == backend
     fig, options = saved_figures["lightcurves.png"]
     standard = ((11, 6) if nrows == 5 else (8, {1: 4.8, 2: 6.4, 3: 8, 4: 9.6}[nrows]))
-    if render_scale is not None:
-        standard = np.array([5, {1: 2.6, 2: 4.1, 3: 5.6, 4: 7.1, 5: 6}[nrows]]) * render_scale
-    expected = figsize or standard
-    np.testing.assert_allclose(fig.get_size_inches(), expected)
+    if render_scale and not figsize and nrows <= 4:
+        assert fig.get_figwidth() == 5 * render_scale
+        box = fig.axes[0].bbox
+        assert box.width / box.height == pytest.approx({1: 1.7, 2: 2}.get(nrows, 2.2), rel=.04)
+    else:
+        np.testing.assert_allclose(fig.get_size_inches(), figsize or ((10, 12) if render_scale else standard))
     assert len(fig.axes) == nrows
     assert fig.get_constrained_layout()
     assert isinstance(fig.canvas, FigureCanvasAgg)
@@ -287,12 +304,12 @@ def test_search_stack_layout_preserves_all_detectors(tmp_path, saved_figures, nr
         assert axis.get_ylabel() == prepared.detectors[i]
         np.testing.assert_allclose(axis.lines[0].get_ydata(), [468.75, 468.75])
         assert bool(axis.get_xlabel()) == (i == nrows - 1)
-    if (figsize is None and nrows <= 4) or render_scale is not None:
-        assert options["bbox_inches"] is None
-        with Image.open(outputs["lightcurves"]) as image:
-            np.testing.assert_allclose(image.size, np.array(expected) * options["dpi"], atol=1)
-    else:
-        assert options["bbox_inches"] == "tight"
+    assert options["bbox_inches"] == "tight"
+    with Image.open(outputs["lightcurves"]) as image:
+        # A short explicit stack can overhang vertically by up to one point.
+        width, height = fig.get_size_inches() * options["dpi"]
+        assert image.width == pytest.approx(width, abs=1)
+        assert height - 1 <= image.height <= height + options["dpi"] / 72
     assert set(outputs) == {"waterfall", "lightcurves"}
 
 
@@ -375,7 +392,7 @@ def test_daily_curves_follow_style_without_recalibrating(tmp_path, saved_figures
 
 
 @pytest.mark.parametrize("theme, expected", [("mono", [(8, 4.8), (8, 8)]),
-                                            ("dark", [(12, 6.5), (12, 6.5)])])
+                                            ("dark", [(10.5, 6.5), (10, 6.5)])])
 @pytest.mark.parametrize("canvas", ["screen", "paper", "explicit"])
 def test_daily_curves_resolve_single_and_evolution_layouts(tmp_path, saved_figures, theme, expected, canvas):
     from contextlib import nullcontext
@@ -390,18 +407,30 @@ def test_daily_curves_resolve_single_and_evolution_layouts(tmp_path, saved_figur
     paper = (nullcontext() if canvas == "screen" else
              plotstyle.paper_style(width=5, render_scale=2, font_family="DejaVu Sans"))
     options = {"figsize": (8, 3.5)} if canvas == "explicit" else {}
-    if canvas != "screen":
-        expected = [(8, 3.5)] * 2 if canvas == "explicit" else [(10, 5.2), (10, 11.2)]
+    if canvas == "explicit":
+        expected = [(8, 3.5)] * 2
     with plotstyle.style_context(theme), paper:
         result = _render_curves({"edges": np.array([0, 5, 10])}, summary, tmp_path, rows, rows,
                                 {"trigger_offset_s": None, "flux_bin_seconds": 5.}, **options)
     for name, size in zip(("count_rate.png", "flux_curve.png"), expected, strict=True):
         fig, options = saved_figures[name]
-        np.testing.assert_allclose(fig.get_size_inches(), size)
+        if canvas == "paper":
+            assert fig.get_figwidth() == 10
+            box = fig.axes[0].bbox
+            assert box.width / box.height == pytest.approx(1.7 if name == "count_rate.png" else 2, rel=.04)
+        else:
+            np.testing.assert_allclose(fig.get_size_inches(), size)
         assert fig.get_constrained_layout()
-        assert options["bbox_inches"] is None
+        assert bool(fig.axes[0].get_title()) == (canvas == "screen")
+        assert options["bbox_inches"] == "tight"
         with Image.open(tmp_path / name) as image:
-            np.testing.assert_allclose(image.size, np.array(size) * options["dpi"], atol=1)
+            _assert_crop_margins(image, options, fig)
+            assert image.width == pytest.approx(fig.get_figwidth() * options["dpi"], abs=1)
+            if canvas == "explicit":
+                # The long rotated labels overhang the requested 3.5 inch canvas.
+                assert image.height > fig.get_figheight() * options["dpi"]
+            else:
+                assert image.height == pytest.approx(fig.get_figheight() * options["dpi"], abs=1)
     flux, _ = saved_figures["flux_curve.png"]
     assert flux.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [3, 1, 1]
     assert len(flux.axes) == 3
@@ -455,7 +484,8 @@ def test_gw_preserves_probability_ra_left_and_pdf_keys(tmp_path, saved_figures, 
         assert len(covered) == 2
         assert covered[0].get_linestyle() != covered[1].get_linestyle()
         assert all(line.get_linewidth() == mpl.rcParams["lines.linewidth"] for line in covered)
-        fig.canvas.draw()
+        # pyplot.close detaches the original renderer on Matplotlib 3.11.
+        FigureCanvasAgg(fig).draw()
         renderer = fig.canvas.get_renderer()
         map_legend = fig.legends[0]
         box = map_legend.get_window_extent(renderer)
@@ -472,8 +502,9 @@ def test_gw_preserves_probability_ra_left_and_pdf_keys(tmp_path, saved_figures, 
         legends = diagnostic_fig.findobj(Legend)
         assert len(legends) == 1
         legend_names = {text.get_text() for text in legends[0].get_texts()}
-        assert set(centers) <= legend_names
-        diagnostic_fig.canvas.draw()
+        assert not set(centers) & legend_names
+        assert {"NaI", "BGO"} <= legend_names
+        FigureCanvasAgg(diagnostic_fig).draw()
         for name, (ra, dec) in centers.items():
             expected_xy = [-np.deg2rad((ra + 180) % 360 - 180), np.deg2rad(dec)]
             point, label = detector_points[name], labels[name]
@@ -528,23 +559,27 @@ def test_gbm_rendered_legend_has_own_space(tmp_path, saved_figures, theme, paper
                               "geometry_state": {"saa": False, "good": True}})
     canvases = {"screen": (nullcontext(), [12, 6.8]),
                 "fixed": (plotstyle.paper_style(width=8, height=5, font_family="DejaVu Sans", font_size=12), [8, 5]),
-                "automatic": (plotstyle.paper_style(template="aastex701", columns=2), [7.1, 3.3])}
+                "automatic": (plotstyle.paper_style(template="aastex701", columns=2), [7.1, 4.3])}
     canvas, expected = canvases[paper_canvas]
     with plotstyle.style_context(theme), canvas:
         result = plot_gbm_diagnostic(sky, coverage, output=tmp_path / "layout", dpi=120)
         fig, _ = saved_figures["layout.png"]
-        np.testing.assert_allclose(fig.get_size_inches(), expected)
+        if paper_canvas == "fixed":
+            np.testing.assert_allclose(fig.get_size_inches(), expected)
+        else:
+            assert np.all(fig.get_size_inches() >= expected)
+            assert np.any(fig.get_size_inches() > expected)
         assert fig.get_constrained_layout()
         assert set(result) == {"gbm_png", "gbm_pdf"}
         assert all(Path(path).is_file() for path in result.values())
-        fig.canvas.draw()
+        FigureCanvasAgg(fig).draw()
         renderer = fig.canvas.get_renderer()
         ax = fig.axes[0]
         legends = fig.findobj(Legend)
         assert len(legends) == 1
         legend = legends[0]
         assert {text.get_text() for text in legend.texts} == {
-            *centers, "Earth-visible geometry", "POSHIST state", "GBM (observed)"}
+            "NaI", "BGO", "Earth-visible geometry", "POSHIST state", "GBM (observed)"}
         assert all(text.get_fontsize() == mpl.rcParams["legend.fontsize"] for text in legend.texts)
         legend_bbox = legend.get_window_extent(renderer)
         assert not legend_bbox.overlaps(ax.get_window_extent(renderer))
@@ -553,7 +588,10 @@ def test_gbm_rendered_legend_has_own_space(tmp_path, saved_figures, theme, paper
         assert fig.bbox.contains(*legend_bbox.p1)
         tick_boxes = [text.get_window_extent(renderer) for text in ax.get_xticklabels()]
         assert not any(left.overlaps(right) for left, right in zip(tick_boxes, tick_boxes[1:]))
-        texts = [*ax.get_xticklabels(), *ax.get_yticklabels(), *ax.texts, ax.title]
+        assert bool(ax.get_title()) == (paper_canvas == "screen")
+        texts = [*ax.get_xticklabels(), *ax.get_yticklabels(), *ax.texts]
+        if ax.get_title():
+            texts.append(ax.title)
         assert len([text for text in texts if isinstance(text, Annotation)]) == 14
         for text in texts:
             box = text.get_window_extent(renderer)
@@ -589,11 +627,15 @@ def test_daily_spectrum_replay_uses_theme_without_refitting(tmp_path, saved_figu
     ):
         _plot_fit(result, tmp_path / "spectrum.png", "WXT replay", 1, **options)
         fig, save_options = saved_figures["spectrum.png"]
-        expected = {"fixed": [8, 7], "automatic": [8, 5.8], "explicit": [7.3, 6.4]}[canvas]
-        np.testing.assert_allclose(fig.get_size_inches(), expected)
-        assert save_options["bbox_inches"] is None
+        if canvas == "automatic":
+            assert fig.get_figwidth() == 8
+            assert fig.axes[0].bbox.width / fig.axes[0].bbox.height == pytest.approx(2.2, rel=.04)
+        else:
+            np.testing.assert_allclose(fig.get_size_inches(), [8, 7] if canvas == "fixed" else [7.3, 6.4])
+        assert save_options["bbox_inches"] == "tight"
         with Image.open(tmp_path / "spectrum.png") as image:
-            np.testing.assert_allclose(image.size, np.asarray(expected) * 300, atol=1)
+            assert image.width == pytest.approx(fig.get_figwidth() * 300, abs=1)
+            _assert_crop_margins(image, save_options, fig)
         fig.set_dpi(300)
         _assert_text_inside_canvas(fig)
         renderer = fig.canvas.get_renderer()

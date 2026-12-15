@@ -39,12 +39,13 @@ class ArfData(ArfBase):
         **kwargs,
     ):
         import matplotlib.pyplot as _plt
-        from jinwu.plotting.plotstyle import apply_style, resolve_layout
+        from jinwu.plotting.plotstyle import apply_style, fit_panel_aspect, resolve_layout, set_plot_title
 
         apply_style()
         mid_e = 0.5 * (np.asarray(self.energ_lo) + np.asarray(self.energ_hi))
+        standalone = ax is None and not _plt.get_fignums()
         if ax is None:
-            if _plt.get_fignums():
+            if not standalone:
                 ax = _plt.gca()
             else:
                 _, ax = _plt.subplots(**resolve_layout("single", figsize=figsize)["figure_kwargs"])
@@ -55,7 +56,9 @@ class ArfData(ArfBase):
         ax.set_yscale(yscale)
         if title is None:
             title = Path(str(getattr(self, 'path', ''))).name or 'ARF'
-        ax.set_title(title)
+        set_plot_title(ax, title)
+        if standalone:
+            fit_panel_aspect(ax, figsize=figsize)
         return ax
 
     def rebin(self, factor: int) -> 'ArfData':
@@ -225,13 +228,16 @@ class RmfData(RmfBase):
         **kwargs,
     ):
         import matplotlib.pyplot as _plt
-        from jinwu.plotting.plotstyle import apply_style, get_style, resolve_layout
+        from jinwu.plotting.plotstyle import (
+            apply_style, fit_panel_aspect, get_style, resolve_layout, set_plot_title,
+        )
 
         apply_style()
         if cmap is None:
             cmap = get_style()["cmap"]
+        standalone = ax is None and not _plt.get_fignums()
         if ax is None:
-            if _plt.get_fignums():
+            if not standalone:
                 ax = _plt.gca()
             else:
                 _, ax = _plt.subplots(**resolve_layout("single", figsize=figsize)["figure_kwargs"])
@@ -243,7 +249,7 @@ class RmfData(RmfBase):
             ax.set_ylabel('Energy bin')
             if title is None:
                 title = Path(str(getattr(self, 'path', ''))).name or 'RMF'
-            ax.set_title(title)
+            set_plot_title(ax, title)
             ax.figure.colorbar(im, ax=ax, fraction=0.046, pad=0.04, label='Prob.')
         else:
             dm = self.dense_matrix
@@ -254,7 +260,9 @@ class RmfData(RmfBase):
             ax.set_yscale(yscale)
             if title is None:
                 title = f"RMF row {row}"
-            ax.set_title(title)
+            set_plot_title(ax, title)
+        if standalone:
+            fit_panel_aspect(ax, figsize=figsize)
         return ax
 
     def rebin(self, factor: int) -> 'RmfData':

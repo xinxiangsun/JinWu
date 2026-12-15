@@ -4,7 +4,10 @@ import numpy as np
 import astropy.units as u
 import matplotlib as mpl
 from matplotlib.colors import to_rgba
-from jinwu.plotting.plotstyle import get_style, resolve_layout, save_figure, series_style, style_context
+from jinwu.plotting.plotstyle import (
+    fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure, series_style, set_plot_title,
+    style_context,
+)
 
 
 @style_context()
@@ -27,6 +30,8 @@ def make_search_plots(full, candidates, prepared, directory, *, ranking, figsize
     else:
         axis.text(.5, .5, "No valid search windows", ha="center", transform=axis.transAxes)
     axis.set(xlabel="Time since external trigger (s)", ylabel="Search duration (s)")
+    set_plot_title(axis, "GBM search windows")
+    fit_panel_aspect(axis, figsize=figsize)
     outputs["waterfall"] = str(save_figure(figure, directory / "waterfall", **layout["savefig_kwargs"])["png"])
     nrows = len(prepared.detectors)
     layout = resolve_layout("stack", nrows=nrows, figsize=figsize, fallback=(11, max(4, nrows * 1.2)))
@@ -43,8 +48,9 @@ def make_search_plots(full, candidates, prepared, directory, *, ranking, figsize
         exposure = prepared.exposure[:n * block, d].reshape(n, block).sum(axis=1)
         model = (prepared.rates[:n * block, d, channels].sum(axis=1) * prepared.exposure[:n * block, d]).reshape(n, block).sum(axis=1)
         good = exposure > 0
-        axis.plot(centers[good], counts[good] / exposure[good], color=palette["data"])
-        axis.plot(centers[good], model[good] / exposure[good], color=palette["background"], ls="--")
+        axis.plot(centers[good], counts[good] / exposure[good], color=palette["data"], label="Data")
+        axis.plot(centers[good], model[good] / exposure[good], color=palette["background"],
+                  ls="--", label="Model")
         axis.set_ylabel(detector)
         if len(full):
             axis.set_xlim(full["tstart"].to_value(u.s).min(), (full["tstart"] + full["duration"]).to_value(u.s).max())
@@ -52,8 +58,12 @@ def make_search_plots(full, candidates, prepared, directory, *, ranking, figsize
             a, b = candidate["tstart"].to_value(u.s), (candidate["tstart"] + candidate["duration"]).to_value(u.s)
             axis.axvspan(a, b, facecolor=to_rgba(palette["band"], .1), edgecolor=palette["band"],
                          linewidth=mpl.rcParams["lines.linewidth"], hatch=series_style(1)["hatch"])
-    axes[-1].set_xlabel("Time since external trigger (s); detector rates in counts/s")
+    set_plot_title(figure, "GBM detector rates")
+    figure.supylabel("Rate (counts/s)")
+    axes[-1].set_xlabel("Time since external trigger (s)")
     axes[-1].tick_params(axis="x", pad=.75 * mpl.rcParams["font.size"])
+    place_legend(axes[0], grow=figsize is None, handlelength=1.5, borderpad=0)
+    fit_panel_aspect(axes[0], figsize=figsize)
     outputs["lightcurves"] = str(save_figure(figure, directory / "lightcurves", **layout["savefig_kwargs"])["png"])
     return outputs
 

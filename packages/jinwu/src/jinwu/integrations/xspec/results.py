@@ -10,6 +10,9 @@ from typing import Any, Sequence
 
 import numpy as np
 
+from jinwu.reporting.xspec import render_xspec_summary
+from jinwu.spectral.parameters import _log_flux_errors
+
 from .prepare import _cflux_source_components
 from .session import _require_xspec
 
@@ -150,7 +153,7 @@ def _decode_xspec_error_status(status: str) -> list[str]:
 
 # 方法：区分"轮廓误差从未计算"与"真实轮廓区间"——HEASoft 6.36+ 未运行 error 时 PyXspec Parameter.error 返回数值哨兵 (0.0, 0.0) 且状态串 'FFFFFFFFF'（ModParam 初始化 m_emn=m_epo=0），旧版哨兵为 (2v, 2v)；真实区间取 |bound-value|（非对称）
 # 参考：本地 HEASoft 6.37 源码 Xspec/src/XSModel/Parameter/ModParam.cxx:47-65（m_epo(0.)/m_emn(0.) 初始化）；Xspec/src/XSUser/Python/xspec/parameter.py:_getError（getParTuple 索引 6-8 = 下界,上界,状态串）
-def _classify_parameter_error(param, param_val: float, *, errors_computed: bool = True) -> tuple[dict[str, Any], str]:
+def _classify_parameter_error(param, param_val: float, *, errors_computed: bool = True) -> dict[str, Any]:
     """读取 PyXspec ``Parameter.error`` 三元组并按参数归类误差状态。
 
     PyXspec 返回 ``(lower_bound, upper_bound, status_code_string)``。
@@ -160,10 +163,10 @@ def _classify_parameter_error(param, param_val: float, *, errors_computed: bool 
     ``errors_computed=False``（error 命令未执行或整体失败）时跳过读取，
     直接标记 ``uncomputed``——命令级失败意味着任何逐参数数值都不可信。
 
-    返回 ``(写入参数字典的字段, 报告文本后缀)``。
+    返回写入参数字典的字段，报告文字由 jinwu.reporting 生成。
     """
     if not errors_computed:
-        return {"error_status": "uncomputed"}, " (profile error not computed)"
+        return {"error_status": "uncomputed"}
 
     status = ""
     try:
@@ -172,10 +175,7 @@ def _classify_parameter_error(param, param_val: float, *, errors_computed: bool 
         err_hi_raw = float(raw[1])
         status = str(raw[2]) if len(raw) > 2 else ""
     except Exception as exc:
-        return (
-            {"error_status": "unavailable", "error_reason": str(exc)},
-            " (error unavailable)",
-        )
+        return {"error_status": "unavailable", "error_reason": str(exc)}
 
     base_fields = {"xspec_error_status": status}
     reasons = _decode_xspec_error_status(status)
@@ -193,35 +193,27 @@ def _classify_parameter_error(param, param_val: float, *, errors_computed: bool 
         fields = dict(base_fields, error_status="uncomputed")
         if reasons:
             fields["error_reasons"] = reasons
-        return fields, " (profile error not computed)"
+        return fields
 
     err_lo = abs(err_lo_raw - param_val)
     err_hi = abs(err_hi_raw - param_val)
     if not all(math.isfinite(value) and value >= 0.0 for value in (err_lo, err_hi)):
-        return (
-            dict(base_fields, error_status="failed", error_reasons=reasons or ["non-finite bounds"]),
-            " (profile error failed)",
-        )
+        return dict(base_fields, error_status="failed", error_reasons=reasons or ["non-finite bounds"])
 
     if reasons:
         # 触硬边界时数值仍可用（搜索停在硬限上），保留数值并标注。
         if all(reason in ("hit hard lower limit", "hit hard upper limit", "new minimum found") for reason in reasons):
-            fields = dict(
+            return dict(
                 base_fields,
                 error_status="boundary",
                 error_lo=err_lo,
                 error_hi=err_hi,
                 error_reasons=reasons,
             )
-            return fields, f" (-{err_lo:.4g}, +{err_hi:.4g}) (profile interval at hard limit)"
 
-        fields = dict(base_fields, error_status="failed", error_reasons=reasons)
-        return fields, f" (profile error failed: {'; '.join(reasons)})"
+        return dict(base_fields, error_status="failed", error_reasons=reasons)
 
-    return (
-        dict(base_fields, error_status="ok", error_lo=err_lo, error_hi=err_hi),
-        f" (-{err_lo:.4g}, +{err_hi:.4g}) (profile interval)",
-    )
+    return dict(base_fields, error_status="ok", error_lo=err_lo, error_hi=err_hi)
 
 
 def _one_kev_density(xspec, model, components):
@@ -284,13 +276,7 @@ def _generate_xspec_result(
             import warnings
             warnings.warn(message, RuntimeWarning, stacklevel=2)
 
-    lines = []
-    result = {}
-    result['model'] = model.expression
-
-    result['parameters'] = {}
-    lines.append(f"Model: {model.expression}")
-
+    result = {"model": model.expression, "parameters": {}}
     processed_params = set()
 
     for comp_name in model.componentNames:
@@ -331,13 +317,7 @@ def _generate_xspec_result(
                 param_dict["max"] = float(upper)
 
             if not param.frozen:
-                error_fields, error_note = _classify_parameter_error(
-                    param, param_val, errors_computed=errors_computed
-                )
-                param_dict.update(error_fields)
-                lines.append(f"{comp_name}.{param_name}: {param_val:.4f}{error_note}")
-            else:
-                lines.append(f"{comp_name}.{param_name}: {param_val:.4f} (fixed)")
+                param_dict.update(_classify_parameter_error(param, param_val, errors_computed=errors_computed))
 
             result['parameters'][param_key] = param_dict
 
@@ -370,10 +350,11 @@ def _generate_xspec_result(
         log_flux = flux_parameter.get("value")
         unabsorbed = 10.0 ** float(log_flux) if log_flux is not None else None
         error_lo, error_hi = flux_parameter.get("error_lo"), flux_parameter.get("error_hi")
+        low, high = _log_flux_errors(log_flux, error_lo, error_hi)
         result["flux_unabs"] = {
             "erg_cm2_s": unabsorbed,
-            "error_lo": None if error_lo is None else unabsorbed - 10.0 ** (float(log_flux) - float(error_lo)),
-            "error_hi": None if error_hi is None else 10.0 ** (float(log_flux) + float(error_hi)) - unabsorbed,
+            "error_lo": low,
+            "error_hi": high,
             "energy_range_keV": (model.cflux.Emin.values[0], model.cflux.Emax.values[0]),
             "frame": "observer",
             "definition": "flux of the additive spectrum enclosed by cflux; absorption outside cflux removed",
@@ -389,10 +370,6 @@ def _generate_xspec_result(
             except Exception as exc:
                 result["fnu_1keV"] = {"reason": str(exc)}
 
-    if flux_erg is not None and emin is not None and emax is not None:
-        lines.append(f"Absorbed Flux ({emin:.1f}-{emax:.1f} keV): {flux_erg:.4e} erg/cm²/s")
-        lines.append(f"Absorbed Photon Flux ({emin:.1f}-{emax:.1f} keV): {flux_photons:.4e} photons/cm²/s")
-
     try:
         rate = float(spectrum.rate[0])
         rate_err = float(spectrum.rate[1]) if len(spectrum.rate) > 1 else None
@@ -405,12 +382,6 @@ def _generate_xspec_result(
         'value': rate,
         'error': rate_err
     }
-
-    if rate is not None:
-        if rate_err is not None:
-            lines.append(f"Rate: {rate:.4f} ± {rate_err:.4f} cts/s")
-        else:
-            lines.append(f"Rate: {rate:.4f} cts/s")
 
     exposure = spectrum.exposure if hasattr(spectrum, 'exposure') else None
 
@@ -430,14 +401,6 @@ def _generate_xspec_result(
         'total_counts': photon_counts,
     }
 
-    if exposure is not None:
-        lines.append(f"Exposure: {exposure:.1f} s")
-
-    if conv_factor is not None:
-        lines.append(f"Conversion factor: {conv_factor:.4e} erg/cm²/s per cts/s")
-    if photon_counts is not None:
-        lines.append(f"Total counts: {photon_counts:.2f} counts")
-
     try:
         statistic = xspec.Fit.statistic
         dof = xspec.Fit.dof
@@ -447,9 +410,6 @@ def _generate_xspec_result(
         result['statistics'] = {}
     else:
         statdof = statistic / dof if dof > 0 else None
-        stat_text = f"Stat/dof: {stat_method}={statistic:.2f}/{dof}"
-        lines.append(f"{stat_text}={statdof:.2f}" if statdof is not None else stat_text)
-
         null_prob = None
         if dof > 0:
             try:
@@ -460,7 +420,6 @@ def _generate_xspec_result(
                 warn("null hypothesis probability", exc)
             else:
                 null_prob = probability
-                lines.append(f"Null hypothesis probability: {null_prob:.4f}")
 
         result['statistics'] = {
             'method': stat_method,
@@ -469,8 +428,6 @@ def _generate_xspec_result(
             'reduced': statdof,
             'null_hypothesis_probability': null_prob,
         }
-
-    result['text'] = "\n".join(lines)
 
     return result
 
@@ -617,65 +574,47 @@ def _prepared_poisson_flags(spectrum) -> dict[str, bool | None]:
     }
 
 
-def _write_prepared_report(
-    *,
-    path: Path,
-    prepared_inputs: list[dict[str, str | int | None]],
-    results: dict,
-    show_text: str,
-    error_command: str | None,
-    error_text: str,
-    warnings_list: list[str],
-    data_groups=None,
-    per_group=None,
-) -> Path:
-    lines = ["[prepared_inputs]"]
-    for index, item in enumerate(prepared_inputs, start=1):
-        lines.append(f"Spectrum {index}")
-        lines.extend(f"{key}: {value}" for key, value in item.items())
-    if data_groups:
-        lines.extend(["", "[data_groups]"])
-        for group in data_groups:
-            lines.extend(
-                [
-                    f"Group {group['group_index']}",
-                    f"instrument: {group['instrument']}",
-                    f"energy_range: {group['energy_range']}",
-                    f"spectrum_indices: {group['spectrum_indices']}",
-                    f"spectrum_keys: {group['spectrum_keys']}",
-                ]
-            )
-    if per_group:
-        lines.extend(["", "[per_group]"])
-        for group in per_group:
-            lines.extend(
-                [
-                    f"Group {group['group_index']}",
-                    f"instrument: {group['instrument']}",
-                    f"energy_range: {group['energy_range']}",
-                    f"flux_abs: {group.get('flux_abs')}",
-                    f"cflux: {group.get('cflux')}",
-                    f"member_spectra: {group['member_spectra']}",
-                ]
-            )
-    lines.extend(["", "[fit_summary]", str(results.get("text", ""))])
-    if results.get("cflux_extrapolated_spectra"):
-        lines.append(f"cflux extrapolated beyond noticed band: {results['cflux_extrapolated_spectra']}")
-    if "requested_statistics_per_spectrum" in results:
-        lines.extend(["", "[statistics_per_spectrum]"])
-        for key, row in results["statistics"]["per_spectrum"].items():
-            lines.append(f"{key} {row}")
-    if results.get("model_energy_grid") is not None:
-        lines.extend(["", "[model_energy_grid]", str(results["model_energy_grid"])])
-    if error_command:
-        lines.extend(["", "[xspec.Fit.error]", f"command: {error_command}", error_text])
-    if show_text:
-        lines.extend(["", "[xspec.AllModels.show / xspec.Fit.show]", show_text])
-    if warnings_list:
-        lines.extend(["", "[warnings]"])
-        lines.extend(warnings_list)
-    path.write_text("\n".join(lines), encoding="utf-8")
-    return path
+def _record_spectrum_statistics(
+    results, xspec_spectra, spectrum_keys, requested_statistics, poisson_flags, warnings_list, *, explicit=False,
+):
+    """Record the existing XSPEC statistic and background interpretation for MLE and BXA."""
+    results["requested_statistics_per_spectrum"] = dict(zip(spectrum_keys, requested_statistics))
+    # 方法：XSPEC 统计命令选 cstat 且光谱挂载 Poisson 背景文件时，实际计算的是 W 统计量——对每 bin 背景率 f̂ 做 profile likelihood 解析消去背景阈值参数（s>0,b>0 分支 f̂ 由二次方程 ti*f^2+(ti*y-s-b)*f-b*y=0 的正根给出，总统计量=2Σ半贡献），故此处把 (cstat+背景) 报告为 wstat
+    # 参考：Cash 1979, ApJ 228, 939；Humphrey, Liu & Buote 2009, ApJ 693, 822（W 统计量推导）；XSPEC manual Appendix B "Statistics in XSPEC"；本地 HEASoft 6.37 源码 Xspec/src/XSStat/CstatVariants.cxx（specificPerformB 五分支闭式）与 Cstat.h:307（statValues*=2.0）
+    results["poisson_flags"] = poisson_flags
+    effective_per_spectrum = [
+        ("cstat" if not item["has_background"] else
+         "cstat_background_requires_review" if item["background_is_poisson"] is False else "wstat")
+        if statistic == "cstat" else statistic
+        for item, statistic in zip(poisson_flags, requested_statistics)
+    ]
+    unique_statistics = set(effective_per_spectrum)
+    results["effective_statistic"] = (
+        next(iter(unique_statistics)) if len(unique_statistics) == 1 else "mixed_cstat_wstat"
+        if unique_statistics == {"cstat", "wstat"} else "mixed_statistics"
+        if explicit else "mixed_statistics_requires_review"
+    )
+    results["effective_statistics_per_spectrum"] = effective_per_spectrum
+    results["statistics"]["per_spectrum"] = {
+        key: {
+            "requested": requested,
+            "effective": effective,
+            "value": getattr(spectrum, "statistic", None),
+        }
+        for key, requested, effective, spectrum in zip(
+            spectrum_keys, requested_statistics, effective_per_spectrum, xspec_spectra,
+        )
+    }
+    if explicit:
+        method = requested_statistics[0] if len(set(requested_statistics)) == 1 else "mixed"
+        results["statistics"]["method"] = method
+    results["effective_statistic_definition"] = "sum of declared per-spectrum statistics; cstat with Poisson background is W-stat"
+    if "cstat_background_requires_review" in unique_statistics:
+        warnings_list.append("Non-Poisson background: effective statistic cannot be identified as W-stat.")
+    results["effective_statistic_verified"] = ("cstat_background_requires_review" not in unique_statistics and all(
+        not item["has_background"] or item["background_is_poisson"] is not None
+        for item in poisson_flags
+    ))
 
 
 def get_asym_err(param):
@@ -707,14 +646,7 @@ def flux_err_from_log10(lgflux, log_err_low, log_err_high):
 
     任何输入 None 或换算异常返回 (None, None)，不代替缺失值。
     Missing inputs or conversion failures return (None, None)."""
-    try:
-        if lgflux is None or log_err_low is None or log_err_high is None:
-            return None, None
-        err_low = 10.0 ** lgflux - 10.0 ** (lgflux - float(log_err_low))
-        err_high = 10.0 ** (lgflux + float(log_err_high)) - 10.0 ** lgflux
-        return err_low, err_high
-    except Exception:
-        return None, None
+    return _log_flux_errors(lgflux, log_err_low, log_err_high)
 
 
 def generate_xspec_result(model, spectrum) -> dict:
@@ -731,4 +663,6 @@ def generate_xspec_result(model, spectrum) -> dict:
     及诊断。函数不执行拟合，结果字典不证明误差扫描或科学验收已成功。
     Some extraction issues appear as runtime warnings or absent fields. Inspect
     results/diagnostics; this function does not fit or certify completed error scans."""
-    return _generate_xspec_result(model, spectrum)
+    result = _generate_xspec_result(model, spectrum)
+    result["text"] = render_xspec_summary(result)
+    return result

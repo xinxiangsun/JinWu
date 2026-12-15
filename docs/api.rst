@@ -41,5 +41,9 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
      - :mod:`jinwu.statistics.upperlimit`、:mod:`jinwu.spectral.upperlimit`
    * - 流程、绘图、产物
      - :mod:`jinwu.workflows.pipeline`、:mod:`jinwu.plotting.plot`、:mod:`jinwu.workflows.products`
+   * - 论文排版、图例与参数输出
+     - :mod:`jinwu.plotting.plotstyle`、:mod:`jinwu.plotting.plotpanel`、:mod:`jinwu.reporting`
+   * - TApipeline 简报与 XSPEC 结果报告
+     - :mod:`jinwu.reporting.ta`、:mod:`jinwu.reporting.spectral`、:mod:`jinwu.reporting.xspec`
    * - absorption_budget
      - :mod:`jinwu.physics.absorption`

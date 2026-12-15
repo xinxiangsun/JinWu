@@ -30,6 +30,68 @@ UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
 rmf=..., arf=..., intervals=..., response_compatible=True)`` 赋给 ``wxt_events``。
 多个时段的边界相对于 EP MET，或以 ``time_basis="trigger"`` 表示相对于 UTC T0 秒数。
 
+.. _epta-briefing:
+
+值班简报与手工补充
+------------------
+
+``TApipeline`` 每版在结果目录写入 ``summary_zh.txt``。返回字典里的
+``summary_zh`` 是正文，``products["summary_zh"]`` 是路径。使用预制品得到的
+``TAResult`` 则读 ``result.summary_zh`` 和 ``result.products["summary_zh"]``。
+可直接生成纯文本、Markdown 或 LaTeX，不会重新拟合或发送消息。
+
+.. code-block:: python
+
+   from jinwu.reporting import render_ta_report
+
+   print(result["summary_zh"])
+   print(render_ta_report(result, fmt="md", max_intervals=None))
+   print(render_ta_report(result, fmt="latex", flux_kind="absorbed"))
+
+   draft = render_ta_report(
+       result,
+       opening="各位老师好，以下是本次暂现源观测的分析进展。",
+       notes=["对应体仍在核查。"],
+       closing="随附光变和能谱图。",
+   )
+
+默认报告采用模型的未吸收流量，``flux_kind="absorbed"`` 读取同一拟合的吸收后流量。
+两种流量都使用各自记录的积分能段。若没有所选流量，简报提示缺失。
+WXT 光变使用不同的参考谱换算时，简报会另行标明。
+固定谱形上限保留原有口径和已记录的置信水平。每台仪器默认最多显示三个时段，
+更长的序列列出前两个及末个，并说明总数。``max_intervals=None`` 会列出全部时段。
+
+光学汇报使用原报星等或谱密度以及实际的中点、开始或结束时间。
+例如星等下限写作 ``r > 22.8``，谱密度上限用小于号。只有给出触发时刻才计算触发前后时差。
+提供定位时，优先报告 FXT 地面位置，再取 FXT 北斗位置。
+输入的提取中心不会充当定位结果。工作流默认半径仅用于搜索。
+候选恒星和对应体的角距离不能单独确认物理关联。
+
+只有警报时，可先独立拼接一条消息。以下均为示意数据，通知状态按实际情况填写。
+
+.. code-block:: python
+
+   from jinwu.reporting import render_ep_alert, format_luminosity
+
+   alert = render_ep_alert(
+       "00123456789", cmos=45, autonomous_followup=True, gcn_notice=True,
+       wxt_flux=1e-10, fxt_flux=1e-11, fxt_position=(13.6710, 34.5768),
+   )
+   luminosity = format_luminosity(4.3e31, name=None)
+   print(alert + f"若采用候选恒星的距离，估计耀发光度为 {luminosity}。")
+
+``format_luminosity`` 仅排版给定值。光变形态、视差可靠性、物理判断和通报计划
+由分析者核对后通过 ``notes`` 补充。新报告的 ``briefing`` 字段保留重排所需的
+能谱参数、流量和光学原始测量。可用下面的方式打开自己此前的观测报告。
+旧版 JSON 需要其记录的本地拟合文件和测光表，读取不会改写原件。
+
+.. code-block:: python
+
+   from jinwu.ep.reporting import load_ta_report
+
+   saved = load_ta_report("analysis/EP261122b/observation_result.json")
+   print(render_ta_report(saved, fmt="txt"))
+
 Notebook 值班与历次结果
 -----------------------
 

@@ -7,6 +7,7 @@ from pathlib import Path
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+from matplotlib.backends.backend_agg import FigureCanvasAgg
 from matplotlib.colors import to_rgba
 import numpy as np
 import pytest
@@ -37,7 +38,7 @@ def fitted_curve():
     return LightcurveFitter((time, data, errors)), result
 
 
-@pytest.mark.parametrize("theme,size", [("paper", (8, 4.8)), ("dark", (12, 6.5))])
+@pytest.mark.parametrize("theme,size", [("paper", (8, 4.8)), ("dark", (10.5, 6.5))])
 def test_flux_points_owns_standard_single_canvas(flux_points, theme, size):
     from jinwu.workflows.products import plot_flux_points
     with plotstyle.style_context(theme):
@@ -228,20 +229,24 @@ def evolution_rows():
     ) for i in range(2)]
 
 
-@pytest.mark.parametrize("figsize,expected,bbox", [
-    (None, (8, 8), None), ((8, 7.5), (8, 7.5), "tight"),
+@pytest.mark.parametrize("figsize,expected", [
+    (None, (8, 8)), ((8, 7.5), (8, 7.5)),
 ])
-def test_transient_standard_layout(tmp_path, saved_figures, evolution_rows, figsize, expected, bbox):
+def test_transient_standard_layout(tmp_path, saved_figures, evolution_rows, figsize, expected):
     from jinwu.plotting.transient import plot_transient_evolution
     with plotstyle.style_context("paper"):
         path = plot_transient_evolution(evolution_rows, tmp_path / "evolution", figsize=figsize)
     fig, _, options = saved_figures[0]
-    np.testing.assert_allclose(fig.get_size_inches(), expected)
+    assert fig.get_figwidth() == expected[0]
+    if figsize is None:
+        assert fig.get_figheight() > expected[1]
+    else:
+        assert fig.get_figheight() == expected[1]
     assert fig.get_constrained_layout()
     assert len(fig.axes) == 3
     assert fig.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [1, 1, 1]
     assert fig.axes[0].get_shared_x_axes().joined(fig.axes[0], fig.axes[2])
-    assert options["bbox_inches"] == bbox
+    assert options["bbox_inches"] == "tight"
     assert path == tmp_path / "evolution.png"
     np.testing.assert_allclose(fig.axes[0].containers[0].lines[0].get_xydata(), [[2., 4e-12]])
     fig.canvas.draw()
@@ -259,10 +264,10 @@ def net_curve():
     )
 
 
-@pytest.mark.parametrize("figsize,expected,bbox", [
-    (None, (8, 6.4), None), ((10, 7), (10, 7), "tight"),
+@pytest.mark.parametrize("figsize,expected", [
+    (None, (8, 6.4)), ((10, 7), (10, 7)),
 ])
-def test_net_lightcurve_standard_layout(tmp_path, saved_figures, net_curve, figsize, expected, bbox):
+def test_net_lightcurve_standard_layout(tmp_path, saved_figures, net_curve, figsize, expected):
     from jinwu.workflows.products import plot_net_lightcurve
     with plotstyle.style_context("paper"):
         outputs = plot_net_lightcurve(net_curve, tmp_path / "net", title="Net",
@@ -273,7 +278,7 @@ def test_net_lightcurve_standard_layout(tmp_path, saved_figures, net_curve, figs
     top, bottom = fig.axes
     assert top.get_shared_x_axes().joined(top, bottom)
     assert top.get_subplotspec().get_gridspec().get_height_ratios() == [1, 1]
-    assert options["bbox_inches"] == bbox
+    assert options["bbox_inches"] == "tight"
     assert outputs == (tmp_path / "net.png",)
     fig.canvas.draw()
 
@@ -317,7 +322,7 @@ def test_flux_curve_standard_layout(tmp_path, saved_figures, flux_points, has_qu
     np.testing.assert_allclose(fig.get_size_inches(), figsize or (8, 6.4 if stacked else 4.8))
     assert fig.get_constrained_layout()
     assert len(fig.axes) == (2 if stacked else 1)
-    assert options["bbox_inches"] == ("tight" if figsize else None)
+    assert options["bbox_inches"] == "tight"
     if stacked:
         assert fig.axes[0].get_subplotspec().get_gridspec().get_height_ratios() == [1, 1]
         assert fig.axes[0].get_shared_x_axes().joined(*fig.axes)
@@ -378,7 +383,7 @@ def test_binned_fit_standard_layout(tmp_path, saved_figures, figsize, expected):
     np.testing.assert_allclose(fig.get_size_inches(), expected)
     assert fig.get_constrained_layout()
     assert Path(path).name == "fit.png"
-    assert options["bbox_inches"] is None
+    assert options["bbox_inches"] == "tight"
     fig.canvas.draw()
     table = np.loadtxt(tmp_path / "predictions.csv", delimiter=",", skiprows=1)
     np.testing.assert_array_equal(table[:, 8], fit.predictions)
@@ -476,11 +481,14 @@ def test_source_flux_series_keep_identity_without_color(tmp_path, saved_figures)
             assert line.get_markersize() == plt.rcParams["lines.markersize"]
             np.testing.assert_allclose(line.get_xydata(), [[2., 4.]], atol=1e-8)
         assert lines[2].get_markerfacecolor() == "none"
-        assert ax.get_legend().texts[0].get_fontsize() == plt.rcParams["legend.fontsize"]
+        legend = ax.get_legend()
+        assert legend.texts[0].get_fontsize() == plt.rcParams["legend.fontsize"]
+        assert {t.get_text() for t in legend.texts} == {"WXT", "FXT", "WXT (no interval)"}
     assert [row["flux"] for row in stage.data["flux_rows"]] == [4., 4., 4.]
 
 
 def test_time_interval_bars_use_runtime_encoding():
+    from matplotlib.dates import date2num
     from jinwu.time import Time, plot_time_intervals
     intervals = [dict(name="A", start=Time(100., format="ep"), end=Time(110., format="ep")),
                  dict(name="B", start=Time(105., format="ep"), end=Time(125., format="ep"), color="purple")]
@@ -495,9 +503,13 @@ def test_time_interval_bars_use_runtime_encoding():
                     color = style["color"] if index == 0 else "purple"
                     np.testing.assert_allclose(bar.get_facecolor(), to_rgba(color, .7))
                     assert bar.get_hatch() == style["hatch"]
-                assert ax.texts[0].get_fontsize() == plt.rcParams["font.size"]
+                assert ax.get_yticklabels()[0].get_fontsize() == plt.rcParams["font.size"]
+            for bar, interval in zip(fig.axes[0].patches, intervals):
+                endpoints = date2num([interval[key].utc.datetime for key in ("start", "end")])
+                np.testing.assert_allclose([bar.get_x(), bar.get_x() + bar.get_width()],
+                                           endpoints, atol=1e-10, rtol=0)
             relative = fig.axes[1]
-            assert relative.texts[1].get_fontsize() == plt.rcParams["font.size"]
+            assert relative.get_yticklabels()[1].get_text().split() == ["B", "20.0", "s"]
             assert relative.lines[0].get_linewidth() == plt.rcParams["lines.linewidth"]
             assert relative.lines[0].get_color() == palette["reference"]
             np.testing.assert_allclose([p.get_width() for p in relative.patches], [10., 20.], atol=1e-8)
@@ -595,16 +607,20 @@ def test_absorption_standard_layout(tmp_path, saved_figures, absorption_budget_f
     with plotstyle.style_context("paper"):
         plt.rcParams["figure.constrained_layout.use"] = False
         fig, axes = budget.plot(elements=["H", "He", "O", "Fe"], unweighted=unweighted, figsize=figsize)
-    np.testing.assert_allclose(fig.get_size_inches(), figsize or ((8, 4.8) if unweighted else (10, 8)))
+    if figsize:
+        np.testing.assert_allclose(fig.get_size_inches(), figsize)
+    else:
+        assert fig.get_figwidth() == (8 if unweighted else 10)
+        assert fig.get_figheight() > (4.8 if unweighted else 8)
     assert fig.get_constrained_layout()
     assert (axes is fig.axes[0]) if unweighted else axes.shape == (2, 2)
     assert all(ax.get_aspect() == "auto" for ax in fig.axes)
     # Saving is deliberately outside the creation context: this object's canvas
     # policy must survive without modifying Figure or its savefig method.
-    with plotstyle.style_context("paper"):
+    with plotstyle.style_context("paper", bbox_inches=None):
         paths = budget.savefig(tmp_path / "absorption")
     assert set(paths) == {"png", "pdf"}
-    assert all(options["bbox_inches"] == ("tight" if explicit else None)
+    assert all(options["bbox_inches"] == "tight"
                for _, _, options in saved_figures)
     fig.canvas.draw()
 
@@ -614,7 +630,7 @@ def test_absorption_artists_follow_paper_style(tmp_path, saved_figures, absorpti
     budget = absorption_budget_for_plot
     before = np.asarray(budget.elements["sigma_fraction_pct"]).copy()
     with plotstyle.style_context("dark"), plotstyle.paper_style(
-        width=9, height=8, font_family="DejaVu Sans", font_size=13,
+        width=9, height=8, font_family="DejaVu Sans", font_size=13, show_titles=True,
     ):
         fig, axes = budget.plot(elements=["H", "He", "O", "Fe"], unweighted=unweighted)
         np.testing.assert_array_equal(fig.get_size_inches(), [9, 8])
@@ -671,15 +687,21 @@ def test_scientific_layouts_share_paper_context(
         assert axes.shape == (2, 2)
         assert dict(plt.rcParams) == before
         figures = [residual.figure, single.figure, *(item[0] for item in saved_figures), grid]
-        for figure, standard_height in zip(figures, [4., 3.3, 3.3, 6., 4.6, 4.6, 3.3, 5.8], strict=True):
-            np.testing.assert_allclose(figure.get_size_inches(),
-                                       np.array([7.1, height or standard_height]) * render_scale)
+        for figure, aspect in zip(figures, [1.7, 1.7, 1.7, 2.2, 2., 2., 1.7, 1.7], strict=True):
+            if height is not None:
+                np.testing.assert_allclose(figure.get_size_inches(), np.array([7.1, height]) * render_scale)
+            else:
+                figure.canvas.draw()
+                assert figure.get_figwidth() <= 7.1 * render_scale
+                assert figure.get_figheight() <= 8 * render_scale
+                box = figure.axes[0].bbox
+                assert box.width / box.height == pytest.approx(aspect, rel=.04)
             assert figure.get_constrained_layout()
-        assert all(options["bbox_inches"] is None for _, _, options in saved_figures)
+        assert all(options["bbox_inches"] == "tight" for _, _, options in saved_figures)
 
 
 @pytest.mark.parametrize("mode", ["screen", "cross-column", "dark"])
-def test_standard_scientific_export_dimensions(
+def test_fixed_scientific_export_dimensions(
     tmp_path, net_curve, flux_points, evolution_rows, absorption_budget_for_plot, mode,
 ):
     from contextlib import nullcontext
@@ -689,7 +711,7 @@ def test_standard_scientific_export_dimensions(
     from jinwu.workflows.products import FluxCurveResult, plot_net_lightcurve, save_flux_curve
     context = (plotstyle.paper_style(template="aastex701", columns=2, font_family="DejaVu Sans")
                if mode == "cross-column" else nullcontext())
-    with plotstyle.style_context("dark" if mode == "dark" else "paper"), context:
+    with plotstyle.style_context("dark" if mode == "dark" else "paper"), context, plotstyle.style_context(bbox_inches=None):
         paths = []
         paths.append(plot_net_lightcurve(net_curve, tmp_path / "net", title="Net", formats=("png",))[0])
         paths.append(save_flux_curve(FluxCurveResult(tuple(flux_points)), tmp_path / "flux",
@@ -705,9 +727,9 @@ def test_standard_scientific_export_dimensions(
     outputs = budget.savefig(tmp_path / "absorption")
     paths.append(outputs["png"])
     sizes = ([(8, 6.4), (8, 6.4), (8, 8), (8, 4.8), (10, 8)] if mode == "screen" else
-             [(7.1, 4.6), (7.1, 4.6), (7.1, 6), (7.1, 3.3), (7.1, 5.8)])
+             [(7.1, 5.8), (7.1, 5.8), (7.1, 6.9), (7.1, 4.3), (7.1, 5.8)])
     if mode == "dark":
-        sizes = [(12, 6.5)] * 5
+        sizes = [(9, 6.5), (9, 6.5), (8, 6.5), (10.5, 6.5), (12, 6.5)]
     for path, size in zip(paths, sizes, strict=True):
         with Image.open(path) as image:
             np.testing.assert_allclose(image.size, np.array(size) * 300, atol=1, rtol=0)
@@ -730,6 +752,7 @@ def test_standard_scientific_legends_fit_after_draw(
         if kind == "transient":
             plot_transient_evolution(evolution_rows, tmp_path / "evolution", title="Transient evolution")
             fig = saved_figures[0][0]
+            FigureCanvasAgg(fig)  # pyplot.close can detach the original renderer.
         else:
             fig, _ = absorption_budget_for_plot.plot(unweighted=kind == "unweighted")
         fig.canvas.draw()
@@ -739,7 +762,10 @@ def test_standard_scientific_legends_fit_after_draw(
         assert fig.bbox.contains(*box.p0)
         assert fig.bbox.contains(*box.p1)
         assert not any(box.overlaps(ax.get_tightbbox(renderer)) for ax in fig.axes)
-        assert not box.overlaps(fig._suptitle.get_window_extent(renderer))
+        if mode == "cross-column":
+            assert fig._suptitle is None
+        else:
+            assert not box.overlaps(fig._suptitle.get_window_extent(renderer))
         assert all(text.get_fontsize() == plt.rcParams["legend.fontsize"] for text in legend.texts)
         for ax in fig.axes:
             assert ax.bbox.height / fig.dpi > .5
@@ -760,7 +786,7 @@ def test_standard_scientific_legends_fit_after_draw(
 def test_absorption_rendered_legend_has_own_space(absorption_budget_for_plot, constrained, unweighted, elements):
     budget = absorption_budget_for_plot
     with plotstyle.style_context("dark"), plotstyle.paper_style(
-        width=9, height=8, font_family="DejaVu Sans", font_size=13,
+        width=9, height=8, font_family="DejaVu Sans", font_size=13, show_titles=True,
     ):
         plt.rcParams["figure.constrained_layout.use"] = constrained
         fig, _ = budget.plot(elements=elements, unweighted=unweighted)
@@ -829,10 +855,11 @@ def test_transient_single_column_labels_fit(tmp_path, saved_figures, evolution_r
     with plotstyle.paper_style(template="aastex701", columns=columns, render_scale=render_scale):
         plot_transient_evolution(evolution_rows, tmp_path / "evolution", title="Transient evolution")
         fig = saved_figures[0][0]
-        fig.canvas.draw()
+        FigureCanvasAgg(fig).draw()
         renderer = fig.canvas.get_renderer()
         legend_bounds = fig.legends[0].get_window_extent(renderer)
-        for text in [fig._suptitle, *[a.xaxis.label for a in fig.axes], *[a.yaxis.label for a in fig.axes]]:
+        assert fig._suptitle is None
+        for text in [*[a.xaxis.label for a in fig.axes], *[a.yaxis.label for a in fig.axes]]:
             if text.get_text():
                 bounds = text.get_window_extent(renderer)
                 assert fig.bbox.contains(*bounds.p0) and fig.bbox.contains(*bounds.p1), text.get_text()
@@ -872,7 +899,7 @@ def test_cluster_selection_uses_paper_styles(clusters):
         assert clusters.find_optimal_clusters(max_k=3) == 2
         fig = plt.gcf()
         np.testing.assert_array_equal(fig.get_size_inches(), [6, 4])
-        assert fig._suptitle.get_fontsize() == 12
+        assert fig._suptitle is None
         for index, ax in enumerate(fig.axes):
             line = ax.lines[0]
             style = plotstyle.series_style(index)

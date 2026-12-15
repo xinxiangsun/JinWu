@@ -109,7 +109,8 @@ def _is_raw_array_tuple(items) -> bool:
         return False
     if len(items) not in (2, 3):
         return False
-    return all(_is_array_like(e) for e in items)
+    # Two or three (x, y) pairs are an overlay, not a single 2-D x vector.
+    return all(_is_array_like(e) for e in items) and np.ndim(items[0]) == 1
 
 
 def _normalize_items(items) -> list:
@@ -254,6 +255,11 @@ def _default_xlabel(xkey: str) -> str:
     return {"time": "Time (s)", "channels": "Channel", "x": "X"}.get(xkey, "X")
 
 
+def _series_title(xlabel):
+    return {"Time (s)": "Light curves", "Energy (keV)": "Spectra",
+            "Channel": "Spectra"}.get(xlabel, "Series comparison")
+
+
 def _default_ylabel(ykey: str) -> str:
     return {
         "rate": "Rate (counts/s)",
@@ -350,9 +356,9 @@ def _draw_series(ax, series: SeriesData, offset: float, color: str | None,
     from matplotlib.cbook import normalize_kwargs
     from matplotlib.lines import Line2D
     from matplotlib import rcParams
-    from jinwu.plotting.plotstyle import series_style
+    from jinwu.plotting.plotstyle import _overlay_style
 
-    style = series_style(index)
+    style = _overlay_style(index)
     kw = normalize_kwargs(dict(plot_kwargs or {}), Line2D)
     fmt = kw.pop("fmt", None)
     if fmt is None:
@@ -379,13 +385,17 @@ def _draw_series(ax, series: SeriesData, offset: float, color: str | None,
 # --------------------------------------------------------------------------- #
 def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=None,
             yscale=None, xlabel=None, ylabel=None, title=None, show_legend=True,
-            figsize=None, **plot_kwargs):
+            figsize=None, legend="auto", **plot_kwargs):
     """把多个数据对象叠加绘制到同一个 axes。
 
     返回 ``(fig, ax)``；新图采用单面板标准尺寸，显式 ax/figsize 优先。
+    legend 可选 auto、inside、bottom 或 right。自动模式将密集图例放到图外，
+    新建的自动尺寸图会给图例增加空间。show_legend=False 可关闭图例。
     """
     import matplotlib.pyplot as plt
-    from jinwu.plotting.plotstyle import apply_style, resolve_layout
+    from jinwu.plotting.plotstyle import (
+        apply_style, fit_panel_aspect, place_legend, resolve_layout, set_plot_title,
+    )
 
     apply_style()
 
@@ -393,7 +403,8 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
     if not seq:
         raise ValueError("overlay: items 为空")
 
-    if ax is None:
+    standalone = ax is None
+    if standalone:
         layout = resolve_layout(figsize=figsize, fallback=(10, 4))
         fig, ax = plt.subplots(**layout["figure_kwargs"])
     else:
@@ -410,12 +421,16 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
 
     ax.set_xlabel(xlabel or series_list[0].xlabel)
     ax.set_ylabel(ylabel or series_list[0].ylabel)
+    if title is None and standalone:
+        title = _series_title(series_list[0].xlabel)
     if title:
-        ax.set_title(title)
+        set_plot_title(ax, title)
     if yscale:
         ax.set_yscale(yscale)
     if show_legend and labels is not None and any(labels):
-        ax.legend(loc="best")
+        place_legend(ax, placement=legend, grow=standalone and figsize is None)
+    if standalone:
+        fit_panel_aspect(ax, figsize=figsize)
     return fig, ax
 
 
@@ -424,11 +439,17 @@ def overlay(items, *, ax=None, labels=None, xmode="raw", ykind="auto", colors=No
 # --------------------------------------------------------------------------- #
 def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
                 figsize=None, height_ratios=None, xlabel=None, title=None,
-                xscale=None, out=None, formats=("png",), show_legend=True, grid=None):
-    """按输入顺序返回 ``(fig, list[Axes])``；grid=(行,列) 可显式选择网格。"""
+                xscale=None, out=None, formats=("png",), show_legend=True, grid=None,
+                legend="auto"):
+    """按输入顺序返回 ``(fig, list[Axes])``。grid 指定行列。
+
+    简短图例优先放在各面板右上。叠加多条曲线时可用嵌套的 labels，
+    每个子列表给出对应面板的各条曲线名。过密的图例一起移到图外。
+    """
     import matplotlib.pyplot as plt
     from jinwu.plotting.plotstyle import (
-        apply_style, format_log_axis, resolve_layout, save_figure,
+        _share_ylabel, _small_legend, apply_style, fit_panel_aspect, format_log_axis, place_legend,
+        resolve_layout, save_figure, set_plot_title,
     )
 
     apply_style()
@@ -486,8 +507,9 @@ def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
         if is_overlay_panel:
             # 面板内叠加多个对象：委托 overlay，共享本面板颜色由 overlay 循环决定
             panel_colors = [color] if spec.color else None
-            overlay(item, ax=ax, labels=None, xmode=xmode, colors=panel_colors,
-                    show_legend=show_legend, **spec.plot_kwargs)
+            names = [label] if isinstance(label, str) else label
+            overlay(item, ax=ax, labels=names, xmode=xmode, colors=panel_colors,
+                    show_legend=False, **spec.plot_kwargs)
             xlabels.append(_extract_series(next(_iter_data_objects(item)), ykind=spec.ykind).xlabel)
         else:
             series = _extract_series(item, ykind=spec.ykind)
@@ -532,8 +554,27 @@ def multi_panel(items, *, labels=None, panels=None, sharex=True, xmode="raw",
                 stacklevel=2,
             )
 
+    if title is None:
+        title = _series_title(xlabels[0] if len(set(xlabels)) == 1 else None)
     if title:
-        fig.suptitle(title)
+        set_plot_title(fig, title)
+    if ncols == 1:
+        _share_ylabel(axes)
+    if show_legend and legend == "auto":
+        outside = {}
+        for ax in axes:
+            handles, names = ax.get_legend_handles_labels()
+            if handles and _small_legend(ax, handles, names) is None:
+                for handle, name in zip(handles, names):
+                    outside.setdefault(name, handle)
+        if outside:
+            place_legend(fig, outside.values(), outside.keys(), grow=figsize is None)
+    elif show_legend and legend == "inside":
+        for ax in axes:
+            place_legend(ax, placement="inside")
+    elif show_legend:
+        place_legend(fig, placement=legend, grow=figsize is None)
+    fit_panel_aspect(axes[0], figsize=figsize)
     if out:
         save_figure(fig, out, formats=formats, **layout["savefig_kwargs"])
     return fig, list(axes)

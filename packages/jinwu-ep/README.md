@@ -30,6 +30,7 @@ products = ep.run()
 print(products.status, products.report)
 ta = TApipeline(products, output="analysis/EP261122b_ta")
 result = ta.run()
+print(result.summary_zh)
 ```
 
 `EPPipeline` 生成或索引事件、源背景谱、响应和计数光变，报告写在
@@ -154,7 +155,10 @@ pipeline = TApipeline.for_target(
     output="analysis/EP261122b", lightcurve_model="powerlaw",
 )
 result = pipeline.run(cloud=False)
-result["evolution"]
+print(result["summary_zh"])
+
+from jinwu.reporting import render_ta_report
+print(render_ta_report(result, fmt="md", max_intervals=None))
 ```
 
 `TApipeline` 读取目标和两台仪器的观测配置，汇总共同时间轴上的通量、
@@ -162,6 +166,11 @@ result["evolution"]
 `transient` 对象以启用联合分析。FXT 的分段等设置可放在 `transient.fxt`。本地目录可按仪器指定。
 默认使用 WXT 和 FXT 各自的谱模型候选集。光学定位图与宿主候选查询的配置见下方完整文档。
 在 Notebook 用 `run(cloud=True)` 请求处理缺少的观测，用 `run(cloud=False)` 仅使用本地数据。
+每版简报保存在 `summary_zh.txt`，分段谱和待复核状态可在 JSON 中核查。
+`render_ta_report` 支持 `txt`、`md` 和 `latex`。用 `flux_kind="absorbed"`
+输出吸收后流量，用 `notes` 补充已核实的对应体或后随计划。
+历史报告可先用 `jinwu.ep.reporting.load_ta_report(path)` 读取。生成简报不会自动通知他人。
+
 [完整配置和架构](../../docs/usage/transient_analysis.rst)
 
 从本机原始观测开始时，可用 `LocalDockerConfig(workspace=..., context=..., wxt_image=...,

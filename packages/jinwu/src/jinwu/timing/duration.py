@@ -8,6 +8,7 @@ from typing import Any, Callable, Dict, Literal, Optional, Tuple, Union, cast
 import numpy as np
 
 from jinwu.ogip.base import EventDataBase, LightcurveDataBase
+from jinwu.reporting.timing import render_duration_summary
 
 from . import timescale as timescale_mod
 
@@ -186,63 +187,9 @@ class DurationAnalyzer:
 
         return np.nan
 
-    @staticmethod
-    def _as_asym_text(value: float, err_any: Any) -> str:
-        err = np.asarray(err_any, dtype=float).reshape(-1)
-        if err.size >= 2 and np.all(np.isfinite(err[:2])):
-            lo = float(abs(err[0]))
-            hi = float(abs(err[1]))
-            return f'{value:.1f} (-{lo:.1f}/+{hi:.1f})'
-        if err.size == 1 and np.isfinite(err[0]):
-            e = float(abs(err[0]))
-            return f'{value:.1f} (-{e:.1f}/+{e:.1f})'
-        return f'{value:.1f}'
-
-    def _format_txx_line(self, res: Dict[str, Any], key: str, *, tz_ref: float) -> str:
-        label = key.upper()
-        val = self._safe_float(res.get(key, np.nan), np.nan)
-        if not np.isfinite(val):
-            return f'{label}: N/A'
-
-        main = self._as_asym_text(val, res.get(f'{key}_err', np.asarray([], dtype=float)))
-        line = f'{label}: {main} s'
-        if key in {'t90','t50'} and res.get(key+'_error_status') == 'unresolved_koshut_crossings':
-            line += ' (Koshut error unresolved)'
-
-        t_start = self._safe_float(res.get(f'{key}_tstart', np.nan), np.nan)
-        t_stop = self._safe_float(res.get(f'{key}_tstop', np.nan), np.nan)
-        if np.isfinite(t_start) and np.isfinite(t_stop):
-            if np.isfinite(tz_ref):
-                rs = t_start - tz_ref
-                re = t_stop - tz_ref
-                line += f'  [{rs:.1f}, {re:.1f}] s rel. timezero'
-            else:
-                line += f'  [{t_start:.1f}, {t_stop:.1f}] s'
-        return line
-
     def _build_summary_text(self, res: Dict[str, Any]) -> str:
-        tz_ref = self._resolve_timezero_seconds()
-        lines = ['Timescale summary']
-
-        tz_obj = self.timezero
-        tz_line: Optional[str] = None
-        if tz_obj is not None:
-            try:
-
-                tz_line = f'timezero = {tz_obj.utc.isot}'
-            except Exception as e:
-                raise ValueError(f'无法解析 timezero 对象为utc格式：{e}')
-
-        if tz_line is None and np.isfinite(tz_ref):
-            tz_line = f'timezero = {tz_ref:.6f} s (output uses relative boundaries)'
-
-        if tz_line is not None:
-            lines.append(tz_line)
-
-        lines.append(self._format_txx_line(res, 't100', tz_ref=tz_ref))
-        lines.append(self._format_txx_line(res, 't90', tz_ref=tz_ref))
-        lines.append(self._format_txx_line(res, 't50', tz_ref=tz_ref))
-        return '\n'.join(lines)
+        utc = self.timezero.utc.isot if hasattr(self.timezero, "utc") else None
+        return render_duration_summary(res, timezero_s=self._resolve_timezero_seconds(), timezero_utc=utc)
 
     def summary(self, result: Optional[Dict[str, Any]] = None) -> str:
         res = self.result if result is None else result

@@ -175,10 +175,11 @@ def plot_flux_points(
     Axis scales and labels belong to the figure that composes the series.
     """
     from matplotlib import pyplot as plt
-    from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout
+    from jinwu.plotting.plotstyle import apply_style, fit_panel_aspect, get_style, resolve_layout
 
     apply_style()
-    if ax is None:
+    standalone = ax is None
+    if standalone:
         _, ax = plt.subplots(**resolve_layout()["figure_kwargs"])
     if points:
         time = [p.time for p in points]
@@ -195,6 +196,8 @@ def plot_flux_points(
             if "color" not in artist_kwargs and "c" not in artist_kwargs:
                 artist_kwargs["color"] = get_style()["palette"]["data"]
         ax.errorbar(time, flux, xerr=xerr, yerr=yerr, uplims=upper_limits, fmt=fmt, **artist_kwargs)
+    if standalone:
+        fit_panel_aspect(ax)
     return ax
 
 
@@ -460,7 +463,9 @@ def plot_net_lightcurve(
 
     import matplotlib.pyplot as plt
 
-    from jinwu.plotting.plotstyle import get_style, series_style, apply_style, resolve_layout, save_figure
+    from jinwu.plotting.plotstyle import (
+        apply_style, fit_panel_aspect, get_style, resolve_layout, save_figure, series_style, set_plot_title,
+    )
 
     apply_style()
     palette = get_style()["palette"]
@@ -499,7 +504,8 @@ def plot_net_lightcurve(
     )
     bottom.set_xlabel(x_label)
     bottom.set_ylabel("Net rate [count s$^{-1}$]")
-    fig.suptitle(title)
+    set_plot_title(fig, title)
+    fit_panel_aspect(top, figsize=figsize)
     outputs = save_figure(fig, output_base, formats=formats, dpi=dpi, **layout["savefig_kwargs"])
     plt.close(fig)
     return tuple(outputs[extension] for extension in formats)
@@ -699,7 +705,9 @@ def save_flux_curve(
     if not formats:
         return outputs
 
-    from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout, save_figure
+    from jinwu.plotting.plotstyle import (
+        apply_style, fit_panel_aspect, get_style, resolve_layout, save_figure, set_plot_title,
+    )
 
     apply_style()
     palette = get_style()["palette"]
@@ -735,7 +743,8 @@ def save_flux_curve(
         quicklook_ax.set_xlabel(xlabel)
     else:
         science_ax.set_xlabel(xlabel)
-    fig.suptitle(title)
+    set_plot_title(fig, title)
+    fit_panel_aspect(science_ax, figsize=figsize)
     plot_outputs = save_figure(fig, base, formats=formats, dpi=dpi, **layout["savefig_kwargs"])
     outputs.update({f"plot_{extension}": path for extension, path in plot_outputs.items()})
     plt.close(fig)

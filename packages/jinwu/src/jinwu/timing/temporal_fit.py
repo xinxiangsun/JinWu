@@ -286,7 +286,10 @@ def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_ax
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.figure import Figure
 
-    from jinwu.plotting.plotstyle import get_style, style_context, resolve_layout, save_figure, set_log_axis
+    from jinwu.plotting.plotstyle import (
+        fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure, set_log_axis,
+        set_plot_title, style_context,
+    )
 
     if fit.predictions is None or fit.evaluate is None:
         raise ValueError("A converged fit is required to write predictions")
@@ -307,8 +310,8 @@ def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_ax
         FigureCanvasAgg(figure)
         ax = figure.subplots()
         ax.errorbar(center, value, xerr=(stop - start) / 2, yerr=(err_lo, err_hi), fmt=".",
-                    color=palette["data"], alpha=0.75, label="Fitted measurements")
-        ax.scatter(center, prediction, marker="_", color=palette["model"], label="Model bin means")
+                    color=palette["data"], alpha=0.75, label="Data")
+        ax.scatter(center, prediction, marker="_", color=palette["model"], label="Bin means")
         bounds = np.geomspace(max(center.min() / 4, start.min()), stop.max(), 300)
         ax.plot(bounds, fit.evaluate(bounds), color=palette["model"], label="Temporal model")
         if len(limits):
@@ -317,10 +320,12 @@ def save_binned_lightcurve_fit(fit, output, *, xlabel, ylabel, limits=(), log_ax
             valid = np.isfinite(center_limits) & (center_limits > 0) & np.isfinite(upper) & (upper > 0)
             if np.any(valid):
                 ax.errorbar(center_limits[valid], upper[valid], yerr=0.22 * upper[valid],
-                            uplims=True, fmt="none", color=palette["muted"], label="Upper limits excluded from fit")
+                            uplims=True, fmt="none", color=palette["muted"], label="Limits (excluded)")
         if log_axes:
             set_log_axis(ax, "x", fit.bins[:, :2], linthresh=float(np.min(stop - start) / 2))
             set_log_axis(ax, "y", value - err_lo, linthresh=float(np.median(sigma)))
         ax.set(xlabel=xlabel, ylabel=ylabel)
-        ax.legend(frameon=False)
-        save_figure(figure, output / "fit.png", formats="png", bbox_inches=None)
+        set_plot_title(ax, "Binned light-curve fit")
+        place_legend(ax, grow=figsize is None, frameon=False)
+        fit_panel_aspect(ax, figsize=figsize)
+        save_figure(figure, output / "fit.png", formats="png", **layout["savefig_kwargs"])

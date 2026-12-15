@@ -10,6 +10,8 @@ from .observation import observe
 
 
 def _print_observation(report):
+    if report.get("summary_zh"):
+        print(report["summary_zh"])
     if "ta_status" in report:
         print(f"{report['ta_status']} {report['products']['ta']}")
     for item in report["pending"]:
@@ -81,6 +83,8 @@ def _run(args):
     if result.observation is not None:
         return _print_observation(result.observation)
     if result.prepared is not None:
+        if result.prepared.summary_zh:
+            print(result.prepared.summary_zh)
         print(f"{result.prepared.status} {result.prepared.products['report']}")
     return result.exit_code
 

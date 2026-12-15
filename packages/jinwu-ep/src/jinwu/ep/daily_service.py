@@ -432,7 +432,7 @@ def _execute_observation(config, target, base, output, *,
               "report": str(report_path)}
     write_json(report_path, report)
     sources = {}
-    larry_report = event_report = ta_result = None
+    larry_report = event_report = ta_result = extracted = None
     analysis_target = target
     ep_dir = Path(__file__).parent
     jinwu_dir = Path(time.__file__).parent
@@ -565,5 +565,11 @@ def _execute_observation(config, target, base, output, *,
             active_counterpart=config.get("_active_counterpart"),
         )
         report["sky"] = run_sky(config.get("sky"), output / "sky", base=base)
+    if transient is not None or report["products"]:
+        from .reporting import _save_briefing, _source_briefing
+
+        prepared_briefing = ta_result.briefing if ta_result else {}
+        report["briefing"] = _source_briefing(report, prepared_briefing, report["products"].get("wxt"), extracted)
+        _save_briefing(report, output, optical, config.get("_active_counterpart"))
         write_json(report_path, report)
     return report

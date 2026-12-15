@@ -28,6 +28,7 @@ from scipy.optimize import brentq, minimize, minimize_scalar
 from scipy.special import gammaincc, gammainccinv, xlogy
 
 from jinwu.instruments.config import InstrumentConfig
+from jinwu.reporting.spectral import render_upper_limit
 from jinwu.settings import UpperLimitConfig
 from jinwu.utils.provenance import jsonable as _json_safe, sha256_file
 from jinwu.integrations.xspec.session import xspec_session
@@ -591,7 +592,7 @@ class ResponseAwareUpperLimitResult:
             writer.writerows(zip(amplitudes, delta_stat, strict=True))
 
         summary_path = outdir / "upper_limit_summary.txt"
-        summary_path.write_text(_render_summary(self), encoding="utf-8")
+        summary_path.write_text(render_upper_limit(self), encoding="utf-8")
 
         artifacts = {
             "likelihood_scan_csv": str(scan_path),
@@ -2402,53 +2403,6 @@ def _result_to_json(result: ResponseAwareUpperLimitResult) -> dict[str, Any]:
     }
 
 
-def _render_summary(result: ResponseAwareUpperLimitResult) -> str:
-    lines = [
-        f"Instrument: {result.instrument}",
-        f"Strategy: {result.strategy}",
-        f"Interval: [{result.interval[0]:.9g}, {result.interval[1]:.9g}] s",
-        f"Energy band: {result.energy_band_keV[0]:g}-{result.energy_band_keV[1]:g} keV",
-        f"Fixed-shape model: {result.model_name}",
-    ]
-    observed = result.observed_upper_bound
-    if observed is not None:
-        lines.extend(
-            [
-                "Observed-data upper bound:",
-                f"  construction: {observed.construction}",
-                f"  level: {observed.level.label} (p={observed.level.confidence:.9f}, "
-                + ("posterior quantile)" if observed.construction == "rapid_xmm"
-                   else f"delta_stat={observed.level.delta_stat:g})"),
-                f"  amplitude <= {observed.amplitude_upper:.8g} {observed.amplitude_unit}",
-            ]
-        )
-        if observed.flux_upper is not None:
-            lines.append(f"  flux <= {observed.flux_upper:.8g} {observed.flux_unit}")
-        if observed.fluence_upper is not None:
-            lines.append(f"  fluence <= {observed.fluence_upper:.8g} {observed.fluence_unit}")
-    sensitivity = result.detection_sensitivity
-    if sensitivity is not None:
-        lines.append("Detection sensitivity (not an observed-data confidence bound):")
-        if sensitivity.status == "ready":
-            lines.append(
-                f"  amplitude = {sensitivity.amplitude:.8g} {sensitivity.amplitude_unit}; "
-                f"power={sensitivity.achieved_power:.4f} at threshold={sensitivity.threshold:.6g}"
-            )
-            if sensitivity.empirical_false_alarm_probability is not None:
-                lines.append(
-                    "  empirical false-alarm probability = "
-                    f"{sensitivity.empirical_false_alarm_probability:.8g}"
-                )
-            if sensitivity.flux is not None:
-                lines.append(f"  flux = {sensitivity.flux:.8g} {sensitivity.flux_unit}")
-        else:
-            lines.append(f"  {sensitivity.status}: {sensitivity.reason}")
-    if result.warnings:
-        lines.append("Warnings:")
-        lines.extend(f"  - {warning}" for warning in result.warnings)
-    return "\n".join(lines) + "\n"
-
-
 def _write_diagnostic_plots(
     result: ResponseAwareUpperLimitResult,
     outdir: Path,
@@ -2457,7 +2411,9 @@ def _write_diagnostic_plots(
 ) -> dict[str, str]:
     import matplotlib.pyplot as plt
 
-    from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout, save_figure
+    from jinwu.plotting.plotstyle import (
+        apply_style, fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure, set_plot_title,
+    )
 
     apply_style()
     layout = resolve_layout("single", figsize=figsize)
@@ -2476,7 +2432,9 @@ def _write_diagnostic_plots(
                        label="Posterior upper quantile" if bound.construction == "rapid_xmm" else None)
         ax.set_xlabel("Model amplitude")
         ax.set_ylabel("Profile delta statistic")
-        ax.legend(frameon=False)
+        set_plot_title(ax, "Upper-limit diagnostic")
+        place_legend(ax, grow=figsize is None, frameon=False)
+        fit_panel_aspect(ax, figsize=figsize)
         for suffix, path in save_figure(fig, outdir / "upper_limit_likelihood", formats=("png", "svg"),
                                         **layout["savefig_kwargs"]).items():
             artifacts[f"likelihood_{suffix}"] = str(path)
@@ -2495,12 +2453,14 @@ def _write_diagnostic_plots(
                 result.detection_sensitivity.target_power,
                 color=palette["reference"],
                 ls="--",
-                label="target detection power",
+                label="Target power",
             )
         ax.set_xlabel("Injected model amplitude")
         ax.set_ylabel("Detection probability")
         ax.set_ylim(0.0, 1.02)
-        ax.legend(frameon=False)
+        set_plot_title(ax, "Detection sensitivity")
+        place_legend(ax, grow=figsize is None, frameon=False)
+        fit_panel_aspect(ax, figsize=figsize)
         for suffix, path in save_figure(fig, outdir / "upper_limit_sensitivity", formats=("png", "svg"),
                                         **layout["savefig_kwargs"]).items():
             artifacts[f"sensitivity_{suffix}"] = str(path)

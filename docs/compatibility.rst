@@ -39,7 +39,7 @@
    * - ``core.products``
      - 光变与通量产物见 :mod:`jinwu.workflows.products`，拟合会话产物见
        :mod:`jinwu.integrations.xspec.products`，序列化见 :mod:`jinwu.utils.provenance`，
-       EP 观测摘要见 :mod:`jinwu.instruments.ep_reports`。
+       EP 观测摘要见 :mod:`jinwu.reporting.ep`，暂现源值班简报见 :mod:`jinwu.reporting.ta`。
    * - ``core.heasoft``、``core.xselect``、``core.xspec_session``
      - ``jinwu.integrations.heasoft``、``jinwu.integrations.xselect``、``jinwu.integrations.xspec.session``
 
@@ -97,7 +97,9 @@ XSELECT 任务库改用 ``files("jinwu.ftools").joinpath("xselect.mdb")``。
 ``WXTScanner`` 和 ``FXTScanner``，从 ``jinwu.ep.reporting`` 导入
 ``render_observation_summary`` 和 ``render_wechat_fit_messages``。
 这些对象的定义分别位于 :mod:`jinwu.instruments.config`、
-:mod:`jinwu.instruments.ep` 和 :mod:`jinwu.instruments.ep_reports`。
+:mod:`jinwu.instruments.ep` 和 :mod:`jinwu.reporting.ep`。
+旧入口 :mod:`jinwu.instruments.ep_reports` 继续转发这两个函数。
+新代码可直接从 :mod:`jinwu.reporting` 导入报告函数。
 
 后续迁移计划是在相应插件稳定发布后，再考虑对基础包的仪器兼容入口发出弃用通知。
 最早到下一主版本，才会考虑将安装相应插件作为使用该仪器能力的必备条件。

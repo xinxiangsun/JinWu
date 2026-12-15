@@ -12,6 +12,7 @@ python -m pip install -e './packages/jinwu[coordination]' -e ./packages/jinwu-co
 import astropy.units as u
 from jinwu.time import Time
 from jinwu.coordination import plot_coverage_timeline
+from jinwu.plotting.plotstyle import save_figure
 
 t0 = Time("2026-01-01T00:00:00", scale="utc")  # 示意零点
 windows = {
@@ -22,7 +23,7 @@ windows = {
 }
 
 fig, ax = plot_coverage_timeline(windows, t0=t0, figsize=(8, 3))
-fig.savefig("coverage.png", dpi=300, bbox_inches=None)
+save_figure(fig, "coverage.png")
 ```
 
 用 `xmode="utc"` 改画 UTC 日期轴。传入已有的 `ax=` 可与光变曲线共享时间轴。
@@ -34,7 +35,7 @@ fig.savefig("coverage.png", dpi=300, bbox_inches=None)
 
 ```python
 from jinwu.coordination import plot_coverage_timeline, read_gti
-from jinwu.plotting.plotstyle import paper_style
+from jinwu.plotting.plotstyle import paper_style, save_figure
 from jinwu.time import Time
 
 t0 = Time("2026-01-19T00:13:08.8249", scale="utc")
@@ -44,9 +45,9 @@ windows = {
     "Fermi/GBM": read_gti("gbm_tte.fit.gz"),
     "SVOM/GRM": read_gti("grm_spectrum.pha", time_format="svom"),
 }
-with paper_style(template="aastex701", columns=2):
+with paper_style(template="aastex702", columns=2):
     fig, ax = plot_coverage_timeline(windows, t0=t0)
-    fig.savefig("coverage_gti.png", dpi=300, bbox_inches=None)
+    save_figure(fig, "coverage_gti.png")
 ```
 
 多个 GTI 扩展时用 `ext=` 指定。仅当文件缺少参考历元且已确认是原生 SVOM MET 时，

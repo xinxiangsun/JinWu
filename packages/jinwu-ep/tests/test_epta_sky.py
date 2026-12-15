@@ -51,6 +51,12 @@ def test_local_finding_chart_uses_all_error_circles(tmp_path):
     assert override["localizations"][-1]["radius_source"] == "provided"
     assert override["localizations"][-1]["confidence"] == 0.9
     assert len(Table.read(override["candidates"])) == 6
+    from jinwu.reporting import render_ta_report
+
+    assert "NED star" not in render_ta_report({"sky": result})
+    text = render_ta_report({"sky": override})
+    assert text.count("NED star") == 1 and "15.0 角秒" in text
+    assert "恒星耀发" not in text and "误差圈内" not in text
 
 
 def test_failed_catalog_retried_without_querying_success_again(tmp_path, monkeypatch):

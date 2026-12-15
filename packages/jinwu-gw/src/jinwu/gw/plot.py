@@ -12,7 +12,9 @@ import matplotlib.pyplot as plt
 from matplotlib.ticker import FuncFormatter
 import numpy as np
 
-from jinwu.plotting.plotstyle import apply_style, get_style, paper_figsize, save_figure, series_style
+from jinwu.plotting.plotstyle import (
+    apply_style, get_style, paper_figsize, place_legend, save_figure, series_style, set_plot_title,
+)
 
 from .models import CoverageResult, Localization, SkyFootprint, SkyMap
 
@@ -159,11 +161,10 @@ def plot_allsky(
     _set_coordinate_grid(ax, wrap_ra=True)
     ax.set_xlabel("Right ascension")
     ax.set_ylabel("Declination")
-    ax.set_title(f"{event_label}{title_suffix}")
+    set_plot_title(ax, f"{event_label}{title_suffix}")
     handles, labels = ax.get_legend_handles_labels()
     if handles:
-        narrow = fig.get_figwidth() * 72 / plt.rcParams["font.size"] < 35
-        fig.legend(handles, labels, loc="outside lower center", ncols=1 if narrow else 3, framealpha=0.9)
+        place_legend(fig, handles, labels, ncols=3, framealpha=0.9)
     paths = save_figure(fig, output, formats=("png", "pdf"), dpi=dpi)
     png, pdf = paths["png"], paths["pdf"]
     plt.close(fig)
@@ -204,13 +205,22 @@ def plot_gbm_diagnostic(
         _draw_moc(ax, coverage.state_footprint.moc, color=palette["band"], label="POSHIST state", linestyle="--", alpha=0.8)
     if coverage.footprint is not None:
         _draw_moc(ax, coverage.footprint.moc, color=series_style(0)["color"], label=f"GBM ({coverage.status})", linestyle="-")
+    # Detector identifiers are already next to their pointing directions.
+    # Use one marker per family in the legend, keeping individual artist IDs.
+    handles, labels = ax.get_legend_handles_labels()
     detector_centers = coverage.metadata.get("detector_centers", {})
-    for index, (name, value) in enumerate(detector_centers.items()):
+    for name, value in detector_centers.items():
         try:
             center = SkyCoord(value[0] * u.deg, value[1] * u.deg)
             dx, dy = _xy(center)
-            ax.scatter(dx, dy, marker="^" if name.startswith("n") else "s", s=1.25 * marker_area,
-                       color=series_style(index)["color"], linewidths=plt.rcParams["lines.markeredgewidth"], label=name)
+            nai = name.startswith("n")
+            family = "NaI" if nai else "BGO"
+            point = ax.scatter(dx, dy, marker="^" if nai else "s", s=1.25 * marker_area,
+                               color=series_style(0 if nai else 1)["color"],
+                               linewidths=plt.rcParams["lines.markeredgewidth"], label=name)
+            if family not in labels:
+                handles.append(point)
+                labels.append(family)
             label_offset = 0.6 * plt.rcParams["font.size"]
             above_equator = float(dy) >= 0
             ax.annotate(name, xy=(float(dx), float(dy)),
@@ -225,7 +235,7 @@ def plot_gbm_diagnostic(
         if coverage.status == "predicted_30_orbit"
         else coverage.status
     )
-    ax.set_title(f"{event_label} — GBM geometry ({status_label})")
+    set_plot_title(ax, f"{event_label} — GBM geometry ({status_label})")
     geometry_state = coverage.metadata.get("geometry_state", {})
     if isinstance(geometry_state, dict):
         saa = geometry_state.get("saa")
@@ -241,10 +251,8 @@ def plot_gbm_diagnostic(
             bbox={"facecolor": plt.rcParams["axes.facecolor"], "alpha": 0.8,
                   "edgecolor": palette["reference"], "linewidth": plt.rcParams["axes.linewidth"]},
         )
-    handles, labels = ax.get_legend_handles_labels()
     if handles:
-        narrow = fig.get_figwidth() * 72 / plt.rcParams["font.size"] < 35
-        fig.legend(handles, labels, loc="outside lower center", ncols=2 if narrow else 4, framealpha=0.9)
+        place_legend(fig, handles, labels, ncols=4, framealpha=0.9)
     paths = save_figure(fig, output, formats=("png", "pdf"), dpi=dpi)
     png, pdf = paths["png"], paths["pdf"]
     plt.close(fig)

@@ -10,6 +10,8 @@ from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
 
+from jinwu.reporting.xspec import render_xspec_report, render_xspec_summary
+
 from .prepare import (
     _PREPARED_PHOTON_INDEX_INITIAL,
     _prepare_xspec_fit,
@@ -28,7 +30,7 @@ from .results import (
     _prepared_error_parameters,
     _prepared_poisson_flags,
     _profile_error_metadata,
-    _write_prepared_report,
+    _record_spectrum_statistics,
     _xspec_fit_dof,
     _xspec_fit_value,
     _xspec_show_text,
@@ -574,7 +576,6 @@ def fit_prepared(
         results["flux_band_keV"] = list(flux_band_keV or (fit_emin, fit_emax))
         results["shared_absorption_only"] = bool(shared_absorption_only)
         results["joint_normalization"] = joint_normalization
-        results["requested_statistics_per_spectrum"] = dict(zip(spectrum_keys, requested_statistics))
         results["explicit_bindings"] = explicit_bindings
         results["model_energy_grid"] = (
             {"emin_keV": grid_lo, "emax_keV": grid_hi, "nbins": grid_bins, "spacing": "log"}
@@ -633,44 +634,12 @@ def fit_prepared(
             "error_command": command if calculate_errors else None,
             "profile_errors_succeeded": profile_errors_succeeded,
         }
-        # 方法：XSPEC 统计命令选 cstat 且光谱挂载 Poisson 背景文件时，实际计算的是 W 统计量——对每 bin 背景率 f̂ 做 profile likelihood 解析消去背景阈值参数（s>0,b>0 分支 f̂ 由二次方程 ti*f^2+(ti*y-s-b)*f-b*y=0 的正根给出，总统计量=2Σ半贡献），故此处把 (cstat+背景) 报告为 wstat
-        # 参考：Cash 1979, ApJ 228, 939；Humphrey, Liu & Buote 2009, ApJ 693, 822（W 统计量推导）；XSPEC manual Appendix B "Statistics in XSPEC"；本地 HEASoft 6.37 源码 Xspec/src/XSStat/CstatVariants.cxx（specificPerformB 五分支闭式）与 Cstat.h:307（statValues*=2.0）
-        results["poisson_flags"] = poisson_flags
-        effective_per_spectrum = [
-            ("cstat" if not item["has_background"] else
-             "cstat_background_requires_review" if item["background_is_poisson"] is False else "wstat")
-            if statistic == "cstat" else statistic
-            for item, statistic in zip(poisson_flags, requested_statistics)
-        ]
-        unique_statistics = set(effective_per_spectrum)
-        results["effective_statistic"] = (
-            next(iter(unique_statistics)) if len(unique_statistics) == 1 else "mixed_cstat_wstat"
-            if unique_statistics == {"cstat", "wstat"} else "mixed_statistics"
-            if statistics else "mixed_statistics_requires_review"
+        _record_spectrum_statistics(
+            results, xspec_spectra, spectrum_keys, requested_statistics, poisson_flags,
+            warnings_list, explicit=bool(statistics),
         )
-        results["effective_statistics_per_spectrum"] = effective_per_spectrum
-        results["statistics"]["per_spectrum"] = {
-            key: {
-                "requested": requested,
-                "effective": effective,
-                "value": getattr(spectrum, "statistic", None),
-            }
-            for key, requested, effective, spectrum in zip(
-                spectrum_keys, requested_statistics, effective_per_spectrum, xspec_spectra,
-            )
-        }
-        if statistics:
-            method = requested_statistics[0] if len(set(requested_statistics)) == 1 else "mixed"
-            old_method = results["statistics"].get("method", "")
-            results["statistics"]["method"] = method
-            results["text"] = results["text"].replace(f"Stat/dof: {old_method}=", f"Stat/dof: {method}=")
-        results["effective_statistic_definition"] = "sum of declared per-spectrum statistics; cstat with Poisson background is W-stat"
-        if "cstat_background_requires_review" in unique_statistics:
-            warnings_list.append("Non-Poisson background: effective statistic cannot be identified as W-stat.")
-        results["effective_statistic_verified"] = ("cstat_background_requires_review" not in unique_statistics and all(
-            not item["has_background"] or item["background_is_poisson"] is not None
-            for item in poisson_flags
-        ))
+        effective_per_spectrum = results["effective_statistics_per_spectrum"]
+        unique_statistics = set(effective_per_spectrum)
         results["free_parameter_count"] = _count_free_xspec_parameters(group_models)
         results["free_parameter_count_definition"] = "thawed unlinked source/calibration parameters; profiled background rates excluded"
         results["channel_count"] = int(results["statistics"]["dof"]) + results["free_parameter_count"]
@@ -737,17 +706,9 @@ def fit_prepared(
                 "Required XSPEC fit plots were not produced: " + "; ".join(plot_errors)
             )
 
-        report = _write_prepared_report(
-            path=output / f"{label}_fit.txt",
-            prepared_inputs=prepared_inputs,
-            results=results,
-            show_text=show_text,
-            error_command=command if calculate_errors else None,
-            error_text=error_text,
-            warnings_list=warnings_list,
-            data_groups=data_groups,
-            per_group=per_group,
-        )
+        results["text"] = render_xspec_summary(results)
+        report = output / f"{label}_fit.txt"
+        report.write_text(render_xspec_report(results, show_text=show_text, error_text=error_text), encoding="utf-8")
         results["report_txt"] = str(report)
         from jinwu.integrations.xspec.products import save_xspec_session
 

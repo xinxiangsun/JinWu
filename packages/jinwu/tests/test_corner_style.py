@@ -3,8 +3,8 @@
 from copy import deepcopy
 
 import matplotlib as mpl
+from matplotlib.axes import Axes
 from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.contour import QuadContourSet
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 import numpy as np
@@ -35,8 +35,19 @@ def test_corner_kwargs_are_independent_visual_only_settings():
 
 
 @pytest.mark.parametrize("theme", ["dark", "mono"])
-def test_corner_statistics_survive_styling_smoothing_and_visual_overrides(theme):
+def test_corner_statistics_survive_styling_smoothing_and_visual_overrides(theme, monkeypatch):
     corner = pytest.importorskip("corner")
+    # Before Matplotlib 3.8 the Axes stores a collection per level. The return
+    # value of contour exposes the same levels and segments in both versions.
+    contours = []
+    original_contour = Axes.contour
+
+    def capture(ax, *args, **kwargs):
+        result = original_contour(ax, *args, **kwargs)
+        contours.append(result)
+        return result
+
+    monkeypatch.setattr(Axes, "contour", capture)
     samples = np.random.default_rng(147).normal(size=(1500, 2))
     original = samples.copy()
     analysis = dict(weights=np.linspace(.5, 1.5, len(samples)), bins=17,
@@ -63,12 +74,12 @@ def test_corner_statistics_survive_styling_smoothing_and_visual_overrides(theme)
                 np.testing.assert_array_equal(actual.get_ydata(), expected.get_ydata())
             assert themed.lines[0].get_linewidth() == 4
             assert themed.lines[0].get_color() == "magenta"
-        plain_contour = [c for c in baseline.axes[2].collections
-                         if isinstance(c, QuadContourSet) and not c.filled][0]
-        themed_contour, = styled.axes[2].collections
+        plain_contour, themed_contour = contours
+        assert not themed_contour.filled
         np.testing.assert_array_equal(themed_contour.levels, plain_contour.levels)
-        for expected, actual in zip(plain_contour.get_paths(), themed_contour.get_paths()):
-            np.testing.assert_array_equal(actual.vertices, expected.vertices)
+        for expected, actual in zip(plain_contour.allsegs, themed_contour.allsegs, strict=True):
+            for before, after in zip(expected, actual, strict=True):
+                np.testing.assert_array_equal(after, before)
         assert styled.axes[2].lines[0].get_markersize() == 1
         assert styled.axes[2].xaxis.label.get_fontsize() == 8
     np.testing.assert_array_equal(samples, original)
@@ -116,13 +127,13 @@ def test_real_corner_rendering_obeys_rc_fonts_strokes_and_theme(theme, render_sc
             assert polygon._dash_pattern[0] == expected_dash[0]
             assert polygon._dash_pattern[1] == pytest.approx(expected_dash[1])
             assert ax.title.get_fontsize() == mpl.rcParams["font.size"]
-        contour, = density.collections
-        assert isinstance(contour, QuadContourSet)
-        assert not contour.filled  # No white center or filled probability region.
-        assert contour.get_linewidths() == pytest.approx(mpl.rcParams["lines.linewidth"])
-        for offset, dashes in contour.get_linestyles():
-            assert offset == expected_dash[0]
-            assert dashes == pytest.approx(expected_dash[1])
+        assert density.collections
+        for contour in density.collections:
+            assert not contour.get_facecolors().size  # No filled probability region.
+            assert contour.get_linewidths() == pytest.approx(mpl.rcParams["lines.linewidth"])
+            for offset, dashes in contour.get_linestyles():
+                assert offset == expected_dash[0]
+                assert dashes == pytest.approx(expected_dash[1])
         points = density.lines[0]
         assert points.get_markersize() == mpl.rcParams["lines.markersize"]
         assert points.get_xdata() == pytest.approx(samples[:, 0])
@@ -149,7 +160,7 @@ def test_actual_corner_automatic_paper_layout_and_overlay(ndim, render_scale):
     ):
         layout = style.resolve_layout("corner", nrows=ndim, ncols=ndim)
         assert layout["figure_kwargs"]["layout"] == "none"
-        assert layout["savefig_kwargs"] == {"bbox_inches": None}
+        assert layout["savefig_kwargs"]["bbox_inches"] == "tight"
         fig = Figure(**layout["figure_kwargs"])
         FigureCanvasAgg(fig)
         analysis = dict(labels=[f"p{i}" for i in range(ndim)], bins=16,

@@ -52,6 +52,9 @@ def test_notebook_updates_keep_history_and_do_not_refit_optical_only(tmp_path, m
     )
     third = ta.update(optical=photometry)
     assert len(calls) == 3
+    assert "TEST r = 20" in third["summary_zh"]
+    assert Path(third["products"]["summary_zh"]).parent.name == "0003"
+    assert TApipeline.open(workdir).latest["summary_zh"] == third["summary_zh"]
     assert Table.read(third["flux_density"]["table"])["time_s"][0] == pytest.approx(300)
     assert ta.update(redshift=1.0, redshift_source="Spectrum test")["revision"] == 4
     assert calls[-1] == (["12345678901"], 1.0)

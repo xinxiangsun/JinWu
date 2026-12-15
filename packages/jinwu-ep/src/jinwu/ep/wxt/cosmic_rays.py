@@ -107,19 +107,24 @@ def screen_cosmic_ray_frames(
         result["position_type"] = clean_header.get("XPITYPE")
         if make_plots and all_ids.size:
             import matplotlib.pyplot as plt
-            from jinwu.plotting.plotstyle import apply_style, get_style, paper_figsize, resolve_layout, save_figure, series_style
+            from jinwu.plotting.plotstyle import (
+                apply_style, fit_panel_aspect, get_style, resolve_layout, save_figure,
+                series_style, set_plot_title,
+            )
 
             apply_style()
             palette = get_style()["palette"]
             source_style = series_style(1)
             layout = resolve_layout("single", figsize=figsize)
             fig, ax = plt.subplots(**layout["figure_kwargs"])
-            ax.plot(all_ids - all_ids[0], all_counts, color=palette["data"], label="All cleaned events")
+            ax.plot(all_ids - all_ids[0], all_counts, color=palette["data"], label="Clean events")
             ax.plot(src_ids - all_ids[0], src_counts, marker=source_style["marker"], ls="none",
                     color=source_style["color"], label="Source region")
-            ax.axhline(threshold, color=palette["reference"], ls="--")
+            ax.axhline(threshold, color=palette["reference"], ls="--", label="Threshold")
             ax.set(xlabel="CMOS frame offset", ylabel="Counts per frame")
+            set_plot_title(ax, "WXT frame screening")
             ax.legend()
+            fit_panel_aspect(ax, figsize=figsize)
             path = save_figure(fig, output_dir / "frame_counts", **layout["savefig_kwargs"])["png"]
             plt.close(fig)
             result["outputs"]["frame_counts_plot"] = str(path)
@@ -127,10 +132,11 @@ def screen_cosmic_ray_frames(
                 mask = frames == frame
                 if not np.any(mask) or not {"RAWX", "RAWY"}.issubset(clean.names):
                     continue
-                fig, ax = plt.subplots(figsize=paper_figsize((5, 5)), layout="constrained")
+                # The light-curve figsize does not describe the RAWXY detector.
+                fig, ax = plt.subplots(**resolve_layout("image")["figure_kwargs"])
                 ax.scatter(clean["RAWX"][mask], clean["RAWY"][mask], color=palette["data"])
-                ax.set(xlabel="RAWX [pixel]", ylabel="RAWY [pixel]",
-                       title=f"Frame {frame}: {int(np.sum(mask))} cleaned events")
+                ax.set(xlabel="RAWX [pixel]", ylabel="RAWY [pixel]")
+                set_plot_title(ax, f"Frame {frame}: {int(np.sum(mask))} cleaned events")
                 ax.set_aspect("equal", adjustable="datalim")
                 path = save_figure(fig, output_dir / f"frame_{frame}_rawxy")["png"]
                 plt.close(fig)

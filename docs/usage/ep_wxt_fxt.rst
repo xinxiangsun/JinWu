@@ -52,6 +52,12 @@ WXT 输入与最小运行
 ``auto_approve_regions=True`` 会跳过人工区域批准，使用者仍承担区域和曝光校验。
 不应通过自动批准隐藏缺失曝光、错误源区或异常背景。
 
+``result.summary_text()`` 和 ``report/summary_zh.txt`` 给出一份中文简报。
+按 T100、T90、整次观测的顺序取首个有采用模型的积分谱。T0 为外部触发时，
+简报只在有实际起点的情况下报告 T100 开始时间。``report/summary_detail_zh.txt``
+保留时标、计数、拟合统计和候选比较，``report/wechat/`` 保留逐时段逐模型的文字。
+源级 WXT、FXT 与光学合并简报见 :ref:`epta-briefing`。
+
 阶段与产物
 ------------
 

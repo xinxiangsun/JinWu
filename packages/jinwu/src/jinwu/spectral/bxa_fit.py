@@ -30,6 +30,8 @@ from typing import Any, Literal, Mapping, Sequence
 
 import numpy as np
 
+from jinwu.reporting.spectral import render_model_comparison
+from jinwu.reporting.xspec import render_xspec_report, render_xspec_summary
 from jinwu.settings import get_fit_settings
 from jinwu.utils.provenance import jsonable
 from jinwu.integrations.xspec.prepare import (
@@ -44,7 +46,8 @@ from jinwu.integrations.xspec.results import (
     _capture_xspec_log,
     _count_free_xspec_parameters,
     _generate_xspec_result,
-    _write_prepared_report,
+    _prepared_poisson_flags,
+    _record_spectrum_statistics,
     _xspec_show_text,
     _xspec_spectrum_counts,
 )
@@ -548,16 +551,20 @@ def fit_prepared_bxa(
             _prepared_input_dict(spectrum) for spectrum in prepared_spectra
         ]
         show_text = _xspec_show_text(xspec, output, label, warnings_list)
-        report = _write_prepared_report(
-            path=output / f"{label}_bxa_fit.txt",
-            prepared_inputs=prepared_inputs,
-            results=best_fit,
-            show_text=show_text,
-            error_command=None,
-            error_text="",
-            warnings_list=warnings_list,
-            data_groups=data_groups,
+        _record_spectrum_statistics(
+            best_fit, xspec_spectra, [_prepared_spectrum_key(s) for s in prepared_spectra],
+            [resolved_stat] * len(xspec_spectra), [_prepared_poisson_flags(s) for s in xspec_spectra], warnings_list,
         )
+        best_fit.update(
+            bxa={"estimator": "maximum_likelihood", "sampler": "UltraNest", "logz": logz, "logzerr": logzerr},
+            input_files=prepared_inputs, warnings=warnings_list,
+            data_groups=[{k: v for k, v in group.items() if k != "spectra"} for group in data_groups],
+            xspec_settings={"calculate_errors": False, "requested_statistic": resolved_stat,
+                            "abundance": abundance, "cross_section": cross_section},
+        )
+        best_fit["text"] = render_xspec_summary(best_fit)
+        report = output / f"{label}_bxa_fit.txt"
+        report.write_text(render_xspec_report(best_fit, show_text=show_text), encoding="utf-8")
 
         plot_paths, plot_warnings = _generate_bxa_diagnostics(
             output=output,
@@ -723,11 +730,11 @@ def _generate_bxa_diagnostics(
 
     if plot_posterior:
         try:
-            import matplotlib
-
-            matplotlib.use("Agg")
-            import matplotlib.pyplot as plt
-            from jinwu.plotting.plotstyle import apply_style, series_style, resolve_layout, save_figure
+            from matplotlib.backends.backend_agg import FigureCanvasAgg
+            from matplotlib.figure import Figure
+            from jinwu.plotting.plotstyle import (
+                apply_style, fit_panel_aspect, resolve_layout, save_figure, series_style, set_plot_title,
+            )
 
             apply_style()
             samples = (
@@ -739,9 +746,10 @@ def _generate_bxa_diagnostics(
             n_params = int(samples.shape[1])
             layout = resolve_layout("stack", nrows=n_params, figsize=figsize,
                                     fallback=(6.0, 2.0 * n_params))
-            fig, axes = plt.subplots(
-                n_params, 1, squeeze=False, **layout["figure_kwargs"]
-            )
+            fig = Figure(**layout["figure_kwargs"])
+            FigureCanvasAgg(fig)
+            axes = fig.subplots(n_params, 1, squeeze=False, sharex=True)
+            set_plot_title(fig, f"{label} posterior samples")
             for index in range(n_params):
                 axis = axes[index][0]
                 style = series_style(index)
@@ -754,8 +762,8 @@ def _generate_bxa_diagnostics(
                 axis.set_ylabel(str(name))
             axes[-1][0].set_xlabel("posterior sample")
             posterior_path = output / f"{label}_bxa_posterior.png"
+            fit_panel_aspect(axes[0][0], figsize=figsize)
             save_figure(fig, posterior_path, **layout["savefig_kwargs"])
-            plt.close(fig)
             plot_paths.append(str(posterior_path))
         except Exception as exc:  # pragma: no cover - depends on env/data
             warnings_out.append(f"BXA posterior plot failed: {exc}")
@@ -953,26 +961,7 @@ def fit_xray_models_bxa(
         json.dumps(comparison_payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-    text_lines = [
-        f"Adopted model: {adopted_key}",
-        f"Reason: {adopted_reason}",
-        "Ranking metric: logz",
-        "",
-        "key logZ logZerr dof k delta",
-    ]
-    for key in ranking:
-        item = metrics[key]
-        logzerr = f"{item.logzerr:.4g}" if item.logzerr is not None else "N/A"
-        text_lines.append(
-            f"{key} {item.logz:.4f} {logzerr} {item.dof} "
-            f"{item.free_parameters} {item.delta:.4f}"
-        )
-    if failures:
-        text_lines.extend(["", "Failed candidates:"])
-        text_lines.extend(f"{key}: {value}" for key, value in failures.items())
-    if warning_messages:
-        text_lines.extend(["", "Warnings:", *warning_messages])
-    text_path.write_text("\n".join(text_lines) + "\n", encoding="utf-8")
+    text_path.write_text(render_model_comparison(comparison_payload) + "\n", encoding="utf-8")
     return comparison
 
 

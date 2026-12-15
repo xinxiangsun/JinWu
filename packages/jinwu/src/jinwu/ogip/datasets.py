@@ -182,7 +182,10 @@ class LightcurveDataset:
         auto 在超过三条曲线时创建多面板；多面板不复用传入的 ax，不自动保存。
         """
         from jinwu.plotting.libogip import _render_lightcurve
-        from jinwu.plotting.plotstyle import apply_style, resolve_layout, series_style
+        from jinwu.plotting.plotstyle import (
+            _overlay_style, _share_ylabel, apply_style, fit_panel_aspect, place_legend, resolve_layout,
+            set_plot_title,
+        )
         import matplotlib.pyplot as plt
         from matplotlib.cbook import normalize_kwargs
         from matplotlib.lines import Line2D
@@ -192,7 +195,7 @@ class LightcurveDataset:
 
         def curve_kwargs(i):
             options = dict(kwargs)
-            style = series_style(i)
+            style = _overlay_style(i)
             if colors is not None and i < len(colors) and colors[i] is not None:
                 options.setdefault("color", colors[i])
             elif options.get("fmt") is None:
@@ -229,19 +232,24 @@ class LightcurveDataset:
                     axis.set_xlabel("")
                 seen_labels.add(label)
             if title:
-                fig.suptitle(title)
+                set_plot_title(fig, title)
+            _share_ylabel(axes)
+            fit_panel_aspect(axes[0], figsize=figsize)
             return axes
         else:
             # 叠加模式
-            if ax is None:
+            standalone = ax is None
+            if standalone:
                 layout = resolve_layout(figsize=figsize, fallback=(10, 6))
                 fig, ax = plt.subplots(**layout["figure_kwargs"])
             for i, lc in enumerate(self.data):
                 _render_lightcurve(lc, ax=ax, ykind=ykind, grid=grid, **curve_kwargs(i))
             if title:
-                ax.set_title(title)
+                set_plot_title(ax, title)
             if self.labels:
-                ax.legend()
+                place_legend(ax, grow=standalone and figsize is None)
+            if standalone:
+                fit_panel_aspect(ax, figsize=figsize)
             return ax
 
 

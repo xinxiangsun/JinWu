@@ -7,6 +7,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, Sequence
 
+from jinwu.reporting.spectral import render_model_comparison, render_xray_candidate
 from jinwu.settings import FitConfig, get_fit_settings
 from jinwu.integrations.xspec.fit import (
     XspecChainParameter,
@@ -126,67 +127,6 @@ def fit_spectral(
     )
     result["xspec_chain"] = chain_result
     return result
-
-
-def _write_xray_candidate_summary(
-    path: Path,
-    spec: XRayModelSpec,
-    result: Mapping[str, Any] | None,
-    metrics: ModelFitMetrics | None,
-    failure: str | None = None,
-) -> None:
-    lines = [f"候选模型：{spec.key}", f"XSPEC 表达式：{spec.expression}"]
-    assumptions = {
-        "none": "不包含吸收成分。",
-        "free": "银河 TBabs 固定，指定红移处的额外 zTBabs.nH 自由。",
-        "zero": "银河 TBabs 固定，额外 zTBabs.nH 固定为 0。",
-        "fixed_gal": "只包含固定的银河 TBabs。",
-        "free_single": "单一 TBabs.nH 自由，表示观测者系总等效柱密度。",
-    }
-    lines.append(f"吸收假设：{assumptions[spec.absorption_mode]}")
-    if failure is not None:
-        lines.append(f"拟合失败：{failure}")
-    elif result is not None and metrics is not None:
-        settings = result.get("xspec_settings") or {}
-        if not settings.get("calculate_errors", True):
-            lines.append("XSPEC error 未启用，以下仅报告 best-fit 参数。")
-        else:
-            lines.append(
-                "XSPEC error："
-                + str(settings.get("profile_error_label") or "single-parameter profile interval")
-                + f"；delta statistic={settings.get('error_delta_stat', 'N/A')}。"
-                + ("" if settings.get("profile_errors_succeeded", True) else "（error 命令整体执行失败，以下误差不可用）")
-            )
-        lines.append(
-            f"统计量：{result.get('effective_statistic', 'unknown')}="
-            f"{metrics.statistic:.6g}/{metrics.dof}；k={metrics.free_parameters}；"
-            f"AIC={metrics.aic:.6g}；AICc={metrics.aicc if metrics.aicc is not None else 'N/A'}；"
-            f"BIC={metrics.bic:.6g}；Delta={metrics.delta if metrics.delta is not None else 'N/A'}；"
-            f"weight={metrics.akaike_weight if metrics.akaike_weight is not None else 'N/A'}。"
-        )
-        lines.append("参数：")
-        for name, parameter in (result.get("parameters") or {}).items():
-            value = parameter.get("value")
-            if parameter.get("frozen"):
-                lines.append(f"  {name}={value}（固定）")
-            else:
-                error_lo = parameter.get("error_lo")
-                error_hi = parameter.get("error_hi")
-                if error_lo is not None and error_hi is not None:
-                    lines.append(f"  {name}={value} (-{error_lo}/+{error_hi})")
-                else:
-                    status = parameter.get("error_status")
-                    if status and status not in ("ok",):
-                        lines.append(f"  {name}={value}（误差不可用：{status}）")
-                    else:
-                        lines.append(f"  {name}={value}")
-        flux_parameter = _parameter_by_name(
-            result.get("parameters") or {}, "cflux.lg10Flux"
-        )
-        if flux_parameter is not None:
-            lg_flux = float(flux_parameter["value"])
-            lines.append(f"未吸收 flux={10.0 ** lg_flux:.6g} erg s^-1 cm^-2。")
-    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
 def _write_xray_failure_log(
@@ -329,9 +269,6 @@ def fit_xray_models(
                 result.setdefault("warnings", []).append(message)
             candidates[spec.key] = result
             raw_metrics[spec.key] = metrics
-            _write_xray_candidate_summary(
-                candidate_dir / "summary_zh.txt", spec, result, metrics
-            )
         except Exception as exc:
             failure = f"{type(exc).__name__}: {exc}"
             failures[spec.key] = failure
@@ -354,9 +291,7 @@ def fit_xray_models(
                 json.dumps(failure_payload, ensure_ascii=False, indent=2) + "\n",
                 encoding="utf-8",
             )
-            _write_xray_candidate_summary(
-                candidate_dir / "summary_zh.txt", spec, None, None, failure
-            )
+            (candidate_dir / "summary_zh.txt").write_text(render_xray_candidate(failure_payload) + "\n", encoding="utf-8")
 
     if not candidates:
         raise RuntimeError(
@@ -398,11 +333,8 @@ def fit_xray_models(
                 json.dumps(result, ensure_ascii=False, indent=2, default=str) + "\n",
                 encoding="utf-8",
             )
-        _write_xray_candidate_summary(
-            output / "models" / key / "summary_zh.txt",
-            specs[key],
-            result,
-            metrics[key],
+        (output / "models" / key / "summary_zh.txt").write_text(
+            render_xray_candidate(result) + "\n", encoding="utf-8",
         )
 
     comparison = XRayModelComparisonResult(
@@ -421,38 +353,10 @@ def fit_xray_models(
     text_path = output / "model_comparison.txt"
     comparison.comparison_json = str(json_path)
     comparison.comparison_txt = str(text_path)
-    json_path.write_text(
-        json.dumps(comparison.to_dict(), ensure_ascii=False, indent=2, default=str) + "\n",
-        encoding="utf-8",
-    )
-    profile_error_line = (
-        "Profile errors: " + str(error_metadata["profile_error_label"])
-        if fit_kwargs.get("calculate_errors", True)
-        else "Profile errors: disabled"
-    )
-    text_lines = [
-        f"Adopted model: {adopted_key}",
-        f"Reason: {adopted_reason}",
-        f"Ranking metric: {effective_metric}",
-        *([f"Reference model: {reference_model}"] if reference_model else []),
-        profile_error_line,
-        f"Profile error delta statistic: {error_metadata['error_delta_stat']:g}",
-        "",
-        "key statistic/dof k AIC AICc BIC delta weight",
-    ]
-    for key in ranking:
-        item = metrics[key]
-        text_lines.append(
-            f"{key} {item.statistic:.6g}/{item.dof} {item.free_parameters} "
-            f"{item.aic:.6g} {item.aicc if item.aicc is not None else 'N/A'} "
-            f"{item.bic:.6g} {item.delta:.6g} {item.akaike_weight:.6g}"
-        )
-    if failures:
-        text_lines.extend(["", "Failed candidates:"])
-        text_lines.extend(f"{key}: {value}" for key, value in failures.items())
-    if warning_messages:
-        text_lines.extend(["", "Warnings:", *warning_messages])
-    text_path.write_text("\n".join(text_lines) + "\n", encoding="utf-8")
+    payload = comparison.to_dict()
+    json_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8")
+    profile = {**error_metadata, "calculate_errors": fit_kwargs.get("calculate_errors", True)}
+    text_path.write_text(render_model_comparison(payload, profile=profile) + "\n", encoding="utf-8")
     return comparison
 
 

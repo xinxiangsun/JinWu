@@ -101,6 +101,7 @@ class XRayModelComparisonResult:
                     "delta_bic": value.delta_bic,
                     "akaike_weight": value.akaike_weight,
                     "ranking_metric": value.ranking_metric,
+                    **({"logz": value.logz, "logzerr": value.logzerr} if value.logz is not None else {}),
                 }
                 for key, value in self.metrics.items()
             },
@@ -309,7 +310,8 @@ def _compact_xray_fit(result: Mapping[str, Any]) -> dict[str, Any]:
         "channel_count_definition", "information_criterion_kind", "shape_status",
         "effective_statistic_verified", "poisson_flags", "free_parameter_count_definition",
         "effective_statistics_per_spectrum", "effective_statistic_definition",
-        "noticed_energy_ranges", "fit_convergence_warnings", "conversion",
+        "best_fit", "logz", "logzerr", "sampler", "backend",
+        "noticed_energy_ranges", "cflux_extrapolated_spectra", "fit_convergence_warnings", "conversion",
     )
     return {key: result.get(key) for key in keys if key in result}
 

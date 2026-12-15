@@ -50,7 +50,7 @@ from jinwu.workflows.products import (
     save_flux_curve,
     save_net_lightcurve,
 )
-from jinwu.instruments.ep_reports import render_observation_summary, render_wechat_fit_messages
+from jinwu.reporting import render_observation_summary, render_wechat_fit_messages, render_wxt_report
 from jinwu.integrations.xselect import (
     XSelectRunResult,
     build_effective_ds9_region,
@@ -1630,7 +1630,8 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
 
         from .. import fit_cache, fit_kwargs
         from jinwu import io, time
-        from jinwu.instruments import base as instrument_base, config, ep_reports
+        from jinwu.instruments import base as instrument_base, config
+        from jinwu.reporting import ep as ep_reports
         from jinwu.integrations import heasoft, heasoft_grouping, xselect
         from jinwu.integrations.xspec import session as xspec_session_module
         from jinwu.ogip import base, data
@@ -2931,6 +2932,7 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         }
         compact = {
             key: {
+                **({"best_fit": value["best_fit"]} if value.get("best_fit") else {}),
                 "statistics": value.get("statistics"),
                 "model": value.get("model"),
                 "parameters": value.get("parameters"),
@@ -2956,7 +2958,10 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
                 "shape_status": value.get("shape_status"),
                 "derived_parameters": value.get("derived_parameters"),
                 "requested_statistic": self.config.fitting.statistic,
-                "effective_statistic": value.get("effective_statistic", "wstat"),
+                "effective_statistic": value.get("effective_statistic"),
+                "effective_statistic_verified": value.get("effective_statistic_verified"),
+                "cflux_extrapolated_spectra": value.get("cflux_extrapolated_spectra"),
+                "fit_convergence_warnings": value.get("fit_convergence_warnings"),
             }
             for key, value in fit_results.items()
         }
@@ -3237,38 +3242,13 @@ class WXTPointingPipeline(InstrumentPipeline[WXTPointingInput, WXTPointingResult
         wechat_dir = report_dir / "wechat"
         wechat_dir.mkdir(parents=True, exist_ok=True)
         wechat_paths: dict[str, str] = {}
-        candidate_blocks: list[str] = []
-        adopted_blocks: list[str] = []
-        comparisons = summary_payload.get("model_comparisons") or {}
         for message_key, message in wechat_messages.items():
-            label, candidate_key = message_key.split("__", 1)
-            selected = str((comparisons.get(label) or {}).get("adopted_key") or "")
-            if not selected:
-                selected = str((fits.get(label) or {}).get("model_key") or "")
-            if label == "event":
-                status = "无拟合"
-            else:
-                status = "自动采用" if candidate_key == selected else "候选对比"
-            interval_name = str(
-                (fit_intervals.get(label) or {}).get("display_name")
-                or ("未生成能谱拟合" if label == "event" else label)
-            )
             safe_key = _safe_token(message_key)
             message_path = wechat_dir / f"{safe_key}_zh.txt"
             message_path.write_text(message + "\n", encoding="utf-8")
             wechat_paths[message_key] = str(message_path)
-            block = f"【{interval_name} | {candidate_key} | {status}】\n{message}"
-            if label != "event" and candidate_key == selected:
-                adopted_blocks.append(block)
-            else:
-                candidate_blocks.append(block)
 
-        summary_sections: list[str] = []
-        if candidate_blocks:
-            summary_sections.append("【候选模型对比】\n\n" + "\n\n".join(candidate_blocks))
-        if adopted_blocks:
-            summary_sections.append("【自动采用模型】\n\n" + "\n\n".join(adopted_blocks))
-        summary_text = "\n\n".join(summary_sections)
+        summary_text = render_wxt_report(summary_payload)
         summary_txt = self.analysis_workspace / "report" / "summary_zh.txt"
         summary_txt.write_text(summary_text + "\n", encoding="utf-8")
         summary_payload["outputs"]["summary_detail_zh"] = str(detail_txt)

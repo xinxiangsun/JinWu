@@ -35,6 +35,8 @@ import matplotlib as mpl
 from matplotlib.axes import Axes
 from matplotlib.transforms import Bbox
 
+from jinwu.reporting import format_parameter, needs_sci
+
 __all__ = [
     "PALETTE",
     "SERIES_COLORS",
@@ -43,6 +45,10 @@ __all__ = [
     "get_style",
     "series_style",
     "corner_kwargs",
+    "place_legend",
+    "fit_panel_aspect",
+    "set_plot_title",
+    "titles_enabled",
     "paper_style",
     "paper_figsize",
     "resolve_layout",
@@ -133,7 +139,11 @@ _STYLE_APPLIED = False
 _PAPER_STYLE_DEPTH = 0
 _PAPER_PARAMS = None
 _PAPER_LAYOUT = None  # Unscaled width, optional height, columns and render_scale.
-_BBOX_DEFAULT = Ellipsis  # Stable when a caller retains save_figure across reloads.
+_BBOX_DEFAULT = Ellipsis  # Distinguish an omitted argument from an explicit full canvas.
+# Match the margins left by constrained layout (about 3 pt). An independent
+# 0.1 in savefig pad would shrink a full-column AASTeX figure at insertion.
+_EDGE_PAD = mpl.rcParamsDefault["figure.constrained_layout.w_pad"]
+_AAS_WIDTHS = ((7.1 - 0.3125 - 6 / 72.27) / 2, 7.1)
 
 
 def get_style() -> dict:
@@ -163,6 +173,17 @@ def series_style(index: int) -> dict:
     }
 
 
+def _overlay_style(index: int) -> dict:
+    """Offset shapes and dashes on color reuse in a single plot."""
+    style = series_style(index)
+    cycle, position = divmod(index, len(SERIES_COLORS))
+    if cycle:
+        alternate = series_style(position + cycle)
+        style["linestyle"] = alternate["linestyle"]
+        style["marker"] = ("^", "v", "<", ">", "p", "*")[position] if cycle % 2 else alternate["marker"]
+    return style
+
+
 def corner_kwargs(series: int = 0) -> dict:
     """Return independent visual kwargs for optional corner.py, without importing it.
 
@@ -181,7 +202,7 @@ def corner_kwargs(series: int = 0) -> dict:
         import matplotlib.pyplot as plt
 
         with style_context("dark"), paper_style(
-            template="aastex701", columns=2, height=5,
+            template="aastex702", columns=2, height=5,
         ):
             fig = plt.figure(layout="none")
             kwargs = corner_kwargs(series=1)
@@ -201,12 +222,14 @@ def corner_kwargs(series: int = 0) -> dict:
         "fontsize": FontProperties(size=mpl.rcParams["axes.titlesize"]).get_size_in_points(),
         "color": mpl.rcParams["text.color"],
     }
-    if _PAPER_LAYOUT is None and _CURRENT_STYLE in ("talk", "dark"):
+    presentation = _PAPER_LAYOUT is None and _CURRENT_STYLE in ("talk", "dark")
+    if presentation:
         # Corner leaves a small fixed top margin for the diagonal titles.
         title_kwargs["pad"] = 0.5 * mpl.rcParams["axes.titlepad"]
     return {
         "color": appearance["color"],
         "truth_color": _THEMES[_CURRENT_STYLE]["palette"]["reference"],
+        **({"max_n_ticks": 4} if presentation else {}),
         "plot_density": False, "fill_contours": False, "no_fill_contours": True,
         "label_kwargs": {
             "fontsize": FontProperties(size=mpl.rcParams["axes.labelsize"]).get_size_in_points(),
@@ -258,6 +281,7 @@ def _style_params(name: str = "paper") -> dict:
         "figure.dpi": 110,
         "savefig.dpi": 300,
         "savefig.bbox": "tight",
+        "savefig.pad_inches": _EDGE_PAD,
         "figure.facecolor": face,
         "axes.facecolor": face,
         "savefig.facecolor": "auto",
@@ -338,20 +362,37 @@ def apply_style(name: str | None = None) -> None:
     _STYLE_APPLIED = True
 
 
+def _padding(value: float) -> float:
+    if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value) or value < 0:
+        raise ValueError("pad_inches must be finite and nonnegative")
+    return float(value)
+
+
+def _crop_mode(value):
+    if value is not None and (not isinstance(value, str) or value != "tight"):
+        raise ValueError("bbox_inches must be 'tight' or None")
+    return value
+
+
 @contextmanager
-def style_context(name: str | None = None):
+def style_context(name: str | None = None, *, bbox_inches=_BBOX_DEFAULT, pad_inches=None):
     """Temporarily select a theme, restoring rcParams and paper state on exit.
 
     ``None`` initializes locally only if needed; otherwise callers' rcParams
     are preserved, including for OO Figure/Agg jobs. Nested contexts and errors
     restore all style state. Like rc_context, this is process-global and does
-    not switch or restore the backend.
+    not switch or restore the backend. Set bbox_inches=None for a fixed canvas
+    or 'tight' for content cropping. pad_inches is in export inches here.
     """
     global _STYLE_APPLIED, _CURRENT_STYLE, _PAPER_STYLE_DEPTH, _PAPER_PARAMS, _PAPER_LAYOUT
     previous = (_STYLE_APPLIED, _CURRENT_STYLE, _PAPER_STYLE_DEPTH, _PAPER_PARAMS, _PAPER_LAYOUT)
     with mpl.rc_context():
         try:
             apply_style(name)
+            if bbox_inches is not _BBOX_DEFAULT:
+                mpl.rcParams["savefig.bbox"] = _crop_mode(bbox_inches)
+            if pad_inches is not None:
+                mpl.rcParams["savefig.pad_inches"] = _padding(pad_inches)
             yield
         finally:
             (_STYLE_APPLIED, _CURRENT_STYLE, _PAPER_STYLE_DEPTH,
@@ -363,6 +404,8 @@ def paper_style(
     *, height: float | None = None, width: float | None = None, template: str | None = None,
     columns: int = 1, font_size: float | None = None,
     font_family: str | None = None, render_scale: float = 1.0,
+    bbox_inches: str | None = "tight", pad_inches: float | None = None,
+    panel_aspect: float | None = None, show_titles: bool = False,
 ):
     """论文图局部排版 / Style new figures for a known final insertion size.
 
@@ -371,11 +414,11 @@ def paper_style(
     height, width : float
         Final height/width in inches, before render_scale. With height=None,
         resolve_layout selects height per figure; rcParams supplies only the
-        single-panel fallback (2.6 / 3.3 inches for columns=1 / 2). Native
+        single-panel fallback. Native
         Matplotlib and legacy paper_figsize do not infer panel structure.
         Width is required without a template and overrides template widths.
     template : str
-        Only AASTeX 7.0.1 (2025/05/09), pdfLaTeX, twocolumn with no geometry or
+        'aastex702' or 'aastex701', pdfLaTeX, twocolumn with no geometry or
         font overrides. Derived widths are (7.1-.3125-6/72.27)/2 and 7.1 inches;
         the default body size is 10 TeX pt. Other manuscripts require measured
         dimensions/fonts. See https://journals.aas.org/aastex-package-for-manuscript-preparation/.
@@ -390,8 +433,9 @@ def paper_style(
         or 10 for an already enabled usetex path, avoiding double conversion.
         Neither text.usetex nor the user's LaTeX preamble is changed.
     font_family : str
-        Native template default: bundled cmr10 with CM mathtext; legacy numeric
-        calls: Times New Roman with STIX. Explicit font names win. Missing fonts
+        Native templates prefer a registered Latin Modern Roman or CMU Serif,
+        then bundled STIXGeneral with Computer Modern mathtext. Legacy numeric
+        calls use Times New Roman with STIX. Explicit font names win. Missing fonts
         warn with the selected fallback; DejaVu Serif and installed CJK fonts
         cover other glyphs. Native rendering is not pixel-identical to TeX.
     render_scale : float
@@ -401,6 +445,22 @@ def paper_style(
         annotation arrow mutation size follows fontsize. Fractional layout and
         font-relative legend spacing, or dashes already scaled by linewidth, do
         not scale again. Nested scales start from unscaled defaults.
+    bbox_inches : {'tight', None}
+        Crop to visible content, including outlying labels and legends (default).
+        Use None to keep the exact canvas size, e.g. for registered image sets.
+    pad_inches : float, optional
+        Nonnegative border around cropped content in final inches. Defaults to
+        the outer constrained-layout padding (about 3 pt), scaled once for export.
+    panel_aspect : float, optional
+        Target width / height of the main data Axes, excluding decorations.
+        The same target applies to one- and two-column automatic figures.
+        Explicit height or figsize takes priority. GridSpec row ratios are
+        retained. Native Matplotlib users can call fit_panel_aspect after
+        adding labels, colorbars and legends.
+    show_titles : bool
+        Include JinWu figure and panel titles. Defaults to False because a
+        manuscript provides its own caption. Does not hide artist labels,
+        status annotations or titles added directly by the caller.
 
     Notes
     -----
@@ -411,40 +471,50 @@ def paper_style(
     explicit artist sizes and arrowprops (e.g. shrinkA/B) remain export points,
     and callers must compensate those themselves.
 
-    save_figure defaults to PNG at 300 dpi and bbox_inches=None here, retaining
-    the full physical canvas. Explicit cropping, changed canvas dimensions or
-    fonts can invalidate the equal-body-size intent. Increasing DPI alone does
-    not enlarge text. Prefer full-width includegraphics with columnwidth or
-    textwidth. AASTeX plotone defaults to .85*linewidth: pass that actual width,
-    not a full-column width, for such an insertion. Layout/font fidelity needs
-    validation in the final manuscript; a publisher may rescale it later.
+    The requested dimensions describe the working canvas. Cropping manual
+    layouts, fixed-aspect axes or external artists can change its exported
+    width. Check against the actual manuscript insertion width. AASTeX plotone
+    uses .85*linewidth by default. Increasing DPI alone does not enlarge text.
     """
     from matplotlib import font_manager
 
-    if template is not None and (not isinstance(template, str) or template != "aastex701"):
-        raise ValueError(f"Unknown paper template {template!r}; choose 'aastex701' or None")
+    if template is not None and (not isinstance(template, str) or template not in ("aastex701", "aastex702")):
+        raise ValueError(f"Unknown paper template {template!r}; choose 'aastex702', 'aastex701' or None")
     if isinstance(columns, bool) or not isinstance(columns, Integral) or columns not in (1, 2):
         raise ValueError("columns must be the integer 1 or 2 within a twocolumn manuscript")
-    if template == "aastex701":
+    if not isinstance(show_titles, bool):
+        raise ValueError("show_titles must be a boolean")
+    template_width = width is None and template is not None
+    if template:
         if width is None:
-            # aastex701.cls v7.0.1: textwidth 7.1in; columnsep .3125in + 6 TeX pt.
-            width = (7.1 - 0.3125 - 6 / 72.27) / 2 if columns == 1 else 7.1
+            # Measured with both AASTeX classes in the twocolumn body.
+            width = _AAS_WIDTHS[columns - 1]
         if font_size is None:
             font_size = 10 if mpl.rcParams["text.usetex"] else 10 * 72 / 72.27
     if font_size is None:
         font_size = 10
     if font_family is None:
-        font_family = "cmr10" if template else "Times New Roman"
-    rc_height = (2.6 if columns == 1 else 3.3) if height is None else height
-    for key, value in (("width", width), ("height", rc_height),
+        if template and not mpl.rcParams["text.usetex"]:
+            # Matplotlib's cmr10 has a TeX encoding. In literal Unicode text
+            # it draws e.g. ° and ± as the ligatures "fl" and "ffi".
+            available = {font.name for font in font_manager.fontManager.ttflist}
+            font_family = next((name for name in ("Latin Modern Roman", "CMU Serif")
+                                if name in available), "STIXGeneral")
+        else:
+            font_family = "cmr10" if template else "Times New Roman"
+    for key, value in (("width", width), ("height", height), ("panel_aspect", panel_aspect),
                        ("font_size", font_size), ("render_scale", render_scale)):
+        if key in ("height", "panel_aspect") and value is None:
+            continue
         if isinstance(value, bool) or not isinstance(value, Real) or not isfinite(value) or value <= 0:
             raise ValueError(f"{key} must be finite and positive")
+    rc_height = _paper_height(("grid", 1, 1), width, columns) if height is None else height
     if not all(isfinite(value * render_scale) and value * render_scale > 0
                for value in (width, rc_height, font_size)):
         raise ValueError("scaled dimensions and font_size must be finite and positive")
     if not isinstance(font_family, str) or not font_family.strip():
         raise ValueError("font_family must be a nonempty font name")
+    pad = _EDGE_PAD if pad_inches is None else _padding(pad_inches)
     try:
         font_path = font_manager.findfont(
             font_manager.FontProperties(family=font_family), fallback_to_default=False,
@@ -478,10 +548,10 @@ def paper_style(
         "axes.labelpad": 3 * scale, "axes.titlepad": 8 * scale,
         "patch.linewidth": scale, "grid.linewidth": 0.6 * scale,
         "hatch.linewidth": scale,
-        "savefig.pad_inches": mpl.rcParamsDefault["savefig.pad_inches"] * render_scale,
+        "savefig.pad_inches": _padding(pad * render_scale),
         "figure.constrained_layout.w_pad": mpl.rcParamsDefault["figure.constrained_layout.w_pad"] * render_scale,
         "figure.constrained_layout.h_pad": mpl.rcParamsDefault["figure.constrained_layout.h_pad"] * render_scale,
-        "savefig.bbox": None, "pdf.fonttype": 42, "ps.fonttype": 42,
+        "savefig.bbox": _crop_mode(bbox_inches), "pdf.fonttype": 42, "ps.fonttype": 42,
     }
     # Boxplot artists use their own rc sizes; start unscaled even when nested.
     for key in (
@@ -502,10 +572,29 @@ def paper_style(
     with style_context():
         mpl.rcParams.update(params)
         _PAPER_PARAMS = params
-        _PAPER_LAYOUT = {"width": width, "height": height,
-                         "columns": columns, "render_scale": render_scale}
+        _PAPER_LAYOUT = {"width": width, "height": height, "columns": columns,
+                         "render_scale": render_scale, "panel_aspect": panel_aspect,
+                         "template_width": template_width, "show_titles": show_titles}
         _PAPER_STYLE_DEPTH += 1
         yield
+
+
+def titles_enabled() -> bool:
+    """Whether to request a title, including from a third-party plotter."""
+    return _PAPER_LAYOUT is None or _PAPER_LAYOUT["show_titles"]
+
+
+def set_plot_title(target, title: str, **kwargs):
+    """Add a JinWu title to an Axes or Figure unless the paper caption replaces it.
+
+    Returns the Matplotlib Text or None if omitted. Direct Matplotlib calls and
+    pre-existing titles on caller-owned axes are unaffected.
+    """
+    if not titles_enabled():
+        return None
+    if isinstance(target, Axes):
+        return target.set_title(title, **kwargs)
+    return target.suptitle(title, **kwargs)
 
 
 def paper_figsize(
@@ -525,22 +614,25 @@ def paper_figsize(
     return default
 
 
-# Standard outer sizes for representative scientific content.
+# Base canvases for the panels and axis decorations, before external legends.
 # Grid/stack share the ordinary grid entries; semantic panels stay distinct.
 _SCREEN_LAYOUTS = {
-    ("grid", 1, 1): ((8, 4.8), (12, 6.5)),
-    ("grid", 2, 1): ((8, 6.4), (12, 6.5)),
-    ("grid", 3, 1): ((8, 8.0), (12, 6.5)),
+    ("grid", 1, 1): ((8, 4.8), (10.5, 6.5)),
+    ("grid", 2, 1): ((8, 6.4), (9, 6.5)),
+    ("grid", 3, 1): ((8, 8.0), (8, 6.5)),
     ("grid", 4, 1): ((8, 9.6), None),
     ("grid", 1, 2): ((10, 4.8), (12, 5.0)),
     ("grid", 2, 2): ((10, 8.0), (12, 6.5)),
     ("grid", 3, 2): ((10, 11.2), None),
-    ("residual", 2, 1): ((8, 6.0), (12, 6.5)),
-    ("spectrum", 2, 1): ((8, 6.0), (12, 6.5)),
-    ("spectrum", 3, 1): ((8, 8.0), (12, 6.5)),
-    ("txx", 2, 1): ((8, 6.0), (12, 6.5)),
-    ("txx", 3, 1): ((8, 8.0), (12, 6.5)),
-    ("evolution", 3, 1): ((8, 8.0), (12, 6.5)),
+    ("image", 1, 1): ((5, 5), (6.5, 6.5)),
+    ("image", 1, 2): ((11.2, 5), (12, 5.8)),
+    ("image", 2, 1): ((5, 10), None),
+    ("residual", 2, 1): ((8, 6.0), (10, 6.5)),
+    ("spectrum", 2, 1): ((8, 6.0), (10, 6.5)),
+    ("spectrum", 3, 1): ((8, 8.0), (8, 6.5)),
+    ("txx", 2, 1): ((8, 6.0), (10, 6.5)),
+    ("txx", 3, 1): ((8, 8.0), (8, 6.5)),
+    ("evolution", 3, 1): ((8, 8.0), (10, 6.5)),
     ("corner", 2, 2): ((6, 6), (6.5, 6.5)),
     ("corner", 3, 3): ((8, 8), (6.5, 6.5)),
     ("corner", 4, 4): ((10, 10), None),
@@ -548,20 +640,91 @@ _SCREEN_LAYOUTS = {
 
 
 _PAPER_HEIGHTS = {
-    ("grid", 1, 1): (2.6, 3.3),
-    ("grid", 2, 1): (4.1, 4.6),
-    ("grid", 3, 1): (5.6, 6.0),
-    ("grid", 4, 1): (7.1, 7.4),
-    ("grid", 1, 2): (None, 3.3),
+    ("grid", 1, 1): (2.6, 4.3),
+    ("grid", 2, 1): (4.1, 5.8),
+    ("grid", 3, 1): (5.6, 6.9),
+    ("grid", 4, 1): (7.1, 7.8),
+    ("grid", 1, 2): (None, 2.7),
     ("grid", 2, 2): (None, 5.8),
     ("grid", 3, 2): (None, 7.8),
-    ("residual", 2, 1): (3.4, 4.0),
-    ("spectrum", 2, 1): (3.8, 4.4),
-    ("spectrum", 3, 1): (5.4, 5.8),
-    ("txx", 2, 1): (3.5, 4.0),
-    ("txx", 3, 1): (5.6, 6.0),
-    ("evolution", 3, 1): (5.6, 6.0),
+    ("residual", 2, 1): (3.4, 5.0),
+    ("spectrum", 2, 1): (3.8, 5.3),
+    ("spectrum", 3, 1): (5.4, 6.8),
+    ("txx", 2, 1): (3.1, 4.8),
+    ("txx", 3, 1): (5.6, 6.7),
+    ("evolution", 3, 1): (5.6, 6.7),
 }
+
+
+def _paper_height(key, width, columns):
+    """Interpolate between measured column widths for partial-width figures."""
+    heights = _PAPER_HEIGHTS.get(key, (None, None))
+    if None in heights:
+        return heights[columns - 1]
+    return float(np.interp(width, _AAS_WIDTHS, heights))
+
+
+def fit_panel_aspect(ax: Axes, *, figsize=None, min_height: float = 0) -> None:
+    """Fit an automatic paper canvas to the main data panel after decoration.
+
+    Call once on the main Axes of a newly created constrained layout. The
+    measured plotting rectangle excludes tick labels, titles, marginal axes
+    and external legends. Only the physical canvas changes. Existing explicit
+    sizes (pass the original figsize argument), fixed-aspect axes and manual
+    layouts are left alone. Width / height defaults to 1.7 for ordinary plots,
+    2 for two stacked rows and 2.2 for taller stacks. min_height is the
+    minimum main plotting height in export inches for categorical tick rows.
+    """
+    if isinstance(min_height, bool) or not isinstance(min_height, Real) or not isfinite(min_height) or min_height < 0:
+        raise ValueError("min_height must be finite and nonnegative")
+    paper = _PAPER_LAYOUT
+    fig = ax.figure
+    if (paper is None or figsize is not None or paper["height"] is not None
+            or mpl.rcParams["savefig.bbox"] is None or not fig.get_constrained_layout()
+            or ax.get_aspect() != "auto" or ax.get_box_aspect() is not None):
+        return
+    spec = ax.get_subplotspec()
+    if spec is None:
+        return
+    grid = spec.get_gridspec()
+    ratios = np.asarray(grid.get_height_ratios(), dtype=float)
+    # A diagnostic strip can come before the main plot. Use the tallest row
+    # as the reference while retaining the supplied order and height ratios.
+    row_ratio = ratios[spec.rowspan].sum()
+    main_ratio = max(row_ratio, ratios.max())
+    rows = ratios.sum() / main_ratio
+    cols = grid.ncols / len(spec.colspan)
+    aspect = paper["panel_aspect"] or (1.7 if rows <= 1.5 * cols else 2.0 if rows <= 2 else 2.2)
+    # A first pass measures real decorations. A second corrects for changes in
+    # tick locators and the fractional spacing between panels after resizing.
+    if grid.nrows > 4 or grid.ncols > 2:
+        return  # The caller already chose an explicit nonstandard fallback.
+    for _ in range(3):
+        fig.draw_without_rendering()
+        w, h = ax.get_window_extent().size / fig.dpi
+        width, height = fig.get_size_inches()
+        target_height = height + (max(w / aspect, min_height) - h * main_ratio / row_ratio) * rows
+        if not isfinite(target_height) or target_height <= 0:
+            raise ValueError("panel_aspect leaves no usable plotting area")
+        # AASTeX has about 9.1 in of body height. Keep room for a caption.
+        # A tall stack can use part of the spanning width at its native scale.
+        target_width = width
+        limit = 8 * paper["render_scale"]
+        if paper["template_width"] and target_height > limit:
+            if paper["columns"] == 2:
+                target_width -= (target_height - limit) * aspect * cols / rows
+                margin = 2 * fig.get_layout_engine().get()["w_pad"]
+                min_width = max([_AAS_WIDTHS[0] * paper["render_scale"],
+                                 *(leg.get_window_extent().width / fig.dpi + margin for leg in fig.legends)])
+                target_width = min(width, max(target_width, min_width))
+            if target_height - (width - target_width) * rows / (cols * aspect) > limit * 1.05:
+                warnings.warn("The requested aspect does not fit on the AASTeX page. "
+                              "Consider a grid, splitting the figure, or an explicit height.",
+                              UserWarning, stacklevel=2)
+            target_height = limit
+        if abs(target_height - height) < .005 * height and abs(target_width - width) < .005 * width:
+            break
+        fig.set_size_inches(target_width, target_height)
 
 
 def _positive_layout_values(values, count, name):
@@ -581,6 +744,16 @@ def _positive_layout_values(values, count, name):
     return values
 
 
+def _save_options() -> dict:
+    """Snapshot the export policy, including for figures saved after context exit."""
+    if not _STYLE_APPLIED:
+        return {"bbox_inches": "tight", "pad_inches": _EDGE_PAD}
+    bbox = mpl.rcParams["savefig.bbox"]
+    if bbox is None:
+        return {"bbox_inches": None}
+    return {"bbox_inches": bbox, "pad_inches": mpl.rcParams["savefig.pad_inches"]}
+
+
 def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
                    height_ratios=None, fallback=None) -> dict:
     """Resolve standard outer dimensions without creating figures or changing rc.
@@ -589,21 +762,22 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
     manuscript columns or a count inferred from existing axes. Callers must
     supply them for non-single layouts. Kinds: single (1x1), stack (Nx1),
     residual (2x1), spectrum (Nx1, N>=2), txx (2/3x1), evolution (3x1),
-    grid (any positive shape), corner (square parameter grid). Valid shapes
+    grid (any positive shape), image (square cells for sky or detector maps),
+    corner (square parameter grid). Valid shapes
     beyond table capacity remain available through explicit sizes/fallbacks.
 
     Priority: explicit figsize (export inches), fixed paper height, automatic
     paper table, then screen table (paper/mono daily, talk/dark presentation).
-    Paper table height uses the columns category, not a guessed width; corner
-    is square at the requested width. Paper dimensions multiply render_scale
+    Columns determine eligibility. Custom widths interpolate between the
+    standard heights where both exist. Corner uses a square canvas.
+    Paper dimensions multiply render_scale
     exactly once. No theme/font/backend initialization occurs here.
 
     Returns fresh ``figure_kwargs`` (figsize, layout='constrained', or 'none'
     for corner), ``gridspec_kw`` (only supplied, unscaled height_ratios), and
-    ``savefig_kwargs``. Paper and successful automatic table lookups preserve
-    the canvas via bbox_inches=None; nonpaper explicit/fallback sizes retain
-    legacy saving defaults via an empty dict. Caller overrides may be merged
-    last, including an explicit layout engine or bounding box.
+    ``savefig_kwargs`` for save_figure. Cropping is independent of the canvas
+    size and subplot shape. Caller overrides may be merged last, including
+    an explicit layout engine or bounding box.
 
     Unsupported automatic requests raise ValueError unless fallback=(W,H) is
     supplied. Fallback warns and uses that legacy size on screen; auto paper
@@ -611,7 +785,7 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
     Readability at these sizes depends on the amount of text and data shown.
     All dimensions, ratios and structures are validated even when overridden.
     """
-    kinds = ("single", "stack", "residual", "spectrum", "txx", "evolution", "grid", "corner")
+    kinds = ("single", "stack", "residual", "spectrum", "txx", "evolution", "grid", "image", "corner")
     if not isinstance(kind, str) or kind not in kinds:
         raise ValueError(f"Unknown layout kind {kind!r}; choose from {kinds}")
     for name, value in (("nrows", nrows), ("ncols", ncols)):
@@ -625,6 +799,7 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
         "txx": nrows in (2, 3) and ncols == 1,
         "evolution": nrows == 3 and ncols == 1,
         "grid": True,
+        "image": True,
         "corner": nrows == ncols,
     }[kind]
     if not valid_shape:
@@ -638,7 +813,6 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
         gridspec_kw["height_ratios"] = list(
             _positive_layout_values(height_ratios, nrows, "height_ratios"))
     key = ("grid" if kind in ("single", "stack") else kind, nrows, ncols)
-    used_fallback = False
     if figsize is not None:
         size = tuple(figsize)
     else:
@@ -649,8 +823,10 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
             if height is None:
                 if kind == "corner":
                     height = width if nrows in ((2,) if columns == 1 else (2, 3, 4)) else None
+                elif kind == "image":
+                    height = width * nrows / ncols
                 else:
-                    height = _PAPER_HEIGHTS.get(key, (None, None))[columns - 1]
+                    height = _paper_height(key, width, columns)
             size = (width, height) if height is not None else None
         else:
             size = _SCREEN_LAYOUTS.get(key, (None, None))[int(_CURRENT_STYLE in ("talk", "dark"))]
@@ -666,7 +842,6 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
                           "and may exceed the page or presentation area.", UserWarning, stacklevel=2)
             size = ((_PAPER_LAYOUT["width"], fallback[1]) if _PAPER_LAYOUT is not None
                     else tuple(fallback))
-            used_fallback = True
         if _PAPER_LAYOUT is not None:
             scale = _PAPER_LAYOUT["render_scale"]
             size = tuple(value * scale for value in size)
@@ -675,9 +850,7 @@ def resolve_layout(kind="single", *, nrows=1, ncols=1, figsize=None,
         "figure_kwargs": {"figsize": size,
                           "layout": "none" if kind == "corner" else "constrained"},
         "gridspec_kw": gridspec_kw,
-        "savefig_kwargs": ({"bbox_inches": None}
-                           if _PAPER_LAYOUT is not None or (figsize is None and not used_fallback)
-                           else {}),
+        "savefig_kwargs": _save_options(),
     }
 
 
@@ -688,54 +861,245 @@ def save_figure(
     dpi: int = 300,
     *,
     bbox_inches: str | Bbox | None | object = _BBOX_DEFAULT,
+    pad_inches: float | None = None,
+    bbox_extra_artists: Sequence | None = None,
 ) -> dict[str, Path]:
-    """把 figure 保存为一种或多种格式，返回 ``{格式: 路径}``。
-
-    这是全库唯一的图片保存入口：统一 dpi、统一 bbox 处理，
-    替代原先 savefig(dpi=150)/savefig(density=300) 等各自为政的调用。
+    """按内容裁边并导出图片，返回 ``{格式: 路径}``。
 
     Save fig in one or more formats and return {normalized_format: Path}.
     base's final suffix is replaced; create parent directories and allow
-    Matplotlib to overwrite existing files. Outside :func:`paper_style` the
-    default is a tight bounding box; inside it the default preserves the
-    physical canvas size. An explicit ``bbox_inches`` always wins.
-    This does not close the figure or apply_style(). Invalid formats/I/O errors
-    propagate. dpi primarily controls raster output; vector formats keep vectors.
-    base 的末尾扩展名会被替换；创建父目录、允许覆盖既有图，不关闭 figure。
-    dpi 主要控制栅格化输出；格式或 I/O 错误向上传递。
-    默认在 paper_style 外裁边、在其内保留画布物理尺寸；显式 bbox_inches 优先。
-    保留画布时需在保存前安排边距，避免裁切标签。
+    Matplotlib to overwrite existing files. Does not close or resize the figure.
+
+    The default follows the active style (tight crop with a small border).
+    An explicit bbox_inches always wins: 'tight' uses the output renderer,
+    None preserves the canvas exactly and a Bbox specifies an exact rectangle
+    in inches. pad_inches overrides the tight border in export inches, including
+    zero. bbox_extra_artists supplements the default artists, for example an
+    annotation excluded from layout. Visible out-of-layout legends are included
+    automatically. Fixed rectangles ignore padding and extra artists.
     """
     if isinstance(formats, str):
         formats = (formats,)
+    defaults = _save_options()
     if bbox_inches is _BBOX_DEFAULT:
-        bbox_inches = None if _PAPER_STYLE_DEPTH else "tight"
+        bbox_inches = defaults["bbox_inches"]
+    if not isinstance(bbox_inches, Bbox):
+        _crop_mode(bbox_inches)
+    options = {"bbox_inches": bbox_inches}
+    anchored = []
+    if bbox_inches == "tight":
+        options["pad_inches"] = (defaults.get("pad_inches", mpl.rcParams["savefig.pad_inches"])
+                                 if pad_inches is None else _padding(pad_inches))
+        # Matplotlib can collapse the long dimension of axis labels for layout.
+        # Include their full extents at *export* DPI. Passing extras replaces
+        # the defaults, so retain the normal figure/axes decorations as well.
+        extra = list(bbox_extra_artists) if bbox_extra_artists is not None else []
+        legends = list(fig.legends)
+        anchored = [leg for leg in legends if leg.get_visible() and leg.get_bbox_to_anchor() is fig.bbox]
+        for ax in fig.axes:
+            if not ax.get_visible():
+                continue
+            if ax.axison:
+                extra.extend(axis.label for axis in (ax.xaxis, ax.yaxis)
+                             if axis.get_visible() and axis.label.get_visible() and axis.label.get_text())
+            if ax.get_legend() is not None:
+                legends.append(ax.get_legend())
+            extra.extend(t.get_bbox_patch() for t in ax.texts
+                         if t.get_visible() and t.get_in_layout() and t.get_bbox_patch() is not None)
+        extra.extend(leg for leg in legends if leg.get_visible() and not leg.get_in_layout())
+        if extra:
+            artists = [a for a in fig.get_default_bbox_extra_artists() if not isinstance(a, Axes)]
+            options["bbox_extra_artists"] = [*artists, *extra]
+    def anchor_after_layout(event):
+        # Default figure legends track fig.bbox, which is replaced by the
+        # crop. Keep their measured position, including for custom padding.
+        # Earlier anchoring would disable constrained layout's legend space.
+        if event.canvas.is_saving():
+            for leg in anchored:
+                leg.set_bbox_to_anchor((0, 0, 1, 1), transform=fig.transFigure)
+
     base = Path(base)
     base.parent.mkdir(parents=True, exist_ok=True)
     outputs: dict[str, Path] = {}
     for fmt in formats:
         fmt = fmt.lstrip(".").lower()
         path = base.with_suffix(f".{fmt}")
-        with mpl.rc_context({"savefig.bbox": None}):
-            fig.savefig(path, dpi=dpi, bbox_inches=bbox_inches)
+        if anchored:
+            cid = fig.canvas.mpl_connect("draw_event", anchor_after_layout)
+        try:
+            with mpl.rc_context({"savefig.bbox": None}):
+                fig.savefig(path, dpi=dpi, **options)
+        finally:
+            if anchored:
+                fig.canvas.mpl_disconnect(cid)
+                for leg in anchored:
+                    leg.set_bbox_to_anchor(None)
         outputs[fmt] = path
     return outputs
 
 
-def _dedup_legend(ax: Axes, **kwargs) -> None:
-    """绘制去重后的图例（跳过 ``_nolegend_`` 与重复标签）。"""
-    handles, labels = ax.get_legend_handles_labels()
-    seen: set[str] = set()
-    h_show: list = []
-    l_show: list[str] = []
-    for handle, label in zip(handles, labels):
-        if label == "_nolegend_" or label in seen:
+def _small_legend(ax, handles, labels, *, ncols=3, **kwargs):
+    """Try a short panel key. Matplotlib's best location prefers the upper right on ties."""
+    if len(handles) > 3:
+        return None
+    kwargs.setdefault("loc", "best")
+    width_fraction = .75 if len(handles) == 1 else .6
+    for columns in (1, min(ncols, len(handles))):
+        legend = ax.legend(handles, labels, ncols=columns, **kwargs)
+        box = legend.get_window_extent()
+        if box.width <= width_fraction * ax.bbox.width and box.height <= .35 * ax.bbox.height:
+            return legend
+        legend.remove()
+        if min(ncols, len(handles)) == 1 or box.width > width_fraction * ax.bbox.width:
+            break
+    return None
+
+
+def _wrap_legend(legend, max_width):
+    """Reflow only oversized, single-column keys, at word or math boundaries."""
+    import re
+
+    labels = legend.get_texts()
+    width = legend.get_window_extent().width
+    room = max_width - width + max(text.get_window_extent().width for text in labels)
+    for text in labels:
+        if text.get_window_extent().width <= room:
             continue
-        seen.add(label)
-        h_show.append(handle)
-        l_show.append(label)
-    if h_show:
-        ax.legend(h_show, l_show, **kwargs)
+        lines = []
+        for line in text.get_text().split("\n"):
+            words = re.findall(r"(?:\$[^$]*\$|\S)+", line)
+            current = ""
+            for word in words:
+                candidate = f"{current} {word}" if current else word
+                text.set_text(candidate)
+                if current and text.get_window_extent().width > room:
+                    lines.append(current)
+                    current = word
+                else:
+                    current = candidate
+            lines.append(current)
+        text.set_text("\n".join(lines))
+    if legend.get_window_extent().width > max_width:
+        warnings.warn("An unbreakable legend entry exceeds the available width. "
+                      "Use a shorter label or a wider figure.", UserWarning, stacklevel=3)
+
+
+def place_legend(target, handles=None, labels=None, *, placement="auto", ncols=4,
+                 grow=True, **kwargs):
+    """Place a measured legend on an Axes or outside a Figure.
+
+    For an Axes, auto keeps a small key inside. Four or more entries, or a
+    key too large for that panel, use figure space. A Figure always requests
+    a shared external legend. Pass explicit handles and labels for a combined
+    key. The placement can also be 'inside', 'bottom' or 'right'. The loc
+    keyword controls only an inside key. ncols limits the number of columns.
+
+    With constrained layout, grow=True adds the measured space in inches,
+    preserving the data area. Fixed paper heights and bbox_inches=None reserve
+    space within the canvas. Pass grow=False for existing axes or an explicit
+    figsize. Returns a Matplotlib Legend, or None if there are no entries.
+    """
+    if placement not in ("auto", "inside", "bottom", "right"):
+        raise ValueError("placement must be 'auto', 'inside', 'bottom' or 'right'")
+    if isinstance(ncols, bool) or not isinstance(ncols, Integral) or ncols < 1:
+        raise ValueError("ncols must be a positive integer")
+    ax = target if isinstance(target, Axes) else None
+    fig = ax.figure if ax is not None else target
+    if handles is None:
+        pairs = [pair for panel in ([ax] if ax is not None else fig.axes)
+                 for pair in zip(*panel.get_legend_handles_labels())]
+        handles = [handle for handle, _ in pairs]
+        if labels is None:
+            labels = [label for _, label in pairs]
+    handles = list(handles)
+    if not handles:
+        return None
+    labels = [handle.get_label() for handle in handles] if labels is None else list(labels)
+    if len(handles) != len(labels):
+        raise ValueError("handles and labels must have the same length")
+    if placement == "inside":
+        if ax is None:
+            raise ValueError("An inside legend needs an Axes")
+        kwargs.setdefault("loc", "upper right")
+        return ax.legend(handles, labels, **kwargs)
+    if ax is not None and placement == "auto":
+        legend = _small_legend(ax, handles, labels, ncols=ncols, **kwargs)
+        if legend is not None:
+            return legend
+    kwargs.pop("loc", None)
+
+    # Outside locations let constrained layout align the panels. Measure the
+    # actual handles and glyphs rather than guessing from the label lengths.
+    if ax is not None and ax.get_legend() is not None:
+        ax.get_legend().remove()
+    if not kwargs.get("frameon", mpl.rcParams["legend.frameon"]):
+        kwargs.setdefault("borderpad", 0)
+    kwargs.setdefault("columnspacing", 1.2)
+    kwargs.setdefault("handletextpad", .5)
+    crop = _save_options()["bbox_inches"] == "tight"
+    grow = (grow and crop
+            and (_PAPER_LAYOUT is None or _PAPER_LAYOUT["height"] is None))
+    engine = fig.get_layout_engine()
+    pads = engine.get() if fig.get_constrained_layout() else {}
+    w_pad = pads.get("w_pad", _EDGE_PAD)
+    h_pad = pads.get("h_pad", _EDGE_PAD)
+    # Shared-axis spectra reserve zero internal vertical padding. A larger
+    # legend inset there would collide with the energy-axis label.
+    from matplotlib.font_manager import FontProperties
+    font = FontProperties(size=kwargs.get("fontsize", mpl.rcParams["legend.fontsize"]))
+    kwargs.setdefault("borderaxespad", min(w_pad, h_pad) * 72 / font.get_size_in_points())
+    width, height = fig.get_size_inches()
+    # A short, explicitly sized stack can spare width more readily than height.
+    prefer_side = ((_PAPER_LAYOUT is None and _CURRENT_STYLE in ("talk", "dark"))
+                   or (not grow and width > 1.8 * height))
+    side = placement == "right" or (placement == "auto" and prefer_side)
+    # For manually positioned Axes there is no layout engine to reserve a
+    # strip. Anchor beyond the decorated plot and let the crop include it.
+    manual = not fig.get_constrained_layout() and crop
+    if manual:
+        fig.draw_without_rendering()
+        bounds = fig.get_tightbbox()
+    if side:
+        position = (dict(loc="center left", bbox_to_anchor=(bounds.x1 / width, .5)) if manual
+                    else dict(loc="outside right center"))
+        legend = fig.legend(handles, labels, **position, **kwargs)
+        box = legend.get_window_extent()
+        side = (placement == "right" or (box.height / fig.dpi + 2 * h_pad <= height
+                and box.width / fig.dpi + 2 * w_pad <= (.55 if grow else .35) * width))
+        if not side:
+            legend.remove()
+    if not side:
+        position = (dict(loc="upper center", bbox_to_anchor=(.5, bounds.y0 / height)) if manual
+                    else dict(loc="outside lower center"))
+        # At equal row count prefer a balanced key (e.g. six items in 3+3).
+        counts = range(1, min(ncols, len(handles)) + 1)
+        for count in sorted(counts, key=lambda n: (len(handles) + n - 1) // n):
+            legend = fig.legend(handles, labels, ncols=count, **position, **kwargs)
+            box = legend.get_window_extent()
+            if box.width / fig.dpi + 2 * w_pad <= width:
+                break
+            if count == 1:
+                _wrap_legend(legend, (width - 2 * w_pad) * fig.dpi)
+                box = legend.get_window_extent()
+                break
+            legend.remove()
+    if grow and fig.get_constrained_layout():
+        if side:
+            fig.set_figwidth(width + box.width / fig.dpi + 2 * w_pad)
+        else:
+            fig.set_figheight(height + box.height / fig.dpi + 2 * h_pad)
+    return legend
+
+
+def _share_ylabel(axes):
+    """Show an identical observable and unit once on a vertical stack."""
+    if len(axes) < 2:
+        return
+    label = axes[0].get_ylabel()
+    if label and all(ax.get_ylabel() == label for ax in axes):
+        axes[0].figure.supylabel(label)
+        for ax in axes:
+            ax.set_ylabel("")
 
 
 def set_log_axis(ax, axis: str, bounds, *, linthresh: float | None = None) -> None:
@@ -808,27 +1172,11 @@ def format_log_axis(ax, axis: str = "x") -> None:
     ax.figure.canvas.mpl_connect("draw_event", lambda _event: _apply())
 
 
-def needs_sci(x: float) -> bool:
-    """Return True when a label value is better shown with scientific notation."""
-    ax = abs(x)
-    if ax == 0 or not np.isfinite(ax):
-        return False
-    exponent = int(np.floor(np.log10(ax)))
-    return exponent <= -3 or exponent >= 4
-
-
 def format_math_label(name_math: str, val: float, lo: float | None, up: float | None) -> str:
-    """Format a Matplotlib mathtext value with optional asymmetric errors."""
-    use_sci = needs_sci(val)
+    """Format a Matplotlib mathtext value, omitting unavailable fit intervals."""
+    if not np.isfinite(val):
+        return f"${name_math} = {val:.3g}$"
+    error = None
     if lo is not None and up is not None and np.isfinite(lo) and np.isfinite(up) and (lo > 0 or up > 0):
-        if use_sci:
-            exponent = int(np.floor(np.log10(abs(val)))) if val != 0 else 0
-            scale = 10.0 ** exponent
-            value, upper, lower = val / scale, up / scale, lo / scale
-            return f"${name_math} = {value:.3g}^{{+{upper:.2g}}}_{{-{lower:.2g}}} \\times 10^{{{exponent}}}$"
-        return f"${name_math} = {val:.3g}^{{+{up:.2g}}}_{{-{lo:.2g}}}$"
-    if use_sci and val != 0:
-        exponent = int(np.floor(np.log10(abs(val))))
-        value = val / (10.0 ** exponent)
-        return f"${name_math} = {value:.3g} \\times 10^{{{exponent}}}$"
-    return f"${name_math} = {val:.3g}$"
+        error = (lo, up)
+    return format_parameter(name_math, val, error, fmt="md")

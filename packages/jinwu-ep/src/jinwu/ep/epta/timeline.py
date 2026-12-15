@@ -262,8 +262,13 @@ class DutyTimeline:
         settings = dict(correct_galactic_extinction=options.get("_correct_galactic_extinction", False))
         try:
             if revision := entry.get("science_revision"):
+                from ..reporting import _save_briefing, load_ta_report
+
                 parent = state["revisions"][revision - 1]
-                report = dict(self.report(parent), report=str(report_path))
+                saved = self.report(parent)
+                if "briefing" not in saved and saved.get("products"):
+                    saved = load_ta_report(self.root / parent["directory"] / "observation_result.json")
+                report = dict(saved, report=str(report_path))
                 if options.get("sky") != parent["config"].get("sky"):
                     from .sky import run_sky
 
@@ -271,6 +276,7 @@ class DutyTimeline:
                                                report.get("sky", {}), output, run_sky)
                 report["flux_density"] = save_flux_density(output, report["target"], report.get("evolution", {}),
                                                             optical, active_counterpart=active_counterpart, **settings)
+                _save_briefing(report, output, optical, active_counterpart)
             else:
                 duty = dict(root=self.root, batches=entry["batches"],
                             initial_batches=state["revisions"][0]["batches"],

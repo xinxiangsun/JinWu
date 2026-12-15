@@ -1,9 +1,9 @@
 {% set name = "jinwurs" %}
-{% set version = "0.5.4" %}
+{% set version = "0.5.5" %}
 
 package:
   name: {{ name|lower }}
-  version: "0.5.4"
+  version: "0.5.5"
 
 source:
   url: https://pypi.io/packages/source/{{ name[0] }}/{{ name }}/jinwurs-{{ version }}.tar.gz

@@ -9,10 +9,13 @@ import numpy as np
 from astropy.table import Table
 
 from jinwu.instruments import Catalog
+from jinwu.reporting import render_ta_report
 from jinwu.instruments.config import InstrumentConfig, WXT
 from jinwu.spectral.fit import fit_xray_models
 from jinwu.spectral.galactic import load_galactic_absorption_cache
-from jinwu.plotting.plotstyle import apply_style, resolve_layout, save_figure, series_style
+from jinwu.plotting.plotstyle import (
+    apply_style, fit_panel_aspect, resolve_layout, save_figure, series_style, set_plot_title,
+)
 from jinwu.workflows.products import collect_runtime_environment
 from jinwu.spectral.spectrum_prep import prepare_spectra
 from jinwu.time import Time
@@ -23,6 +26,7 @@ from ..wxt.pipeline import build_wxt_spectrum_manifest
 from ..constants import EP_FLUX_BAND_KEV
 from ..pipeline import EPInput, EPPipeline, EPProducts
 from ..fit_kwargs import model_fit_options
+from ..reporting import _prepared_briefing
 from ..fit_cache import candidate_fitter, prepare_wxt_cached
 from .cache import cache_wxt, run_fxt_epochs
 
@@ -48,6 +52,8 @@ class TAResult:
     products: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     sky: dict[str, Any] = field(default_factory=dict)
+    briefing: dict[str, Any] = field(default_factory=dict)
+    summary_zh: str = ""
 
 
 def combine_ta_flux_rows(rows: Sequence[Mapping[str, Any]], *, trigger_time_utc: str | None = None) -> list[dict[str, Any]]:
@@ -164,8 +170,10 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
         widths = [row["t_stop"] - row["t_start"] for row in rows]
         ax.set_xscale("symlog", linthresh=max(min(widths) / 2, 1.0))
     ax.set_yscale("log")
-    ax.set(xlabel="Time since T0 (s)", ylabel=r"Unabsorbed 0.5–4 keV flux (erg cm$^{-2}$ s$^{-1}$)", title=title)
+    set_plot_title(ax, title)
+    ax.set(xlabel="Time since T0 (s)", ylabel="Unabsorbed 0.5–4 keV flux\n" r"(erg cm$^{-2}$ s$^{-1}$)")
     ax.legend(frameon=False)
+    fit_panel_aspect(ax, figsize=figsize)
     products.update({f"plot_{key}": str(path) for key, path in save_figure(fig, output / "flux_curve", formats,
                                                                      **layout["savefig_kwargs"]).items()})
     plt.close(fig)
@@ -398,5 +406,10 @@ class PreparedTA:
             from .sky import run_sky
 
             result.sky = run_sky(self.sky, output / "sky")
-            write_json(report, payload)
+        result.briefing = _prepared_briefing(result, self.input)
+        result.summary_zh = render_ta_report(result)
+        summary = output / "summary_zh.txt"
+        summary.write_text(result.summary_zh + "\n", encoding="utf-8")
+        result.products["summary_zh"] = str(summary)
+        write_json(report, payload)
         return result

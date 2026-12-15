@@ -11,7 +11,10 @@ from sklearn.metrics import silhouette_score
 from sklearn.preprocessing import StandardScaler
 from mpl_toolkits.mplot3d import Axes3D  # noqa: F401 - ensure 3D projection is available
 
-from jinwu.plotting.plotstyle import apply_style, get_style, paper_figsize, resolve_layout, series_style
+from jinwu.plotting.plotstyle import (
+    apply_style, fit_panel_aspect, get_style, paper_figsize, place_legend, resolve_layout, series_style,
+    set_plot_title,
+)
 
 
 class ClusterAnalyzer:
@@ -84,7 +87,7 @@ class ClusterAnalyzer:
                  marker=style['marker'], linestyle=style['linestyle'])
         plt.xlabel('聚类数量 (k)')
         plt.ylabel('簇内误差平方和 (Inertia)')
-        plt.title('肘部法则 (Elbow Method)')
+        set_plot_title(plt.gca(), '肘部法则 (Elbow Method)')
         plt.grid(True)
 
         plt.subplot(1, 2, 2)
@@ -93,15 +96,16 @@ class ClusterAnalyzer:
                  marker=style['marker'], linestyle=style['linestyle'])
         plt.xlabel('聚类数量 (k)')
         plt.ylabel('轮廓系数 (Silhouette Score)')
-        plt.title('轮廓系数法')
+        set_plot_title(plt.gca(), '轮廓系数法')
         plt.grid(True)
 
-        plt.suptitle('寻找最佳聚类数量 (k) 的评估图')
+        set_plot_title(plt.gcf(), '寻找最佳聚类数量 (k) 的评估图')
         # 不再 plt.show()：figure 保留给调用方决定显示或保存
 
         best_k = k_values[int(np.argmax(sil_scores))]
         print(f"分析建议: 根据轮廓系数，最佳的 k 值可能是 {best_k} (得分最高)。")
         print("请结合肘部法则图中的'拐点'和轮廓系数图中的峰值，自行决定最终的 k 值。")
+        fit_panel_aspect(plt.gcf().axes[0], figsize=figsize)
         return best_k
 
     def fit_predict(self, n_clusters: int) -> pd.DataFrame:
@@ -159,12 +163,13 @@ class ClusterAnalyzer:
             c=palette['reference'], marker='X', label='聚类中心 (Centroids)'
         )
 
-        plt.title('多维数据聚类结果可视化 (PCA降维后)', color=palette['text'])
+        set_plot_title(plt.gca(), '多维数据聚类结果可视化 (PCA降维后)', color=palette['text'])
         plt.xlabel(f'主成分 1 (解释方差: {pca.explained_variance_ratio_[0]:.2%})')
         plt.ylabel(f'主成分 2 (解释方差: {pca.explained_variance_ratio_[1]:.2%})')
-        plt.legend(title='聚类标签')
+        place_legend(plt.gca(), title='聚类标签', grow=figsize is None)
         plt.grid(True)
         print("可视化完成。")
+        fit_panel_aspect(plt.gca(), figsize=figsize)
         return plt.gcf()
 
     # ====== 新增：PCA 与高维可视化辅助 ======
@@ -224,9 +229,10 @@ class ClusterAnalyzer:
         plt.xticks(range(1, n + 1))
         plt.xlabel('主成分序号')
         plt.ylabel('方差贡献率')
-        plt.title('PCA 碎石图')
-        plt.legend()
+        set_plot_title(plt.gca(), 'PCA 碎石图')
+        place_legend(plt.gca(), grow=figsize is None)
         plt.grid(True, alpha=0.3)
+        fit_panel_aspect(plt.gca(), figsize=figsize)
         return plt.gcf()
 
     def visualize_pca_biplot(self, top_features: int = 8, scale_arrows: float = 1.0, *, figsize=None):
@@ -249,7 +255,7 @@ class ClusterAnalyzer:
         palette = get_style()['palette']
         if self.labels is not None:
             sns.scatterplot(x=scores[:, 0], y=scores[:, 1], hue=self.labels, palette='hsv', alpha=0.7)
-            plt.legend(title='聚类标签')
+            place_legend(plt.gca(), title='聚类标签', grow=figsize is None)
         else:
             plt.scatter(scores[:, 0], scores[:, 1], alpha=0.7)
 
@@ -265,8 +271,9 @@ class ClusterAnalyzer:
 
         plt.xlabel(f'PC1 (方差贡献: {pca.explained_variance_ratio_[0]:.1%})')
         plt.ylabel(f'PC2 (方差贡献: {pca.explained_variance_ratio_[1]:.1%})')
-        plt.title('PCA Biplot（含特征载荷）')
+        set_plot_title(plt.gca(), 'PCA Biplot（含特征载荷）')
         plt.grid(True, alpha=0.3)
+        fit_panel_aspect(plt.gca(), figsize=figsize)
         return plt.gcf()
 
     def visualize_pairwise_top_features(self, top_k: int = 5) -> List[str]:
@@ -287,7 +294,7 @@ class ClusterAnalyzer:
             sns.pairplot(plot_df, hue='cluster', corner=True, diag_kind='hist', plot_kws={'alpha': 0.7})
         else:
             sns.pairplot(plot_df, corner=True, diag_kind='hist', plot_kws={'alpha': 0.7})
-        plt.suptitle('自动选择的高权重特征两两散点矩阵', y=1.02)
+        set_plot_title(plt.gcf(), '自动选择的高权重特征两两散点矩阵', y=1.02)
         return selected
 
     def visualize_clusters_3d(self):
@@ -321,7 +328,7 @@ class ClusterAnalyzer:
         ax.set_xlabel(f'PC1 ({pca.explained_variance_ratio_[0]:.1%})')
         ax.set_ylabel(f'PC2 ({pca.explained_variance_ratio_[1]:.1%})')
         ax.set_zlabel(f'PC3 ({pca.explained_variance_ratio_[2]:.1%})')
-        ax.set_title('PCA 三维可视化')
+        set_plot_title(ax, 'PCA 三维可视化')
         if not plt.rcParams['figure.constrained_layout.use']:
             plt.tight_layout()
         return plt.gcf()

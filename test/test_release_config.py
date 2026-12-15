@@ -109,6 +109,18 @@ def test_ep_release_rejects_core_without_daily_fit_api():
     assert "0.3.8" not in core_requirement.specifier  # FXT passes read_matrix to read_rmf.
 
 
+@pytest.mark.parametrize("extra", ["ep", "fermi", "gbm", "gw", "coordination"])
+def test_plotting_plugins_require_the_reporting_and_panel_layout_api(extra):
+    core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
+    plugin_req = Requirement(core["optional-dependencies"][extra][0])
+    path = ROOT / "packages" / plugin_req.name / "pyproject.toml"
+    plugin = tomllib.loads(path.read_text())["project"]
+    core_req = next(r for r in map(Requirement, plugin["dependencies"]) if r.name == "jinwu")
+    for version, requirement in ((core["version"], core_req), (plugin["version"], plugin_req)):
+        assert version in requirement.specifier
+        assert "0.5.4" not in requirement.specifier
+
+
 def _release_fixture(root: Path, version: str) -> None:
     for package in PACKAGES:
         path = root / "packages" / package / "pyproject.toml"

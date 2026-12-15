@@ -61,10 +61,34 @@ which case it freezes the model's initial column rather than estimating one.
     print(comparison.adopted_key, comparison.adopted_reason)
     print(comparison.to_dict()["ranking"])
 
-Every free parameter in the result carries an ``error_status`` field
-(``ok`` / ``uncomputed`` / ``boundary`` / ``failed``) plus the raw XSPEC
-status string; ``error_lo`` / ``error_hi`` are only attached when the profile
-interval is trustworthy.
+结果文字与模型比较
+~~~~~~~~~~~~~~~~~~
+
+``fit_prepared`` 返回的 ``result["text"]`` 与 ``*_fit.txt`` 来自
+:mod:`jinwu.reporting`。可在没有 PyXspec 会话时，用保存的拟合字典重建文字。
+完整命令输出只在传入原始日志时才能恢复。测量片段可用于 :ref:`epta-briefing`。
+
+.. code-block:: python
+
+    from jinwu.reporting import (
+        format_spectrum, render_xspec_summary, render_xspec_report,
+        render_xray_candidate, render_model_comparison,
+    )
+
+    print(render_xspec_summary(result))
+    print(render_xspec_report(result))
+    print(format_spectrum(comparison.adopted_fit, instrument="WXT", fmt="md"))
+    print(render_xray_candidate(comparison.adopted_fit))
+    print(render_model_comparison(comparison.to_dict()))
+
+统计量优先显示 ``effective_statistic``，并区分 XSPEC 请求的统计方法。
+自由参数的 ``error_lo`` 和 ``error_hi`` 是到最佳值的距离。
+只有整体误差扫描有效、逐参数 ``error_status="ok"`` 且两侧距离有效时
+才展示双侧区间。``boundary`` 记录即使有数值，也保留触边提示。
+``render_model_comparison`` 使用已有排序和权重，BXA 比较沿用证据表。
+BXA 的 ``best_fit`` 展示最大似然点，后验样本和边缘分布单独保留。
+若要摘要原始 BXA 结果，可传入 ``render_xspec_summary(bxa_result.best_fit)``。
+``render_upper_limit(result)`` 单独列出观测上限和探测灵敏度。
 
 Chain Analysis
 ~~~~~~~~~~~~~~

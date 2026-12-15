@@ -5,6 +5,9 @@ LastEditTime: 2025-11-07 12:41:26
 FilePath: /research/jinwu/src/jinwu/missions/fermi/gbm/gbm_observation.py
 '''
 from jinwu.time import Time
+from jinwu.plotting.plotstyle import (
+    get_style, paper_figsize, place_legend, save_figure, set_plot_title, style_context, titles_enabled,
+)
 from astropy.coordinates import SkyCoord
 import astropy.units as u
 from gdt.missions.fermi.gbm.finders import ContinuousFinder
@@ -20,6 +23,37 @@ from gdt.core.plot.sky import EquatorialPlot
 from gdt.core.plot.plot import SkyPoints
 from gdt.missions.fermi.plot import FermiEarthPlot
 from gdt.missions.fermi.gbm.saa import GbmSaa
+
+
+def _separate_detector_labels(ax):
+    """Move only names colliding with ticks, another detector or a sky marker."""
+    from matplotlib.collections import PathCollection
+    from matplotlib.transforms import Bbox, ScaledTranslation
+
+    fig = ax.figure
+    fig.draw_without_rendering()
+    occupied = [tick.get_window_extent() for tick in [*ax.get_xticklabels(), *ax.get_yticklabels()]]
+    for points in ax.collections:
+        if isinstance(points, PathCollection) and len(points.get_sizes()):
+            radius = points.get_sizes()[0] ** .5 * fig.dpi / 144
+            for x, y in points.get_offset_transform().transform(points.get_offsets()):
+                occupied.append(Bbox.from_extents(x - radius, y - radius, x + radius, y + radius))
+    for text in list(ax.texts):
+        box = text.get_window_extent().padded(.2 * text.get_fontsize() * fig.dpi / 72)
+        if box.count_overlaps(occupied):
+            for dx, dy in [(0, 1), (0, -1), (1, 0), (-1, 0), (1, 1), (-1, 1), (1, -1),
+                           (-1, -1), (0, 2), (0, -2), (-2, 0), (2, 0)]:
+                shifted = box.translated(dx * box.width, dy * box.height)
+                if shifted.count_overlaps(occupied):
+                    continue
+                offset = dx * box.width / fig.dpi, dy * box.height / fig.dpi
+                text.set_transform(text.get_transform() + ScaledTranslation(*offset, fig.dpi_scale_trans))
+                ax.annotate("", text.get_position(), xytext=tuple(72 * x for x in offset),
+                            textcoords="offset points", arrowprops=dict(
+                                arrowstyle="-", lw=.5, color=text.get_color(), shrinkA=.55 * text.get_fontsize()))
+                box = shifted
+                break
+        occupied.append(box)
 
 
 class GBMObservation:
@@ -279,83 +313,55 @@ class GBMObservation:
         cont_finder.get_spechist(self.datadir, dets=self.detectors)
 
 
+    @style_context()
     def skymap(self):
         """Generate a sky map with source, Sun, and Moon positions.
         生成包含源、太阳和月亮位置的天空图。
         """
         from astropy.coordinates import get_sun, get_body
         
-        eqplot = EquatorialPlot(interactive=True)
-        eqplot.add_frame(self.one_frame)
-        eqplot.sun.zorder = 2
-        eqplot.sun.size = 300
-        eqplot.ax.text(0.02, 0.95, "ICRS", transform=eqplot.ax.transAxes, fontsize=15, color='red', ha='center')
-        
-        # 标注源位置（五角星）
-        # Mark source position with a star marker
-        src_plot = SkyPoints(
-            x=self.coord.gcrs.ra.deg, 
-            y=self.coord.gcrs.dec.deg, 
-            ax=eqplot.ax, 
-            color='red', 
-            marker='*',  # 五角星
-            s=300,       # 大小
-            edgecolors='darkred',
-            linewidths=0.5,
-            zorder=10
-        )
-        
-        # 获取太阳位置
-        # Get Sun position at the observation time
-        sun_coord = get_sun(self.srctime)
-        sun_plot = SkyPoints(
-            x=sun_coord.ra.deg,
-            y=sun_coord.dec.deg,
-            ax=eqplot.ax,
-            color='yellow',
-            marker='o',
-            s=400,
-            edgecolors='orange',
-            linewidths=2,
-            zorder=9
-        )
-        
-        # 获取月亮位置
-        # Get Moon position at the observation time
-        moon_coord = get_body('moon', self.srctime)
-        moon_plot = SkyPoints(
-            x=moon_coord.ra.deg,
-            y=moon_coord.dec.deg,
-            ax=eqplot.ax,
-            color='lightgray',
-            marker='o',
-            s=250,
-            edgecolors='gray',
-            linewidths=2,
-            zorder=8
-        )
-        
-        # 创建图例
-        # Create legend with custom handles
+        size = paper_figsize((10, 5))
+        font = plt.rcParams["font.size"]
+        compact = size[0] * 72 / font < 38
+        eqplot = EquatorialPlot(xticks_res=60 if compact else 30, yticks_res=30 if compact else 15)
+        fig = eqplot.fig
+        fig.set_size_inches(size)
+        if fig.get_constrained_layout():
+            fig.set_layout_engine("compressed")
+        fig.set_facecolor(plt.rcParams["figure.facecolor"])
+        eqplot.ax.set_facecolor(plt.rcParams["axes.facecolor"])
+        eqplot.fontsize = font
+        eqplot.text_color = get_style()["palette"]["text"]
+        eqplot.add_frame(self.one_frame, sun=False)
+        for detector in eqplot.detectors:
+            detector.fontsize = font
+            detector.font_color = eqplot.text_color
+
         from matplotlib.lines import Line2D
-        legend_elements = [
-            Line2D([0], [0], marker='*', color='w', markerfacecolor='red', 
-                   markeredgecolor='darkred', markersize=15, label=f'{self._srcname}'),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor='yellow',
-                   markeredgecolor='orange', markersize=12, label='Sun'),
-            Line2D([0], [0], marker='o', color='w', markerfacecolor='lightgray',
-                   markeredgecolor='gray', markersize=10, label='Moon'),
+        markers = [
+            (self.coord.gcrs, self._srcname, "*", "red", "darkred", 1.2),
+            (get_sun(self.srctime), "Sun", "o", "yellow", "orange", 1.),
+            (get_body("moon", self.srctime), "Moon", "o", "lightgray", "gray", .85),
         ]
-        eqplot.ax.legend(handles=legend_elements, loc='upper right', fontsize=10)
-        
-        # 添加时间标注
-        # Add time annotation
-        eqplot.ax.set_title(f'{self._srcname} Sky Map @ {self.srctime.isot}', fontsize=12)
-        
-        fig = plt.gcf()
-        fig.savefig(self.datadir / f"{self._srcname}_skymap.png", dpi=300)
+        handles, points = [], []
+        for i, (position, label, marker, face, edge, scale) in enumerate(markers):
+            points.append(SkyPoints(
+                x=position.ra.deg, y=position.dec.deg, ax=eqplot.ax,
+                color=face, marker=marker, s=(scale * font)**2, edgecolors=edge,
+                linewidths=plt.rcParams["axes.linewidth"], zorder=10 - i))
+            handles.append(Line2D([], [], marker=marker, markerfacecolor=face, markeredgecolor=edge,
+                                  markersize=scale * font, label=str(label), ls="none"))
+        # GDT plot elements remove their Matplotlib artists on destruction.
+        # Keep the wrappers alive for subsequent notebook draws and exports.
+        fig._jinwu_gdt = (eqplot, *points)
+        set_plot_title(eqplot.ax, f'{self._srcname} Sky Map @ {self.srctime.isot}', pad=2.4 * font)
+        place_legend(fig, handles, placement="bottom", ncols=3, handlelength=1)
+        _separate_detector_labels(eqplot.ax)
+        eqplot.ax.text(0, 1, "ICRS", transform=eqplot.ax.transAxes, color=eqplot.text_color, va="bottom")
+        save_figure(fig, self.datadir / f"{self._srcname}_skymap.png")
         return fig
 
+    @style_context()
     def earthmap(self, earthmap_start_offset: float = -1000, earthmap_stop_offset: float = 1000):
         """
         Generate a map of the Earth's trajectory for the spacecraft.
@@ -374,11 +380,28 @@ class GBMObservation:
                   该函数将地球地图保存为 PNG 文件到指定目录。
         """
         from gdt.missions.fermi.time import Time as FermiTime
+        from cartopy.mpl.gridliner import Gridliner
+        from matplotlib.ticker import MultipleLocator
         
         saa = GbmSaa()  # Initialize the South Atlantic Anomaly (SAA) region.
                         # 初始化南大西洋异常区（SAA）区域。
-        earthplot = FermiEarthPlot(saa)  # Create an Earth plot for the spacecraft trajectory.
-                                         # 创建航天器轨迹的地球图。
+        # Cartopy supplies its own manually positioned map and colorbar.
+        with plt.rc_context({"figure.constrained_layout.use": False}):
+            earthplot = FermiEarthPlot(saa)
+        fig = earthplot.fig
+        fig._jinwu_gdt = (earthplot,)
+        fig.set_size_inches(paper_figsize((12, 3.5)))
+        font = plt.rcParams["font.size"]
+        compact = fig.get_figwidth() * 72 / font < 38
+        for grid in earthplot.geoaxes.findobj(Gridliner):
+            grid.xlocator = MultipleLocator(90 if compact else 45)
+            grid.xlabel_style = grid.ylabel_style = dict(size=font, color=plt.rcParams["text.color"])
+        if compact:
+            # Leave room for the longitudes at both sides of the date line.
+            position = earthplot.geoaxes.get_position(original=True)
+            earthplot.geoaxes.set_position([.075, position.y0, .85, position.height])
+            colorbar = earthplot.mcilwainl.colorbar
+            colorbar.set_ticks(colorbar.get_ticks()[::2])
 
         # 获取 poshist 的时间范围
         # Get the time range of the poshist file
@@ -412,16 +435,18 @@ class GBMObservation:
             self.frame,
             tstart=self.srctime + earthmap_start_offset * u.s,
             tstop=continue_time,
-            trigtime=self.srctime
+            trigtime=self.srctime,
+            # GDT EarthPoints broadcasts scalar sizes via get_offsets().
+            # FermiIcon is a PathPatch. Give the single marker its size list.
+            sizes=[plt.rcParams["lines.markersize"] ** 2],
         )
 
-        earthplot.standard_title()  # Add a standard title to the Earth plot.
-                                    # 为地球图添加标准标题。
+        if titles_enabled():
+            earthplot.standard_title()
 
         # Save the Earth map as a PNG file in the specified directory.
         # 将地球地图保存为 PNG 文件到指定目录。
-        fig = plt.gcf()
-        fig.savefig(self.datadir / f"{self._srcname}_earthmap.png", dpi=300)
+        save_figure(fig, self.datadir / f"{self._srcname}_earthmap.png")
         return fig  # Caller decides whether to show. / 由调用方决定是否显示。
 
 

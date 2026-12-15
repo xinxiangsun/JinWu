@@ -112,7 +112,9 @@ class AbsorptionBudget:
         ``figsize`` overrides the standard single or 2×2 canvas in export inches.
         """
         import matplotlib.pyplot as plt
-        from jinwu.plotting.plotstyle import get_style, style_context, resolve_layout
+        from jinwu.plotting.plotstyle import (
+            fit_panel_aspect, get_style, place_legend, resolve_layout, set_plot_title, style_context,
+        )
         if fraction_scale not in ("linear", "log"):
             raise ValueError("fraction_scale must be linear or log")
         if energy_scale not in ('linear', 'log'):
@@ -192,7 +194,7 @@ class AbsorptionBudget:
                 panel.grid(False, which='minor')
                 if not panel.get_legend_handles_labels()[0] and not unweighted:
                     panel.text(.5, .5, 'No validated element decomposition', ha='center', va='center', transform=panel.transAxes, color=palette['model'])
-            labels = {'sigma_element': 'Element cross section\n(cm²)' if self.metadata['backend'] == 'atomic' else 'Isolated-composition\neffective coefficient\n(cm²)', 'sigma_weighted': 'Cross section\nper H nucleus (cm²)',
+            labels = {'sigma_element': 'Element cross section\n(cm$^2$)' if self.metadata['backend'] == 'atomic' else 'Isolated-composition\neffective coefficient\n(cm$^2$)', 'sigma_weighted': 'Cross section\nper H nucleus (cm$^2$)',
                       'sigma_fraction_pct': 'Cross-section\ncontribution (%)', 'tau': 'Optical depth', 'tau_fraction_pct': 'Optical-depth\ncontribution (%)'}
             for panel, key in zip(panels, quantities):
                 panel.set_ylabel(labels[key])
@@ -204,10 +206,9 @@ class AbsorptionBudget:
             narrow = fig.get_figwidth() * 72 / plt.rcParams['font.size'] < 35
             if handles:
                 labels_order = (['Total'] if 'Total' in handles else []) + [x for x in handles if x != 'Total']
-                fig.legend([handles[x] for x in labels_order], labels_order,
-                           loc='outside lower center', ncol=4,
-                           handlelength=2.6 if narrow else 3.8,
-                           columnspacing=0.9 if narrow else 1.8)
+                place_legend(fig, [handles[x] for x in labels_order], labels_order, ncols=4, grow=figsize is None,
+                              handlelength=2.6 if narrow else 3.8,
+                              columnspacing=0.9 if narrow else 1.8)
             title = ('Neutral atomic opacity · vphabs / vern' if self.metadata['backend'] == 'atomic'
                      else ('Effective ISM opacity · zTBabs (rest frame)' if self.metadata['backend'] == 'ztbabs' else 'Effective ISM opacity · TBabs'))
             if narrow:
@@ -218,8 +219,13 @@ class AbsorptionBudget:
                 title += (f'\nUnvalidated points: {invalid}. Contributions masked.\nSee status and edge diagnostics.'
                           if narrow else f'\n{invalid} point(s): unvalidated decomposition/edge;'
                           '\ncontributions masked. See status and diagnostics.')
-            fig.suptitle(title, color=palette['model'] if invalid else palette['text'],
-                         fontweight='bold', y=None if fig.get_constrained_layout() else .995)
+            heading = set_plot_title(fig, title, color=palette['model'] if invalid else palette['text'],
+                                     fontweight='bold', y=None if fig.get_constrained_layout() else .995)
+            if invalid and heading is None:
+                # A validity notice must survive removal of the paper heading.
+                fig.suptitle(f"Unvalidated points: {invalid}\nContributions masked.",
+                             color=palette['model'], fontweight='bold')
+            fit_panel_aspect(panels[0], figsize=figsize)
         self.figure, self.axes = fig, axes
         self._savefig_kwargs = layout["savefig_kwargs"]
         return fig, axes

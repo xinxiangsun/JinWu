@@ -12,7 +12,9 @@ from astropy.constants import h
 from astropy.table import QTable
 from scipy.optimize import minimize_scalar
 
-from jinwu.plotting.plotstyle import SERIES_COLORS, apply_style, save_figure
+from jinwu.plotting.plotstyle import (
+    apply_style, fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure, set_plot_title,
+)
 from jinwu.time import Time
 from jinwu.utils.provenance import jsonable
 
@@ -186,7 +188,8 @@ def _plot_density(rows, path, title, *, active_counterpart=None):
     import matplotlib.pyplot as plt
 
     apply_style()
-    fig, ax = plt.subplots(figsize=(8.7, 5.2))
+    fig, ax = plt.subplots(**resolve_layout()["figure_kwargs"])
+    colors = get_style()["series_colors"]
     try:
         series = {}
         plotted = []
@@ -196,16 +199,16 @@ def _plot_density(rows, path, title, *, active_counterpart=None):
             if value is None or time is None or not math.isfinite(value) or value <= 0:
                 continue
             if row["instrument"] in {"WXT", "FXT"} and row.get("energy_keV") == 1.0:
-                label = f"{row['instrument']} · 1 keV, unabsorbed"
-                marker, color = ("s", SERIES_COLORS[1]) if row["instrument"] == "FXT" else ("o", SERIES_COLORS[0])
+                label = f"{row['instrument']} 1 keV"
+                marker, color = ("s", colors[1]) if row["instrument"] == "FXT" else ("o", colors[0])
             else:
                 label = str(row.get("filter_id") or row["band"])
                 if active_counterpart and row.get("counterpart_id") is None:
-                    label += " · counterpart unassigned"
+                    label += " (unassigned)"
                 extinction = row.get("galactic_extinction_status")
                 if extinction in {"corrected", "corrected_here"}:
-                    label += " · dereddened"
-                palette = SERIES_COLORS[2:]
+                    label += " (dereddened)"
+                palette = colors[2:]
                 color = palette[optical_styles % len(palette)]
                 marker = ("D", "p", "h", "X", "^")[optical_styles // len(palette) % 5]
                 optical_styles += int(label not in series)
@@ -216,22 +219,19 @@ def _plot_density(rows, path, title, *, active_counterpart=None):
             lower, upper = row.get("fnu_error_minus_uJy"), row.get("fnu_error_plus_uJy")
             uplim = row.get("is_upper_limit", False)
             yerr = 0.23 * value if uplim else [[lower], [upper]] if lower is not None and upper is not None else None
-            ax.errorbar(time, value, xerr=xerr, yerr=yerr, uplims=uplim, fmt=marker, ms=4,
-                        color=color, capsize=2, label=display)
+            ax.errorbar(time, value, xerr=xerr, yerr=yerr, uplims=uplim, fmt=marker,
+                        color=color, label=display)
             plotted.append(start if start is not None else time)
         if plotted:
             ax.set_xscale("log" if min(plotted) > 0 else "symlog", **({"linthresh": 1} if min(plotted) <= 0 else {}))
             ax.set_yscale("log")
-            if len(series) > 5:
-                ax.legend(loc="upper center", bbox_to_anchor=(0.5, -0.18), frameon=False,
-                          ncols=3, fontsize=8.5, columnspacing=1.2)
-            else:
-                ax.legend(frameon=False)
+            place_legend(ax, ncols=3, frameon=False)
         else:
             ax.text(0.5, 0.5, "Flux density pending", ha="center", va="center", transform=ax.transAxes)
-        ax.set(title=title, xlabel="Observer time since T0 (s)", ylabel=r"Flux density $F_\nu$ (µJy)")
+        set_plot_title(ax, title)
+        ax.set(xlabel="Observer time since T0 (s)", ylabel=r"Flux density $F_\nu$ ($\mu$Jy)")
         ax.grid(alpha=0.2)
-        fig.tight_layout()
+        fit_panel_aspect(ax)
         return save_figure(fig, path)["png"]
     finally:
         plt.close(fig)

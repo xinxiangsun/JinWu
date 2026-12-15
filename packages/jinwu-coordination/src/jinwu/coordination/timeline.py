@@ -12,10 +12,12 @@ from matplotlib.figure import Figure
 from jinwu.gti import merge_gti
 from jinwu.plotting.plotstyle import (
     apply_style,
+    fit_panel_aspect,
     get_style,
     paper_figsize,
     resolve_layout,
     series_style,
+    set_plot_title,
 )
 from jinwu.time import Time
 
@@ -27,6 +29,7 @@ def plot_coverage_timeline(
     xmode: Literal["relative", "utc"] = "relative",
     ax: Axes | None = None,
     figsize: tuple[float, float] | None = None,
+    title: str | None = "Observation coverage",
 ) -> tuple[Figure, Axes]:
     """Draw a timeline with one row per instrument and gaps between windows.
 
@@ -50,6 +53,8 @@ def plot_coverage_timeline(
     figsize
         Size in inches when creating a figure. The default height follows the
         number of instrument rows, or the active JinWu paper layout.
+    title
+        Heading of a standalone timeline outside paper mode. None omits it.
 
     Returns
     -------
@@ -135,7 +140,8 @@ def plot_coverage_timeline(
         )
         ax.set_xlabel(r"Time since $T_0$ (s)")
     else:
-        ax.set_xlabel("UTC")
+        # ConciseDateFormatter puts the common date at the right of this row.
+        ax.set_xlabel("UTC", loc="left")
         if standalone and not any(rows.values()):
             ax.set_xticks([])
         else:
@@ -144,4 +150,8 @@ def plot_coverage_timeline(
             ax.xaxis.set_major_locator(locator)
             ax.xaxis.set_major_formatter(ConciseDateFormatter(locator, tz=timezone.utc))
 
+    if standalone:
+        if title:
+            set_plot_title(ax, title)
+        fit_panel_aspect(ax, figsize=figsize, min_height=len(rows) * plt.rcParams["font.size"] / 40)
     return fig, ax

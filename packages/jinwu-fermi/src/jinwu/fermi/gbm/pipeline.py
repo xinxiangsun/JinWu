@@ -3711,7 +3711,10 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
         from matplotlib.backends.backend_agg import FigureCanvasAgg
         from matplotlib.colors import to_rgba
         from matplotlib.figure import Figure
-        from jinwu.plotting.plotstyle import get_style, resolve_layout, save_figure, series_style, style_context
+        from jinwu.plotting.plotstyle import (
+            fit_panel_aspect, get_style, resolve_layout, save_figure, series_style, set_plot_title,
+            style_context,
+        )
 
         for index, det in enumerate(tuple(selection["all_detectors"])):
             band = analysis.nai_band_keV if det in selection["nai"] else analysis.bgo_band_keV
@@ -3753,10 +3756,13 @@ class GBMPipeline(InstrumentPipeline["GBMPipelineInput", GBMPipelineResult]):
                     axis.axvspan(0.0, seg[1] - seg[0], facecolor=to_rgba(palette["band"], 0.15),
                                  edgecolor=palette["band"], linewidth=mpl.rcParams["lines.linewidth"],
                                  hatch=series_style(1)["hatch"], label="source window")
-                    axis.set_xlabel(f"time since segment start (s; MET {seg[0]:.1f})")
-                    axis.set_ylabel(f"count rate (cts/s; {band[0]:g}-{band[1]:g} keV)")
-                    axis.set_title(f"GBM {det} lightcurve — {self.input.source_name}")
+                    narrow = figure.get_figwidth() * 72 / mpl.rcParams["font.size"] < 38
+                    sep = "\n" if narrow else "  "
+                    axis.set_xlabel(f"Time since segment start (s){sep}MET {seg[0]:.1f}")
+                    axis.set_ylabel(f"Count rate (ct/s)\n{band[0]:g}–{band[1]:g} keV")
+                    set_plot_title(axis, f"GBM {det} lightcurve — {self.input.source_name}")
                     axis.legend(loc="best")
+                    fit_panel_aspect(axis, figsize=figsize)
                     save_figure(figure, png_path, **layout["savefig_kwargs"])
             # FIX(H1): propagate system-level errors; only swallow data/analysis errors
             except (MemoryError, OSError) as exc:

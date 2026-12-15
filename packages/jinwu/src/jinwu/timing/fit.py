@@ -26,6 +26,7 @@ from astropy.modeling.fitting import LMLSQFitter, TRFLSQFitter
 
 from jinwu.ogip.data import LightcurveData
 from jinwu.plotting.plotstyle import format_math_label
+from jinwu.reporting.timing import render_lightcurve_fit
 
 if TYPE_CHECKING:
     from jinwu.ogip.datasets import LightcurveDataset
@@ -117,28 +118,7 @@ class FitResult:
 
     def summary(self) -> str:
         """返回拟合结果的文本摘要"""
-        lines = [
-            f"=== Fit Result: {self.model_name} ===",
-            f"Success: {self.success}",
-            f"Message: {self.message}",
-            f"Chi-squared: {self.chisq:.4f}",
-            f"DOF: {self.dof}",
-            f"Reduced chi-squared: {self.reduced_chisq:.4f}",
-            "",
-            "Parameters:",
-        ]
-        for i, name in enumerate(self.param_names):
-            val = self.params[i]
-            if self.errors_lower is not None and self.errors_upper is not None:
-                # 显示非对称误差
-                err_str = f" +{self.errors_upper[i]:.4g} -{self.errors_lower[i]:.4g}"
-            elif self.errors is not None:
-                # 显示对称误差
-                err_str = f" ± {self.errors[i]:.4g}"
-            else:
-                err_str = ""
-            lines.append(f"  {name}: {val:.4g}{err_str}")
-        return "\n".join(lines)
+        return render_lightcurve_fit(self)
 
     def evaluate(self, time: np.ndarray | float, model_func: Optional[Callable] = None) -> np.ndarray | float:
         """在给定时间点评估拟合模型
@@ -948,7 +928,9 @@ class LightcurveFitter:
             raise ImportError(
                 "matplotlib is required for plotting; install it with `pip install matplotlib`"
             ) from exc
-        from jinwu.plotting.plotstyle import get_style, apply_style, resolve_layout
+        from jinwu.plotting.plotstyle import (
+            apply_style, fit_panel_aspect, get_style, resolve_layout, set_plot_title,
+        )
 
         apply_style()
         palette = get_style()["palette"]
@@ -1017,7 +999,7 @@ class LightcurveFitter:
         ax1.legend()
         title_core = f'{result.model_name} Fit (χ²/dof = {result.reduced_chisq:.2f})'
         title = f'{source_name} - {title_core}' if source_name else title_core
-        ax1.set_title(title)
+        set_plot_title(ax1, title)
 
         # 可选：在图内添加一个不重叠的参数面板（mathtext 上/下标误差）
         if annotate_params and result.params is not None and result.param_names is not None:
@@ -1111,6 +1093,9 @@ class LightcurveFitter:
             ax2.set_ylabel('Residuals')
         elif not show_residuals:
             ax1.set_xlabel(xlabel)
+
+        if ax is None:
+            fit_panel_aspect(ax1, figsize=figsize)
 
         # 返回结构与 master 一致：(ax1, ax2)；figure 用 ax1.figure 获取。
         return ax1, ax2

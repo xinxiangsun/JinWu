@@ -104,4 +104,5 @@ def test_in_memory_rows_provide_anchor_and_plot_unassigned_optical(tmp_path, mon
     assert table.meta["active_counterpart_id"] == "candidate A"
     np.testing.assert_allclose(table["time_s"].value, [6.0, 20.0])
     assert table["counterpart_id"].mask.tolist() == [True, True]
-    assert "r · counterpart unassigned" in labels
+    assert set(labels) == {"WXT 1 keV", "r (unassigned)"}
+    assert table.meta["xray_absorption_state"] == "unabsorbed"

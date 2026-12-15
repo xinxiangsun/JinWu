@@ -46,8 +46,11 @@ def _position(row):
 def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, color, label):
     import matplotlib.pyplot as plt
     from astropy.visualization.wcsaxes import SphericalCircle
-    from jinwu.plotting.plotstyle import save_figure
+    from jinwu.plotting.plotstyle import (
+        apply_style, paper_figsize, place_legend, resolve_layout, save_figure, set_plot_title,
+    )
 
+    apply_style()
     image_style = {}
     if data.ndim == 2:
         low, high = np.percentile(data[np.isfinite(data)], (2, 99.5))
@@ -58,27 +61,36 @@ def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, 
     zoom_radius = max((zoom_center.separation(_position(row)).arcsec + row["radius_arcsec"]
                        for row in fxt), default=zoom["radius_arcsec"])
     panels = 2 if fxt and max(c["radius_arcsec"] for c in circles) >= 3 * zoom_radius else 1
-    fig = plt.figure(figsize=(5.6 * panels, 5))
+    # WCSAxes computes projected tick boxes during drawing. Keep the two
+    # equal-scale viewports independent of the zoomed-out circle extents.
+    scale = plt.rcParams["font.size"] / 10
+    width = paper_figsize((5.6 * panels, 5))[0]
+    rows = panels if width / scale < 5.3 else 1
+    cols = panels // rows
+    layout = resolve_layout("image", nrows=rows, ncols=cols)
+    width, height = layout["figure_kwargs"]["figsize"]
+    fig = plt.figure(figsize=(width, height), layout="none")
     try:
         for panel in range(panels):
-            ax = fig.add_subplot(1, panels, panel + 1, projection=wcs)
+            ax = fig.add_subplot(rows, cols, panel + 1, projection=wcs)
             ax.imshow(data, origin="lower", **image_style)
             ax.set_autoscale_on(False)
             transform = ax.get_transform("icrs")
             for index, circle in enumerate(circles):
+                instrument, _, origin = circle["kind"].partition("_")
                 coord = _position(circle)
                 ax.add_patch(SphericalCircle((coord.ra, coord.dec), circle["radius_arcsec"] * u.arcsec,
-                             transform=transform, fill=False, color=f"C{index % 10}", lw=1.4,
-                             label=f"{circle['kind'].replace('_', ' ')} ({circle['radius_arcsec']:g}″)"))
+                             transform=transform, fill=False, color=f"C{index % 10}",
+                             lw=plt.rcParams["lines.linewidth"], label=f"{instrument.upper()} {origin}"))
             if panel:
                 x, y = wcs.world_to_pixel(zoom_center)
                 scales = [v.to_value(u.arcsec) for v in wcs.proj_plane_pixel_scales()]
                 dx, dy = 1.4 * zoom_radius / np.asarray(scales)
                 ax.set(xlim=(x-dx, x+dx), ylim=(y-dy, y+dy))
-                ax.set_title("FXT detail", fontsize=11)
+                set_plot_title(ax, "FXT detail")
             if markers:
                 ax.scatter([row["ra_deg"] for row in markers], [row["dec_deg"] for row in markers],
-                           transform=transform, marker=marker, s=40, facecolors="none",
+                           transform=transform, marker=marker, s=40 * scale**2, facecolors="none",
                            edgecolors=color, label=label)
                 limits = None if not panel else (x - dx, x + dx, y - dy, y + dy)
                 offsets = ((6, -8), (8, -3), (7, 9), (-8, -2), (-6, 12))
@@ -89,25 +101,31 @@ def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, 
                         if not limits[0] <= px <= limits[1] or not limits[2] <= py <= limits[3]:
                             continue
                     ax.annotate(
-                        row["label"], position, xycoords=transform, xytext=(dx_label, dy_label),
-                        textcoords="offset points", fontsize=7, color=color, clip_on=True,
+                        row["label"], position, xycoords=transform, xytext=(dx_label * scale, dy_label * scale),
+                        textcoords="offset points", color=color, clip_on=True,
                         ha="left" if dx_label > 0 else "right", va="center",
-                        arrowprops=dict(arrowstyle="-", color=color, lw=0.5, shrinkB=3),
+                        arrowprops=dict(arrowstyle="-", color=color, lw=.5 * scale, shrinkB=3 * scale),
                     )
             for source in counterparts:
                 coord = _position(source)
                 ax.scatter(coord.ra.deg, coord.dec.deg, transform=transform, marker="+",
-                           color="cyan", s=80, label=source["name"])
+                           color="cyan", s=80 * scale**2, label=source["name"])
             if not panel:
-                ax.set_title(title, fontsize=11)
+                set_plot_title(ax, title)
             ax.set(xlabel="RA (ICRS)", ylabel="Dec (ICRS)")
-            ax.coords[0].set_major_formatter("d.ddd")
-            ax.coords[1].set_major_formatter("d.ddd")
+            for coord in ax.coords:
+                coord.set_major_formatter("d.ddd")
+                coord.set_ticks(number=3 if width / (cols * scale) < 4 else 5)
+                coord.set_ticklabel(exclude_overlapping=True)
+        fig.subplots_adjust(left=.78 * scale / width, right=.98, bottom=.56 * scale / height,
+                            top=1 - .34 * scale / height, wspace=.38, hspace=.34)
         handles, labels = fig.axes[0].get_legend_handles_labels()
-        fig.legend(handles, labels, loc="lower center", ncols=4 if panels == 2 else 3,
-                   fontsize=8, frameon=False)
-        fig.subplots_adjust(left=0.13 / panels, right=0.98, bottom=0.20, top=0.92, wspace=0.32)
-        save_figure(fig, output, dpi=180, bbox_inches=None)
+        key = place_legend(fig, handles, labels, placement="bottom", ncols=4 if panels == 2 else 3,
+                           frameon=False, borderaxespad=.5)
+        if layout["savefig_kwargs"]["bbox_inches"] is None:
+            key_height = key.get_window_extent().height / fig.dpi
+            fig.subplots_adjust(bottom=(.7 * scale + key_height) / height)
+        save_figure(fig, output, **layout["savefig_kwargs"])
     finally:
         plt.close(fig)
 
@@ -357,6 +375,10 @@ def run_sky(config, output, *, base=None):
     candidates = folder / "candidates.ecsv"
     _save_ecsv(table, candidates)
     result["candidates"] = str(candidates)
+    result["stellar_candidates"] = [
+        {key: row[key] for key in ("circle", "catalog", "source_id", "separation_arcsec")}
+        for row in sorted(rows, key=lambda item: item["separation_arcsec"]) if row["stellar_candidate"]
+    ]
     try:
         image_source = config.get("image_fits")
         path = (base / image_source).resolve() if image_source else folder / "survey.fits"

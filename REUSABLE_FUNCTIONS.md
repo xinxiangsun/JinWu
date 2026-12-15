@@ -137,7 +137,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `_grppha_output_error` | `packages/jinwu/src/jinwu/ftools/grppha_hsp.py` | 共用于两种 HEASoft 后端，检查任务状态、FATAL 信息与分组 PHA 结构 | 是 |
 | `_parse_ds9_region_shape` / `parse_ds9_region_line` | `packages/jinwu/src/jinwu/ftools/region.py` | 解析 DS9 区域、保留排除符号及坐标系统；赤道六十进制坐标和显式角秒/角分尺寸 | 是 |
 | `_place_lightcurve_fit_labels` | `packages/jinwu/src/jinwu/plotting/plot.py` | `LightcurveFitter.plot_fit` 的智能斜率/折断标签排版；集中像素障碍、碰撞搜索和模型标签职责，使拟合入口直接保留主曲线与残差 | 是 |
-| `paper_style` / `paper_figsize` / `save_figure(bbox_inches=...)` | `packages/jinwu/src/jinwu/plotting/plotstyle.py` | 最终英寸尺寸的临时论文样式、协调字号点线与刻度、字体缺失提示、供绘图入口解析论文画布，以及在上下文内默认保留画布尺寸的 PNG/PDF 导出 | 是 |
+| `paper_style` / `paper_figsize` / `save_figure` | `packages/jinwu/src/jinwu/plotting/plotstyle.py` | 论文栏宽、字号与点线按最终尺寸设置，支持 AASTeX 7.0.2 / 7.0.1，默认按内容裁边导出 PNG，显式 bbox_inches=None 保留画布 | 是 |
 | `resolve_layout` / `style_context` / `get_style` / `series_style` / `corner_kwargs` | `packages/jinwu/src/jinwu/plotting/plotstyle.py` | 按科学面板结构解析论文或屏幕画布、GridSpec 与保存参数；曲线、能谱和仪器诊断共用，支持四主题与非颜色编码 | 是 |
 | `FXTInput` / `FXTPipeline` / `FXTResult` | `packages/jinwu-ep/src/jinwu/ep/fxt/pipeline.py` | FXT L2/L3 逐观测 FXTA/B 联合 PL 拟合、显式短时段重抽、模块计数与条件谱形上限，保留 pile-up 审查状态 | 是 |
 | `TAInput` / `TAPipeline` / `TAResult` / `combine_ta_flux_rows` / `save_ta_flux_curve` | `packages/jinwu-ep/src/jinwu/ep/ta.py` | 同源 WXT/FXT 分析、WXT 跨观测共享吸收、统一 EP 时间和观测者系 0.5–4 keV 去吸收通量表与图 | 是 |
@@ -153,7 +153,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `DockerMount` / `DockerRunner` | `packages/jinwu/src/jinwu/integrations/docker.py` | 显式 Docker context、bind mount、容器环境与安全 argv 的命令预览、同步/异步执行、日志和镜像归档载入 | 是 |
 | `WXTDockerRunner` / `FXTDockerRunner` | `packages/jinwu-ep/src/jinwu/ep/docker.py` | 官方 wxtpipeline/fxtchain 容器入口，显式/调用时环境配置、只读 CALDB、独立 PFILES 与 workspace 路径映射 | 是 |
 | `module_source_path` | `packages/jinwu/src/jinwu/workflows/pipeline.py` | 从模块对象解析真实源码路径并明确失败，供流水线代码依赖指纹复用 | 是 |
-| `needs_sci` / `format_math_label` | `packages/jinwu/src/jinwu/plotting/plotstyle.py` | 统一科学计数法判定与带上下误差的 mathtext 标签格式，供绘图和拟合共用 | 是 |
+| `needs_sci` / `format_math_label` | `jinwu.reporting` / `jinwu.plotting.plotstyle` | 统一科学计数法判定与带上下误差的 mathtext 标签格式，保留原 plotstyle 导入路径 | 是 |
 | `_read_gti_table` | `packages/jinwu/src/jinwu/ogip/validation.py` | 统一 GTI START/STOP 或 TSTART/TSTOP 表解析，保留空扩展继续扫描与返回 None 的调用方差异 | 是 |
 | `_prepare_profile_context` | `packages/jinwu/src/jinwu/spectral/upperlimit.py` | 为上限与幅度 profile 入口统一 policy、区间、观测名和准备逻辑，保留各自标签与禁用原因 | 是 |
 | `_draw_plot_errorbar` | `packages/jinwu/src/jinwu/plotting/plot.py` | 统一 plotfit 数据/残差面板误差棒绘制与样式回退 | 是 |
@@ -258,3 +258,13 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `TApipeline.open` / `update` / `history` | `jinwu.ep.epta.pipeline` | 写入新的观测和测光，在 Notebook 继续同一源并保留版本 | 是 |
 | `plot_coverage_timeline` | `jinwu.coordination` | 按仪器绘制观测区间，支持触发相对秒数、UTC 日期和共享横轴 | 是 |
 | `read_gti` | `jinwu.coordination` | 读取 WXT、BAT、GBM、GRM 等 FITS 产品的 GTI 为绝对时间对，直接供多仪器时间图使用 | 是 |
+| `fit_panel_aspect` | `jinwu.plotting.plotstyle` | 按已绘制的坐标框调整论文主图宽高比，保留明确指定的尺寸和行高比例 | 是 |
+| `place_legend` | `jinwu.plotting.plotstyle` | 根据图例实测大小选择内置位置或在图外增加空间，支持跨面板共用 | 是 |
+| `set_plot_title` / `titles_enabled` | `jinwu.plotting.plotstyle` | 在日常图中设置标题，论文模式默认交给图注说明，供 GDT 等外部绘图入口查询 | 是 |
+| `format_parameter` / `format_flux` / `format_photon_index` / `format_column_density` / `format_duration` / `format_fit_statistic` | `jinwu.reporting` | 把标量、带单位的测量和已保存的流量或光子指数格式化为可拼接的纯文本、LaTeX 或 Markdown 片段 | 是 |
+| `_overlay_style` / `_small_legend` / `_share_ylabel` | `jinwu.plotting.plotstyle` | 叠加图、联合谱和光变数据集共用的内部绘图工具，区分重复颜色、判断短图例是否适合放入面板、合并相同纵轴标签 | 是 |
+| `render_ta_report` / `render_ep_alert` / `format_position` / `format_optical` / `format_luminosity` | `jinwu.reporting` | 拼接北斗警报、定位、光学原报量和 WXT/FXT 值班简报，支持纯文本、Markdown 与 LaTeX | 是 |
+| `load_ta_report` | `jinwu.ep.reporting` | 只读载入源级或预制品分析报告，按旧版 JSON 记录的本地产品补齐简报输入 | 是 |
+| `format_spectrum` / `render_xspec_summary` / `render_xspec_report` / `render_xray_candidate` / `render_model_comparison` / `render_upper_limit` | `jinwu.reporting` | 按能段、吸收、误差状态和实际统计量输出能谱、模型比较和观测上限 | 是 |
+| `render_wxt_report` / `render_observation_summary` / `render_wechat_fit_messages` | `jinwu.reporting.ep` | 分开生成 WXT 采用谱简报、详细观测摘要和逐时段模型消息 | 是 |
+| `render_duration_summary` / `render_lightcurve_fit` | `jinwu.reporting.timing` | 汇报时标边界与未解误差、光变拟合参数与统计量 | 是 |

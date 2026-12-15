@@ -12,6 +12,7 @@
    from pathlib import Path
    import numpy as np
    from jinwu.ogip.data import LightcurveData
+   from jinwu.plotting.plotstyle import save_figure
    from jinwu.timing.fit import LightcurveFitter
 
    t = np.linspace(1.0, 10.0, 30)
@@ -26,7 +27,7 @@
    assert np.isfinite(result.chisq)
    print(result.summary())
    ax, ax_res = fitter.plot_fit(result)
-   ax.figure.savefig('synthetic_fit.png', dpi=150)
+   save_figure(ax.figure, 'synthetic_fit.png')
 
 .. warning::
 

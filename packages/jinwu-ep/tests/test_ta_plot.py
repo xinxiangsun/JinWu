@@ -46,7 +46,7 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
         title="Validation",
     )
 
-    assert captured["save_kwargs"] == {"bbox_inches": None}
+    assert captured["save_kwargs"]["bbox_inches"] == "tight"
     ax = captured["fig"].axes[0]
     lines = {line.get_marker(): line for line in ax.lines if line.get_marker() in {"o", "s"}}
     assert lines["o"].get_color() == SERIES_COLORS[0]
@@ -77,5 +77,16 @@ def test_epta_standard_product_entry_saves_flux_density(tmp_path, monkeypatch):
     assert table["is_upper_limit"].tolist() == [True]
     assert table["fnu_uJy"][0] > 0
     assert Path(result.products["flux_density_plot"]).is_file()
+    from jinwu.ep.reporting import load_ta_report
+    from jinwu.reporting import render_ta_report
+
+    assert "99.73%上限" in result.summary_zh and "流量 < 1e-12" in result.summary_zh
+    assert "固定光子指数" in result.summary_zh
+    assert Path(result.products["summary_zh"]).read_text().strip() == render_ta_report(result)
     persisted = json.loads(Path(result.products["report"]).read_text())
+    assert render_ta_report(persisted) == result.summary_zh
+    legacy = output / "old_ta_result.json"
+    del persisted["result"]["briefing"], persisted["result"]["summary_zh"]
+    legacy.write_text(json.dumps(persisted))
+    assert render_ta_report(load_ta_report(legacy)) == result.summary_zh
     assert persisted["result"]["products"]["flux_density_table"] == result.products["flux_density_table"]

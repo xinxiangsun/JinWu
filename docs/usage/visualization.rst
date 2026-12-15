@@ -10,10 +10,12 @@
 .. code-block:: python
 
    from jinwu.plotting.plotpanel import overlay, multi_panel
-   # lc_a / lc_b 为已经正确标定的光变对象
-   fig, ax = overlay([lc_a, lc_b], labels=['WXT', 'XRT'], xmode='relative')
-   fig, axes = multi_panel([lc_a, lc_b], labels=['WXT', 'XRT'])
-   fig.savefig('comparison.png', dpi=300, bbox_inches=None)
+   from jinwu.plotting.plotstyle import save_figure
+
+   # lc_a 和 lc_b 已校准，时间已对齐
+   fig, ax = overlay([lc_a, lc_b], labels=['WXT', 'FXT'], title='Light curves')
+   fig, axes = multi_panel([lc_a, lc_b], labels=['WXT', 'FXT'])
+   save_figure(fig, 'comparison.png')
 
 ``PanelSpec`` 配置单 panel 的比例、坐标轴和绘图参数。
 叠加前核查时间参考、能段、物理单位与背景处理，不能因曲线画在同一张图就直接比较。
@@ -30,6 +32,7 @@
    import astropy.units as u
    from jinwu.time import Time
    from jinwu.coordination import plot_coverage_timeline
+   from jinwu.plotting.plotstyle import save_figure
 
    t0 = Time("2026-01-01T00:00:00", scale="utc")
    windows = {
@@ -39,7 +42,7 @@
        "SVOM/GRM": [(t0 + 10*u.s, t0 + 80*u.s)],
    }
    fig, ax = plot_coverage_timeline(windows, t0=t0, figsize=(8, 3))
-   fig.savefig("coverage.png", dpi=300, bbox_inches=None)
+   save_figure(fig, "coverage.png")
 
 默认横轴为相对 ``t0`` 的秒数。用 ``xmode="utc"`` 显示 UTC 日期。
 区间端点落在闰秒内时，使用相对秒轴。
@@ -55,7 +58,7 @@
 .. code-block:: python
 
    from jinwu.coordination import plot_coverage_timeline, read_gti
-   from jinwu.plotting.plotstyle import paper_style
+   from jinwu.plotting.plotstyle import paper_style, save_figure
    from jinwu.time import Time
 
    t0 = Time("2026-01-19T00:13:08.8249", scale="utc")
@@ -65,9 +68,9 @@
        "Fermi/GBM": read_gti("gbm_tte.fit.gz"),
        "SVOM/GRM": read_gti("grm_spectrum.pha", time_format="svom"),
    }
-   with paper_style(template="aastex701", columns=2):
+   with paper_style(template="aastex702", columns=2):
        fig, ax = plot_coverage_timeline(windows, t0=t0)
-       fig.savefig("coverage_gti.png", dpi=300, bbox_inches=None)
+       save_figure(fig, "coverage_gti.png")
 
 缺少历元的 GRM 产品需要先核实使用的时间格式，再传入 ``time_format``。
 未校时的 Swift/BAT 文件走 JinWu 的 ``swiftmet`` 转换，使用可选依赖
@@ -87,12 +90,12 @@
 
 .. code-block:: python
 
-   from jinwu.plotting.plotstyle import apply_style, style_context
+   from jinwu.plotting.plotstyle import apply_style, save_figure, style_context
 
    apply_style('paper')
    with style_context('dark'):
        fig, ax = overlay([lc_a, lc_b], labels=['WXT', 'FXT'])
-       fig.savefig('dark.png', dpi=300)
+       save_figure(fig, 'dark.png')
 
 ``apply_style()`` 首次初始化，之后不覆盖调用者的 rcParams；显式名称会重新应用
 主题。``style_context`` 在退出或异常时恢复主题与 rcParams，支持嵌套。
@@ -120,53 +123,49 @@
 Matplotlib 绘图，不包括 Seaborn/GDT 内部、第三方 vendor、原生 XSPEC/PGPLOT、
 Plotly/Aladin；Swift 专属代码未迁移，存量调用只可能继承共享层的变化。
 
-论文中的最终尺寸
+论文图与日常图
 ~~~~~~~~~~~~~~~~
 
-先确定图在论文中的最终宽高，再创建图。``width``、``height`` 单位为英寸，
-省略 height 时，各 JinWu 入口按面板结构选择标准高度；显式 height 则固定画布。
-``paper_style`` 将轴标签、刻度、offset text、图例及标题、
-普通注释、色条文字统一到正文目标字号，不再隐式缩小刻度和图例。
-论文覆盖优先于主题默认，调用者显式 artist 参数又优先于论文覆盖；
-因此 ``style_context`` 与 ``paper_style`` 两种嵌套顺序都保留论文排版设置。
-
-``template='aastex701'`` 专指官方 AASTeX 7.0.1、pdfLaTeX、
-``\documentclass[twocolumn]{aastex701}``，且没有额外版心/字体覆盖：
-
-* ``columns=1``：单栏 ``figure``，满宽约 3.352239 in（85.1469 mm）。
-* ``columns=2``：跨双栏 ``figure*``，满宽 7.1 in（180.34 mm）。
-* 两者均匹配 10 TeX pt 正文，不因双栏宽度而放大字号。
-  栏间距包含类文件后加的 6 TeX pt，不能直接套用 3.5/7 in。
-  pdfLaTeX 实测正文栏宽为 242.26653 TeX pt、全文宽为 513.11743 TeX pt，
-  与上述值的差异小于 0.00001 in（TeX 定点舍入）。
-
-``columns`` 不是文稿的 ``onecolumn`` 或 ``preprint2`` 选项。
-模板模式可省略 width，也可显式覆盖；没有模板时必须给 width。
-未指定尺寸时使用下一节的标准布局；显式高度仍可用于自定义排版：
+``style_context("paper")`` 选用白底主题，保留日常诊断标题。
+``paper_style(...)`` 为文章排版，默认省略 JinWu 创建的整图和面板标题，
+把空间留给数据。即便传入 ``title`` 也遵循这条规则。
+要保留标题，可指定 ``show_titles=True``。轴标签、图例、参数值、上限、
+有效性警告和调用者直接添加的 Matplotlib 文字保留。
+原生 Matplotlib 图可用 ``set_plot_title(ax, title)`` 或
+``set_plot_title(fig, title)`` 复用该规则。
 
 .. code-block:: python
 
-   from jinwu.plotting.plotstyle import paper_style, save_figure
+   from jinwu.plotting.plotpanel import overlay, multi_panel
+   from jinwu.plotting.plotstyle import paper_style, save_figure, style_context
 
-   with paper_style(template='aastex701', columns=1):
-       fig, ax = overlay([lc_a, lc_b], labels=['WXT', 'FXT'])
-       save_figure(fig, 'single_column')
+   with paper_style(template="aastex702", columns=1):
+       fig, ax = overlay([lc_a, lc_b], labels=["WXT", "FXT"])
+       save_figure(fig, "single_column.png")
 
-   with style_context('mono'), paper_style(
-       template='aastex701', columns=2, height=3.2, render_scale=2
+   with style_context("mono"), paper_style(
+       template="aastex702", columns=2, render_scale=2
    ):
-       fig, ax = overlay([lc_a, lc_b], labels=['WXT', 'FXT'])
-       save_figure(fig, 'double_column', formats=('png', 'pdf'))
+       fig, axes = multi_panel([lc_a, lc_b], labels=["WXT", "FXT"])
+       save_figure(fig, "double_column.png")
 
-模板模式默认使用 Matplotlib 自带 ``cmr10`` 与 Computer Modern 数学字体，
-不要求安装 LaTeX；非覆盖字形使用字体回退，仍须检查 Unicode/CJK 告警。
+``template="aastex702"`` 对应官方 AASTeX 7.0.2 的
+``\documentclass[twocolumn]{aastex702}``。用 pdfLaTeX 在正文中实测，
+未改版心或字体时，单栏 ``figure`` 宽 242.26653 TeX pt（约 3.35224 in），
+跨栏 ``figure*`` 宽 513.11743 TeX pt（7.1 in），正文高 657.3189 TeX pt。
+两种栏宽共用 10 TeX pt 正文字号。旧模板 ``aastex701`` 仍可用。
+``columns`` 表示图片占用的栏数，``onecolumn`` 和 ``preprint2`` 需另测宽度。
+也可用 ``paper_style(width=3.5, height=2.8, font_size=10)`` 指定最终英寸和字号。
+
+模板优先使用 Matplotlib 已登记的 Latin Modern Roman 或 CMU Serif，
+否则使用内置 STIXGeneral。公式用 Computer Modern 数学字体。
+原生文本中 ``cmr10`` 会将某些度数符号或上标显示为连字，使用自定义字体时
+请核对 ``°``、``±``、``²``、不等号和中文。
 原生 Matplotlib 中 1 pt = 1/72 in，而 TeX 中 1 pt = 1/72.27 in，
 故默认字号为 ``10 * 72 / 72.27 ≈ 9.9626401`` Matplotlib pt。
 若调用者已经启用 ``text.usetex=True``，模板默认传 10，避免重复换算；
 该已有配置仍需要用户自己的 TeX 环境，JinWu 不启用它、不改其 preamble。
 
-旧数值调用保持有效，例如
-``paper_style(width=3.5, height=2.8, font_size=10)``。
 无模板时默认 Times New Roman/STIX，缺字体会警告并报告实际替代字体。
 显式 ``font_size`` 保持 Matplotlib 字号参数语义，``font_family`` 可覆盖模板字体。
 其它文稿须输入其实测宽高、正文字号和字体；字体的 x-height 不同，即使标称
@@ -182,73 +181,82 @@ Plotly/Aladin；Swift 专属代码未迁移，存量调用只可能继承共享�
 显式 figsize 是实际导出尺寸，不再乘 s；显式 artist 字号/线宽也保留原始导出
 单位，若使用这些覆盖，调用者需自行补偿，自动等大保证不再适用。
 
-``save_figure`` 默认只保存 PNG（300 dpi）；PDF 等需显式指定 formats。
-论文上下文内默认 ``bbox_inches=None`` 保留物理画布，外部的独立调用仍默认裁边。
-采用自动标准布局的 JinWu 自管保存入口显式保留完整画布；拿到 Figure 自行保存时，
-也须传 ``bbox_inches=None``，否则裁边后的外框不再等于标准尺寸。
-显式 ``bbox_inches='tight'`` 仍允许裁边，但不能再以原 figsize 推算插入倍率。
-提高 DPI 只提高栅格清晰度，不能补偿文字缩小。图放不下时优先调整高度、
-边距、图例位置、分面或跨栏，不靠静默缩小文字解决；检查误差棒和文字是否裁切。
+裁边和图例
+~~~~~~~~~~~~
 
-按面板结构选择尺寸
-~~~~~~~~~~~~~~~~~~
+``save_figure(fig, "plot.png")`` 默认输出 300 dpi 的 PNG。保存时根据实际
+渲染范围裁去空白，保留约 3 pt 的边距，并检查长轴标的两端以及图外图例。
+若某个自定义注释已用 ``set_in_layout(False)`` 排除，可传
+``bbox_extra_artists=[note]`` 补回。Matplotlib 已经针对坐标轴裁掉的点或
+误差棒需要核查数据范围，画布裁边不会修改 ``xlim``、``ylim`` 或数据。
 
-布局表统一的是外框尺寸，不是按 panel 总数放大字号。主图加残差与两个等高面板
-使用不同高度；色条、inset、双坐标轴不计作独立科学面板。表中尺寸为英寸，
-论文高度在 render_scale 补偿前定义，包含标题、轴标签和图例留白。
+* ``paper_style(pad_inches=0.03, ...)`` 指定最终英寸的边距，随
+  ``render_scale`` 缩放。``style_context(..., pad_inches=...)`` 和
+  ``save_figure(..., pad_inches=...)`` 直接使用导出英寸。可以指定零。
+* 在 ``paper_style`` 或 ``style_context`` 中设 ``bbox_inches=None``，
+  固定画布、停用自动调高和外扩。需要多图像素对齐时使用，并检查图外文字是否放得下。
+  单次 ``save_figure(..., bbox_inches=None)`` 按当前画布导出。
+  也可传入英寸单位的 Matplotlib ``Bbox`` 精确截取矩形。
+* ``overlay`` 和 ``multi_panel`` 支持 ``legend="auto"``、``"inside"``、
+  ``"bottom"``、``"right"``，或用 ``show_legend=False`` 关闭。
+  两三个短标签优先放在图内空处，同样空旷时选择右上角。
+  多面板按每个面板实际需要判断，四张各有一条曲线的图可各自保留一个图内标签。
+  单个面板达到四项，或图例占用过多空间，才移到图外。
+* 图外图例按字形实测分列。文章图通常在下方加高度，展示图优先在右侧加宽度。
+  显式 ``figsize`` 或论文 ``height`` 保持画布，图例从已有空间中排布。
+  固定长宽下内容太多时，请调整网格、放大画布或拆图。
+* 标签写能区分曲线的仪器、滤光片或能段。测量值、置信区间、背景条件与
+  模型假设适合放到图注。多条曲线同处一个面板时，``multi_panel``
+  可以用 ``labels=[["WXT", "FXT"], "GBM"]`` 逐面板提供名称。
+  联合谱用 ``plotfit(..., spectrum_labels=["FXTA", "FXTB"])`` 按谱编号命名。
+  未提供名称时，多谱用 Spectrum 1、Spectrum 2 等编号区分。
 
-.. list-table:: 论文标准布局（按 AASTeX 7.0.1 正文栏宽验收）
+按实际坐标框确定比例
+~~~~~~~~~~~~~~~~~~~~
+
+自动论文图在轴标、刻度、色条和图例就位后，测量主坐标框的宽和高。
+``panel_aspect`` 表示宽除以高。单栏与跨栏共用以下目标，字号不会为适应比例而缩小。
+可以用 ``paper_style(template="aastex702", panel_aspect=1.5)`` 调整目标。
+
+.. list-table:: 自动论文图的主坐标框
    :header-rows: 1
-   :widths: 40 30 15 15
+   :widths: 45 23 32
 
    * - 结构
+     - 目标宽高比
      - 行高比例
-     - 单栏高度
-     - 跨栏高度
-   * - 单图
-     - 1
-     - 2.6
-     - 3.3
-   * - 两层等高
-     - 1:1
-     - 4.1
-     - 4.6
-   * - 三层等高
-     - 1:1:1
-     - 5.6
-     - 6.0
-   * - 四层等高
-     - 1:1:1:1
-     - 7.1
-     - 7.4
-   * - 主图与残差
-     - 3:1
-     - 3.4
-     - 4.0
-   * - 双层 / 三层谱
-     - 3:2 / 3:3:2
-     - 3.8 / 5.4
-     - 4.4 / 5.8
-   * - 双层 / 三层 Txx
-     - 3:0.9 / 2.25:2.1:0.72
-     - 3.5 / 5.6
-     - 4.0 / 6.0
-   * - 光变与两个演化量
-     - 3:1:1
-     - 5.6
-     - 6.0
-   * - 1×2 / 2×2 / 3×2 网格
+   * - 单图、1×2、2×2、3×2 网格
+     - 1.7
      - 等高
-     - 非标准
-     - 3.3 / 5.8 / 7.8
-   * - corner
-     - 方形；2 维单栏，2–4 维跨栏
-     - 3.352239
-     - 7.1
+   * - 两层等高、两层谱
+     - 2.0
+     - 1:1 或 3:2
+   * - 三到四层等高、三层谱
+     - 2.2
+     - 等高或 3:3:2
+   * - 主图加残差、两层 Txx
+     - 1.7
+     - 3:1 或 3:0.9
+   * - 三层 Txx、光变加两条校准量
+     - 2.2 或 2.0
+     - 2.25:2.1:0.72 或 3:1:1
+   * - 天区图、探测器图、corner
+     - 由投影、等比例像素或方形格子决定
+     - 不拉伸图像
 
-论文中普通文字保持正文目标大小。AASTeX 双栏样稿已用代表性内容检查 4×1、
-跨栏 3×2 和跨栏四维 corner 与图注同页的情况。正式稿件中的长图注、长标签、
-密集图例、部分栏宽和自定义字体仍须按插入尺寸检查。横向网格的标准尺寸使用跨栏。
+高度按最高一行计算，其余行按给定比例保留。时间轴为仪器行名预留最低高度。
+自动使用 AASTeX 栏宽时按 8 in 图高给图注留出空间。若 3–4 层跨栏纵排太高，
+会居中使用部分版宽。图例太宽或自定义比例与版心冲突时会警告。
+8 in 是 JinWu 的排版选择，实际图注长度仍需在论文中检查。
+需要铺满跨栏时可明确设置 ``width=7.1`` 并选用两列网格。
+手动布局、等比例地图、额外标注的裁边结果会改变外框尺寸。
+
+.. figure:: /_static/plotstyle_panels.png
+   :alt: 一栏短图例、一栏外置图例和跨栏外置图例在 AASTeX 7.0.2 正文中的对比
+   :width: 100%
+
+   同一组合成曲线在单栏和跨栏中的排版示例。上方两图的坐标框等大，
+   右图额外留出图例高度，下方跨栏图沿用相同的坐标框宽高比。
 
 论文上下文外，paper/mono 用日常尺寸，talk/dark 用独立的展示尺寸：
 
@@ -261,16 +269,16 @@ Plotly/Aladin；Swift 专属代码未迁移，存量调用只可能继承共享�
      - 报告/深底宽×高
    * - 单图
      - 8×4.8
-     - 12×6.5
+     - 10.5×6.5
    * - 2 / 3 / 4 层等高
      - 8×6.4 / 8×8 / 8×9.6
-     - 12×6.5 / 12×6.5 / 非标准
+     - 9×6.5 / 8×6.5 / 非标准
    * - 主图与残差、双层谱或 Txx
      - 8×6
-     - 12×6.5
+     - 10×6.5
    * - 三层谱、Txx 或演化
      - 8×8
-     - 12×6.5
+     - 8×6.5，演化图 10×6.5
    * - 1×2 / 2×2 / 3×2 网格
      - 10×4.8 / 10×8 / 10×11.2
      - 12×5 / 12×6.5 / 非标准
@@ -278,7 +286,7 @@ Plotly/Aladin；Swift 专属代码未迁移，存量调用只可能继承共享�
      - 6×6 / 8×8 / 10×10
      - 6.5×6.5 / 6.5×6.5 / 非标准
 
-报告版在 16:9 页面内使用约 12×6.5 in 的图片区域。日常长图适合滚动查看。
+表中是加图外图例之前的画布尺寸。报告版以 16:9 页面为参考，日常长图适合滚动查看。
 dark 论文图按论文栏宽和正文字号排版。
 
 .. code-block:: python
@@ -286,9 +294,9 @@ dark 论文图按论文栏宽和正文字号排版。
    from jinwu.plotting.plotpanel import multi_panel
    from jinwu.plotting.plotstyle import paper_style, save_figure
 
-   with paper_style(template='aastex701', columns=2):
+   with paper_style(template='aastex702', columns=2):
        fig, axes = multi_panel([lc_a, lc_b, lc_a, lc_b], grid=(2, 2))
-       save_figure(fig, 'four_panels', bbox_inches=None)
+       save_figure(fig, 'four_panels.png')
 
 ``multi_panel`` 不传 grid 仍纵向排列；始终返回按输入顺序的 ``list[Axes]``，
 空格不创建轴。height_ratios 按行解释；同一行的 PanelSpec.height_ratio 冲突时，
@@ -297,25 +305,85 @@ dark 论文图按论文栏宽和正文字号排版。
 
 ``resolve_layout(kind, nrows=..., ncols=..., ...)`` 是不建图、不修改 rcParams 的
 查询入口，返回独立的 ``figure_kwargs``、``gridspec_kw``、``savefig_kwargs``。
-kind 支持 single、stack、residual、spectrum、txx、evolution、grid、corner；
+kind 支持 single、stack、residual、spectrum、txx、evolution、grid、image、corner；
 非单图须传实际结构，调用方提供科学比例，解析器不从 Figure.axes 猜测。
-需要直接使用 Matplotlib 时可用这些参数创建图，再按返回的保存参数导出。
+直接用 Matplotlib 画图时，在添加文字与图例后调用一次 ``fit_panel_aspect``。
 
-优先级为：已有 ax 不改尺寸；否则显式 figsize > 显式论文 height > 自动论文表
-> 屏幕表。figsize 是导出英寸，论文 width/height 是最终英寸。显式行比例同样优先。
-同一个自动论文上下文内，单图、三层、网格各自选高度，不把结果写回全局画布。
-原生 ``plt.subplots`` 不会自动识别多面板语义，须显式使用解析结果；
-``paper_figsize`` 保留旧兼容用途，不会从旧默认宽高反推结构。
+.. code-block:: python
 
-超出表范围时，既有绘图入口警告并采用原尺寸兜底，不删面板；自动论文模式仍保留
-论文宽度，兜底高度可能超页，必须另行调整。直接查询若无显式 figsize 或 fallback，
-则报错并提示出口。显式尺寸可画高维 corner，但不表示已经过可读性验收。
-GW 天空投影、RAWXY 等固定几何及第三方自管图不套普通网格规则。
+   import matplotlib.pyplot as plt
+   from jinwu.plotting.plotstyle import (
+       fit_panel_aspect, paper_style, place_legend, resolve_layout, save_figure,
+   )
+
+   with paper_style(template="aastex702", columns=1):
+       layout = resolve_layout()
+       fig, ax = plt.subplots(**layout["figure_kwargs"])
+       ax.plot([1, 2, 3], [4, 2, 1], label="Model")
+       ax.set(xlabel="Time (s)", ylabel="Rate (counts/s)")
+       place_legend(ax)
+       fit_panel_aspect(ax)
+       save_figure(fig, "model.png", **layout["savefig_kwargs"])
+       plt.close(fig)
+
+已有 ``ax`` 的尺寸由调用者决定。新建图时，显式 ``figsize`` 优先于
+论文 ``height``，之后才使用自动论文尺寸或屏幕尺寸。``resolve_layout`` 返回
+初始画布，调整单张图不会修改下一张图的默认大小。``paper_figsize`` 保留兼容用途。
+超出标准结构时，既有入口会警告并使用原尺寸兜底，保留全部面板。
+直接查询没有提供 ``figsize`` 或 ``fallback`` 时会报错。
+不支持自动调整的天区投影或第三方代码应检查最终输出。
+
+参数片段和图注
+~~~~~~~~~~~~~~~~
+
+:mod:`jinwu.reporting` 的函数只返回字符串，可以用空格、换行或自己的文字拼接。
+``fmt="txt"`` 返回 Unicode 纯文本，``"latex"`` 用 ``\(...\)`` 包裹公式，
+``"md"`` 用 ``$...$``，适用于支持数学公式的 Markdown 或 Obsidian。
+下面使用示意数值。
+
+.. code-block:: python
+
+   from jinwu.reporting import (
+       format_column_density, format_duration, format_fit_statistic,
+       format_flux, format_parameter, format_photon_index,
+   )
+
+   def caption(fmt):
+       return " ".join([
+           format_flux(2.34e-11, (2.1e-12, 3.2e-12), band=(0.5, 4),
+                       frame="observer", kind="unabsorbed", fmt=fmt),
+           format_photon_index(1.8, (0.2, 0.3), fmt=fmt),
+           format_fit_statistic("W-stat", 31.2, 29, fmt=fmt),
+       ])
+
+   print(caption("txt"))
+   print(caption("latex"))
+   print(caption("md"))
+   print(format_flux(3e-12, limit="upper", confidence=0.90))
+   print(format_column_density(2.5e21))
+   print(format_duration(14.2, 0.5, name="T90"))
+   print(format_parameter("kT", 0.6, 0.1, unit="keV"))
+
+``error`` 使用非负的单个误差或 ``(下侧距离, 上侧距离)``。上下限传界值和
+``limit="upper"`` 或 ``"lower"``。只有已知置信水平时才传 0 到 1 之间的
+``confidence``。``digits`` 控制中心值的有效数字，误差保留两位有效数字。
+``Quantity`` 按单位换算，裸误差跟随中心值的原始单位。纯数值流量使用
+erg cm⁻² s⁻¹，能段用 keV，时长用 s，柱密度用 cm⁻²。
+例如 XSPEC 中单位为 10²² cm⁻² 的柱密度参数，需先乘 10²²。
+通用函数的 ``name=None`` 可输出表格中的单个值。
+``format_fit_statistic`` 保留统计量和自由度两个数字。
+
+对于存档单谱，可直接传入 ``format_flux(fit["flux_unabs"], kind="unabsorbed")``
+和 ``format_photon_index(fit["parameters"]["powerlaw.PhoIndex"])``。
+先核对实际参数名、能段、吸收模型和 ``effective_statistic``。
+存档误差只在 ``error_status="ok"`` 时使用，缺失区间不会被解释成上限。
+图注中的模型假设、时间窗和区间口径由调用者按实际分析补充。
 
 LaTeX 插入与实测
 ~~~~~~~~~~~~~~~~
 
-使用明确的最终插入宽度，例如：
+普通满栏图可按对应栏宽插入。部分跨栏宽度、等比例地图和 corner 建议使用
+PNG 自带分辨率对应的自然尺寸。``render_scale=2`` 时按一半大小插入。
 
 .. code-block:: latex
 
@@ -325,12 +393,12 @@ LaTeX 插入与实测
    \end{figure}
    \begin{figure*}
      \centering
-     \includegraphics[width=\textwidth]{double_column.pdf}
+     \includegraphics[scale=0.5]{double_column.png}
    \end{figure*}
 
 AASTeX 的 ``\plotone`` 默认宽度是 ``0.85\linewidth``，``\plottwo`` 每图是
 ``0.425\linewidth``，并受 ``\epsscale`` 影响。使用这些宏或子图时，应把实际
-部分栏宽传入：例如 ``width=0.85 * 3.352239``，而不是满栏生成后再缩小。
+部分栏宽传入：例如 ``width=0.85 * 3.352239``。
 以下片段放在首个 ``\section`` 后的正文中（标题区可能仍是单栏全宽），
 从编译日志核对实际文稿：
 
@@ -364,7 +432,7 @@ corner.py
 
    samples = np.random.default_rng(42).normal(size=(3000, 2))
    with style_context('paper'), paper_style(
-       template='aastex701', columns=1
+       template='aastex702', columns=1
    ):
        layout = resolve_layout('corner', nrows=2, ncols=2)
        fig = plt.figure(**layout['figure_kwargs'])
@@ -386,6 +454,9 @@ BXA 样本序号轨迹仍是轨迹图，不会被替换成 corner。
 参考资料
 ~~~~~~~~~
 
+* `AASTeX 7.0.2 模板 <https://journals.aas.org/wp-content/uploads/2026/06/aastex702.zip>`_。
+* `Matplotlib 保存图像 <https://matplotlib.org/stable/api/_as_gen/matplotlib.figure.Figure.savefig.html>`_
+  与 `约束布局 <https://matplotlib.org/stable/users/explain/axes/constrainedlayout_guide.html>`_。
 * `AASTeX 7.0.1 类文件（2025-05-09） <https://journals.aas.org/wp-content/uploads/2025/05/aastex701.cls>`_
   与 `AAS 模板说明 <https://journals.aas.org/aastex-package-for-manuscript-preparation/>`_。
 * `Matplotlib 点单位与线型 <https://matplotlib.org/stable/users/explain/quick_start.html#linewidths-linestyles-and-markersizes>`_
@@ -400,5 +471,5 @@ BXA 样本序号轨迹仍是轨迹图，不会被替换成 corner。
 
 :mod:`jinwu.workflows.products` 提供净光变与通量曲线、环境记录、产物索引和 quicklook 图。
 通量表的 ``kind`` 标记分时谱拟合、汇总谱拟合和固定谱形的 quicklook 换算。
-EP 观测摘要见 :mod:`jinwu.instruments.ep_reports`。
+EP 观测摘要见 :mod:`jinwu.reporting.ep`，暂现源值班简报见 :mod:`jinwu.reporting.ta`。
 :mod:`jinwu.utils.provenance` 的 JSON 工具统一处理非有限值和原子写入。

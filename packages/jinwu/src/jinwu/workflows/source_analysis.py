@@ -341,7 +341,10 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
     def _lightcurves(self, output, epochs, *, figsize=None):
         import matplotlib.pyplot as plt
         from jinwu.timing.fit import LightcurveFitter
-        from jinwu.plotting.plotstyle import get_style, series_style, apply_style, resolve_layout, save_figure, set_log_axis
+        from jinwu.plotting.plotstyle import (
+            apply_style, fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure,
+            series_style, set_log_axis, set_plot_title,
+        )
         from jinwu.workflows.products import FluxPoint, plot_flux_points
         from jinwu.timing.temporal_fit import fit_binned_lightcurve, save_binned_lightcurve_fit
 
@@ -405,8 +408,9 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                 if not count_rate:
                     set_log_axis(ax, "x", np.r_[start, stop], linthresh=float(np.min(stop - start) / 2))
                     set_log_axis(ax, "y", values - errors, linthresh=float(np.median(errors)))
-                ax.set(xlabel=xlabel, ylabel=ylabel,
-                       title=f"{self.input.target_id} · {product.instrument} · {product.band}")
+                ax.set(xlabel=xlabel, ylabel=ylabel)
+                set_plot_title(ax, f"{self.input.target_id} · {product.instrument} · {product.band}")
+                fit_panel_aspect(ax, figsize=figsize)
                 paths[f"lightcurve_{index}"] = str(save_figure(fig, output / f"lightcurve_{index:03d}",
                                                             **layout["savefig_kwargs"])["png"])
             finally:
@@ -431,7 +435,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                     )
                     has_interval = has_interval and row["error_lo"] < row["flux"]
                     if not has_interval:
-                        label += " (interval unavailable)"
+                        label += " (no interval)"
                     point = FluxPoint(
                         label=row["epoch"], start=row["time_start_s"], stop=row["time_stop_s"],
                         time=row["time_s"], time_error=row["time_error_s"], flux=row["flux"],
@@ -450,9 +454,10 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                 bounds = [(row["time_start_s"], row["time_stop_s"]) for row in flux_rows]
                 set_log_axis(ax, "x", bounds)
                 set_log_axis(ax, "y", [row["flux"] for row in flux_rows])
-                ax.set(xlabel=xlabel, ylabel="Unabsorbed flux (erg cm$^{-2}$ s$^{-1}$)",
-                       title=f"{self.input.target_id} · {emin:g}–{emax:g} keV (observer)")
-                ax.legend()
+                ax.set(xlabel=xlabel, ylabel="Unabsorbed flux\n(erg cm$^{-2}$ s$^{-1}$)")
+                set_plot_title(ax, f"{self.input.target_id} · {emin:g}–{emax:g} keV (observer)")
+                place_legend(ax, grow=figsize is None)
+                fit_panel_aspect(ax, figsize=figsize)
                 paths["flux_plot"] = str(save_figure(fig, output / "flux_lightcurve",
                                                       **layout["savefig_kwargs"])["png"])
             finally:

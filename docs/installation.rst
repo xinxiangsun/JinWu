@@ -50,7 +50,7 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
      - ``jinwu-gw``
      - HEALPix / MOC；GBM 几何另需 POSHIST
    * - 多仪器观测时段
-     - ``jinwu-coordination`` / ``jinwu[coordination]`` （源码新增）
+     - ``jinwu-coordination`` / ``jinwu[coordination]``
      - 使用 Astropy 时间和 Matplotlib，见 :doc:`usage/visualization`
    * - BXA / UltraNest
      - ``jinwu[bxa]``

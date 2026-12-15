@@ -13,7 +13,7 @@ from sphinx.util.nodes import make_refnode
 CATEGORIES = [
     ("core", "公共设置、时间与单位"), ("ogip", "OGIP 数据"), ("io", "产品读取与写出"), ("utils", "通用工具"),
     ("timing", "时域分析"), ("spectral", "能谱分析"), ("statistics", "统计推断"),
-    ("plotting", "绘图"), ("localization", "天区定位"), ("workflows", "流程与产物"),
+    ("plotting", "绘图"), ("reporting", "参数、图注与观测汇报"), ("localization", "天区定位"), ("workflows", "流程与产物"),
     ("integrations", "外部工具"), ("instruments", "仪器配置与产品扫描"),
     ("ftools", "FITS 与 FTOOLS"), ("model", "模型与背景"), ("physics", "吸收与物理工具"),
     ("host", "星表与聚类"), ("ep", "Einstein Probe"),
@@ -53,6 +53,7 @@ COMPATIBILITY_MODULES = {
     "heasoft_grouping": ("integrations.heasoft_grouping",),
     "host": ("localization.host",),
     "instruments": ("instruments.base", "instruments.ep"),
+    "instruments.ep_reports": ("reporting.ep.render_observation_summary", "reporting.ep.render_wechat_fit_messages"),
     "io": ("io",),
     "ogip.io": ("io",),
     "model_comparison": ("statistics.model_comparison",),
@@ -65,7 +66,7 @@ COMPATIBILITY_MODULES = {
     "plotstyle": ("plotting.plotstyle",),
     "products": (
         "workflows.products", "integrations.xspec.products",
-        "utils.provenance", "instruments.ep_reports",
+        "utils.provenance", "reporting.ep.render_observation_summary", "reporting.ep.render_wechat_fit_messages",
     ),
     "rebin_rs": ("timing.rebin_rs",),
     "significance": ("statistics.significance",),
@@ -88,7 +89,7 @@ COMPATIBILITY_MODULES = {
         "physics.basic.HydroDynamics",
         "physics.basic.SFH",
         "integrations.nhtot.nhtot",
-        "plotting.plotstyle.needs_sci",
+        "reporting.values.needs_sci",
         "plotting.plotstyle.format_math_label",
         "integrations.xspec.results.get_asym_err",
         "integrations.xspec.results.flux_err_from_log10",
@@ -254,15 +255,15 @@ def generate_api_pages(app):
     for path in sorted((root / "packages").glob("*/src/jinwu/**/*.py")):
         namespace = path.relative_to(root / "packages").parts[2:]
         module = ".".join(namespace)[:-3]
-        io_entry = module == "jinwu.io.__init__"
-        if io_entry:
-            module = "jinwu.io"
+        entry = {"jinwu.io.__init__": "_EXPORTS", "jinwu.reporting.__init__": "__all__"}.get(module)
+        if entry:
+            module = module.removesuffix(".__init__")
         reason = None
         if "_vendor" in namespace:
             reason = "第三方冻结实现；公开包装见 MVT / targeted search"
         elif module.startswith("jinwu.io.") or module.startswith("jinwu.ogip.io."):
             reason = "公开读写接口见 jinwu.io"
-        elif not io_entry and path.name in {"__init__.py", "__main__.py"}:
+        elif not entry and path.name in {"__init__.py", "__main__.py"}:
             reason = "包导出或 CLI；对象在定义模块记录，CLI 见流程指南"
         elif module in legacy_modules:
             reason = "兼容转发；见旧模块路径和规范定义"
@@ -272,10 +273,10 @@ def generate_api_pages(app):
             reason = "仅导入 naima 第三方模型，没有 JinWu 自定义接口"
         tree = ast.parse(path.read_text())
         names = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and not n.name.startswith("_")]
-        if io_entry:
+        if entry:
             exports = next(node.value for node in tree.body
                            if isinstance(node, ast.Assign)
-                           and any(isinstance(n, ast.Name) and n.id == "_EXPORTS" for n in node.targets))
+                           and any(isinstance(n, ast.Name) and n.id == entry for n in node.targets))
             names = [name for name in ast.literal_eval(exports) if not name.startswith("_")]
         if reason or not names:
             excluded.append({"module": module, "source": str(path.relative_to(root)), "reason": reason or "没有本模块定义的公共函数或类"})
@@ -291,7 +292,7 @@ def generate_api_pages(app):
         content = f"{module}\n{'=' * len(module)}\n\n"
         content += "参数、返回值和单位来自当前源码。构建不执行科学计算；适用条件见使用指南。\n\n"
         content += f".. automodule:: {module}\n   :members: {', '.join(names)}\n   :ignore-module-all:\n   :undoc-members:\n   :show-inheritance:\n"
-        if io_entry:
+        if entry:
             content += "   :imported-members:\n"
         if module == "jinwu.ogip.events":
             content += "\n.. autoclass:: jinwu.ogip.events.timescale\n"

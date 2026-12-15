@@ -36,7 +36,8 @@ from jinwu.plotting.libogip import (
     _render_event_txx, _render_lightcurve, _render_spectrum, _require_event,
 )
 from jinwu.plotting.plotstyle import (
-    _dedup_legend, apply_style, format_math_label, get_style, resolve_layout, save_figure, series_style,
+    _overlay_style, apply_style, fit_panel_aspect, format_math_label, get_style, place_legend,
+    resolve_layout, save_figure, set_plot_title,
 )
 
 PathLike = Union[str, Path]
@@ -458,6 +459,7 @@ def plot_spectrum(
     title: Optional[str] = None,
     grid: bool = True,
     out: Optional[PathLike] = None,
+    figsize: Optional[Tuple[float, float]] = None,
 ) -> Axes:
     """绘制 OGIP PHA 能谱。
 
@@ -466,10 +468,12 @@ def plot_spectrum(
     - ykind: "rate" 时优先 COUNTS/EXPOSURE，"counts" 时直接 COUNTS。
     - grid: 是否显示网格线；默认跟随统一样式（rcParams），False 显式关闭。
     - out: 若提供路径，则保存图片（不做任何非绘图处理）。
+    - figsize: 新建图的画布宽高（英寸）。传入 ax 时沿用其画布。
     """
     return _render_spectrum(
         _load_plot_file(src, "pha"), ax=ax, ykind=ykind,
         show_errorbar=show_errorbar, color=color, label=label, title=title, grid=grid, out=out,
+        figsize=figsize,
     )
 
 
@@ -681,9 +685,9 @@ def _draw_plot_errorbar(ax, item: dict[str, np.ndarray], mask: np.ndarray, *,
 
 #: plottype 支持的面板令牌 -> (XSPEC/绘图命令, Y 轴标签, 是否含模型曲线)
 _PLOT_PANELS: dict[str, tuple[str, str, bool]] = {
-    "ldata": ("ldata", r"|data| [ct s$^{-1}$ keV$^{-1}$]", True),
-    "eeufspec": ("eeufspec", r"E$^2$N(E) [keV cm$^{-2}$ s$^{-1}$]", True),
-    "eeuf": ("eeuf", r"E$^2$N(E) [keV cm$^{-2}$ s$^{-1}$]", True),
+    "ldata": ("ldata", r"$|\mathrm{data}|$ [ct s$^{-1}$ keV$^{-1}$]", True),
+    "eeufspec": ("eeufspec", r"$E^2 N(E)$ [keV cm$^{-2}$ s$^{-1}$]", True),
+    "eeuf": ("eeuf", r"$E^2 N(E)$ [keV cm$^{-2}$ s$^{-1}$]", True),
     "delchi": ("delchi", r"(data$-$model)/error", False),
     "ratio": ("ratio", r"data/model", False),
 }
@@ -803,7 +807,8 @@ def plotfit(
         dpi: 输出分辨率（默认300）
         density: dpi 的旧别名，仅为兼容保留；与 dpi 同给时以 dpi 为准。
         figsize: 新图尺寸；缺省采用 paper_style 画布，否则按面板数自动计算。
-        spectrum_labels: Matplotlib 图例的逐谱标签，顺序与 XSPEC 谱编号一致。
+        spectrum_labels: Matplotlib 逐谱短标签，顺序与 XSPEC 谱编号一致。
+            多谱未指定时用 Spectrum 1、Spectrum 2 等编号。
         statistic_label: Matplotlib 标题采用的统计量标签。
         **kwargs: 其他绘图参数（title/xlabel/ylabel/label）
 
@@ -864,10 +869,12 @@ def plotfit(
         xspec.Plot.setGroup(None)
     from matplotlib.cbook import normalize_kwargs
     from matplotlib.lines import Line2D
-    from matplotlib.ticker import FuncFormatter, MaxNLocator, NullFormatter
+    from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator, NullFormatter
 
     palette = get_style()["palette"]
     grouped = spectrum_labels is not None or _xspec_plot_groups(xspec) > 1
+    if grouped and spectrum_labels is None:
+        spectrum_labels = [f"Spectrum {i + 1}" for i in range(_xspec_plot_groups(xspec))]
     visual_keys = {"color", "c", "fmt", "marker", "linestyle", "ls", "linewidth", "lw",
                    "markersize", "ms", "markeredgewidth", "mew", "capsize", "capthick",
                    "elinewidth", "ecolor", "alpha"}
@@ -906,7 +913,7 @@ def plotfit(
             x_vals = item["x"]
             model_y = item.get("model", np.asarray([], dtype=float))
             mask, _ = _finite_xy_mask(item, include_model=True, positive_y=positive_y)
-            style = series_style(i)
+            style = _overlay_style(i)
             data_artist = None
             if np.any(mask):
                 data_artist = _draw_plot_errorbar(
@@ -946,13 +953,14 @@ def plotfit(
             mask, size = _finite_xy_mask(item)
             if size == 0 or not np.any(mask):
                 continue
+            style = _overlay_style(i)
             _draw_plot_errorbar(
                 ax,
                 item,
                 mask,
                 plot_kwargs=artist_options,
-                color=series_style(i)["color"] if grouped else palette["residual"],
-                marker=series_style(i)["marker"],
+                color=style["color"] if grouped else palette["residual"],
+                marker=style["marker"],
                 label=spectrum_labels[i] if spectrum_labels is not None and with_legend else None,
             )
 
@@ -985,20 +993,38 @@ def plotfit(
         if has_model:
             ax.set_yscale("log")
             plot_data_model(ax, panel_data[token], positive_y=positive_y, with_legend=(index == 0))
+            # Dense minor labels can touch on short, stacked spectra. Keep
+            # minor ticks, and label 1, 2, 5 when decades alone are too sparse.
+            low, high = ax.get_ylim()
+            span = high / low
+            ax.yaxis.set_minor_formatter(NullFormatter())
+            if span < 100:
+                locator = (MaxNLocator(nbins=4) if span < 5 else
+                           LogLocator(subs=(1, 2, 5), numticks=9))
+                ax.yaxis.set_major_locator(locator)
+                ax.yaxis.set_major_formatter(FuncFormatter(lambda value, _: f"{value:g}"))
+            if n_panels > 1:
+                # Center the whole exponent box to keep shared spines together.
+                for text in ax.get_yticklabels():
+                    text.set_verticalalignment("center")
         else:
             plot_residual(ax, panel_data[token], with_legend=(index == 0))
         if index == 0:
-            ax.set_title(title)
+            set_plot_title(ax, title)
         if token == "delchi":
             ax.axhline(0, color=palette["reference"], linestyle="--")
             ax.axhspan(-3, 3, facecolor=palette["band"], edgecolor=palette["reference"],
                        alpha=0.12, linewidth=mpl.rcParams["patch.linewidth"])
             ax.set_ylim(-5.5, 5.5)
+            if n_panels > 1:
+                # Leave the shared spine clear even with presentation-size ticks.
+                ax.set_yticks([-4, 0, 4])
+                ylab = r"$(D-M)/\sigma$"
         if index < n_panels - 1:
             ax.tick_params(axis="x", which="both", labelbottom=False)
         else:
             ax.set_xlabel("Energy (keV)")
-        ax.set_ylabel(ylab)
+        ax.set_ylabel(ylab.replace(" [", "\n[") if n_panels > 1 else ylab)
         if has_model and not positive_y:  # ratio 面板
             ax.axhline(1, color=palette["reference"], linestyle="--")
 
@@ -1011,8 +1037,9 @@ def plotfit(
         energy_axis.set_minor_formatter(NullFormatter())
 
     # 图例只放首个面板。
-    _dedup_legend(axes[0], loc="upper right", frameon=True, framealpha=0.3,
-                  handlelength=1.2, handletextpad=0.4)
+    place_legend(axes[0], grow=figsize is None, loc="upper right", frameon=True, framealpha=0.3,
+                 handlelength=1.2, handletextpad=0.4)
+    fit_panel_aspect(axes[0], figsize=figsize)
 
     output_file = None
     if output_format:

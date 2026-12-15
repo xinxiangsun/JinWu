@@ -153,7 +153,9 @@ class EventData(EventDataBase):
         **kwargs,
     ):
         import matplotlib.pyplot as _plt
-        from jinwu.plotting.plotstyle import apply_style, get_style, resolve_layout
+        from jinwu.plotting.plotstyle import (
+            apply_style, fit_panel_aspect, get_style, resolve_layout, set_plot_title,
+        )
 
         apply_style()
         if cmap is None:
@@ -243,8 +245,9 @@ class EventData(EventDataBase):
             raise ValueError('No finite RA/DEC values available for plotting')
         ra = ra[mask]
         dec = dec[mask]
+        standalone = ax is None and not _plt.get_fignums()
         if ax is None:
-            if _plt.get_fignums():
+            if not standalone:
                 ax = _plt.gca()
             else:
                 _, ax = _plt.subplots(**resolve_layout("single", figsize=figsize)["figure_kwargs"])
@@ -259,9 +262,11 @@ class EventData(EventDataBase):
         if title is None:
             fname = Path(str(getattr(self, 'path', ''))).name
             title = f'{fname} sky image' if fname else 'Sky image'
-        ax.set_title(title)
+        set_plot_title(ax, title)
         if show_grid is not None:
             ax.grid(show_grid)
+        if standalone:
+            fit_panel_aspect(ax, figsize=figsize)
         return ax
 
     def timescale(
