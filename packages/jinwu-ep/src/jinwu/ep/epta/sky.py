@@ -199,7 +199,8 @@ def _image_status(wcs, usable, circles, counterparts):
     for circle in circles:
         angles, radii = np.meshgrid(np.arange(0, 360, 10), [0, 0.5, 1])
         points = _position(circle).directional_offset_by(angles*u.deg, radii*circle["radius_arcsec"]*u.arcsec)
-        y, x = wcs.world_to_array_index(points)
+        # Astropy 5 returns nested lists for a grid of sky coordinates.
+        y, x = np.asarray(wcs.world_to_array_index(points))
         inside = (y >= 0) & (x >= 0) & (y < usable.shape[0]) & (x < usable.shape[1])
         if not inside.all() or not usable[y, x].all():
             return "partial_coverage"

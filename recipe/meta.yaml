@@ -23,9 +23,9 @@ requirements:
     - setuptools
   run:
     - python >={{ python_min }}
-    - numpy
-    - scipy
-    - astropy >=7.1.0
+    - numpy >=1.23.5
+    - scipy >=1.9
+    - astropy >=5.3.4
     - matplotlib >=3.7
     - pillow
   # --- 仪器包（独立发行，均依赖 jinwu；发布后各自建 conda 配方） ---

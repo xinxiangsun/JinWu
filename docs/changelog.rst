@@ -9,6 +9,12 @@ Changelog
 v0.5.7 (2026-12-20)
 -------------------
 
+* 新增 ``conda install 'jinwu=0.5.7[extras=conda]'``，安装 ``jinwu[all]`` 中除
+  Rust 扩展以外的依赖。pip 的 ``[all]`` 仍包含 ``jinwurs``。见 :doc:`installation`。
+* ``jinwu-fermi`` 支持 ``astro-gdt 2.1.0`` 和 ``astro-gdt-fermi 2.1.1``，
+  可保留 SciPy 1.16.1。适配旧版 GDT 的连续事件 GTI 和背景谱计数误差写出。
+* 核心包支持 NumPy 1.23.5 和 Astropy 5.3.4。EP 定位图兼容旧版 WCS 返回的索引列表。
+  GW 插件也放宽了 astropy-healpix、MOCPy 和 ligo-gracedb 的版本下限。
 * 修复 ``conda-pypi`` 将 ``ligo.skymap`` 记作 ``ligo-skymap`` 导致的安装失败。
   ``jinwu-gw`` 使用共享的 HEALPix 读取器，移除了未使用的 ``ligo.skymap`` 依赖，
   并直接声明绘制 MOC 边界所需的 ``networkx``。天图读取和覆盖概率计算保持不变。

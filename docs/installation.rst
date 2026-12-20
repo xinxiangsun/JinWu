@@ -8,8 +8,8 @@
 各包当前源码版本为 |release|，声明 Python ≥ 3.11，本手册的构建环境为 Python 3.12。
 HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由普通 pip 安装代替。
 
-在 Ubuntu 26.04 的 Python 3.14 环境安装 Fermi 插件时，其依赖
-``astro-gdt`` 使用需要从源码编译的 ``healpy 1.18.x``。先安装
+在 Ubuntu 26.04 的 Python 3.14 环境安装 Fermi 插件时，若选择了
+``astro-gdt 2.2.x``，其依赖 ``healpy 1.18.x`` 可能需要从源码编译。先安装
 ``libhealpix-cxx-dev``、``libsharp-dev`` 和 ``libcfitsio-dev``，
 再运行 pip。安装后可用 ``python -c "import healpy"`` 检查动态库加载。
 
@@ -80,16 +80,34 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
 PyPI 的实际文件决定可安装版本与平台。``jinwurs`` 的发布目标为 Linux x86_64 与
 macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展。
 
-如果已启用 Rattler 求解器、``conda-forge`` 和 ``conda-pypi`` 频道，
-可在目标环境中一起安装 GW、Fermi、GECAM 和协同观测插件。
+用 Conda 安装
+-------------
+
+以下命令使用支持 extras 的 Rattler 求解器和 ``conda-forge``、``conda-pypi`` 频道。
+在目标环境中任选一种。已有科研环境建议先加 ``--dry-run`` 检查变动。
 
 .. code-block:: bash
 
+   # 只装四个插件及其依赖
    conda install 'jinwu-gw>=0.5.7' jinwu-fermi jinwu-gecam jinwu-coordination
+   # 安装日常分析、星表、聚类、BXA 和文档依赖
+   conda install 'jinwu=0.5.7[extras=conda]'
+
+Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免 zsh 展开方括号。
+与 pip 的 ``jinwu[all]`` 相比，这个组只少了 ``jinwurs``。
+``conda-pypi`` 只索引纯 Python wheel，无法直接提供 Rust 扩展。需要加速时，
+完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.5.7'``。
+两个组都不自动安装 Swift。
+
+从 0.5.7 起，``jinwu-fermi`` 可使用 ``astro-gdt 2.1.0`` 和 ``astro-gdt-fermi 2.1.1``。
+若需保留 SciPy 1.16.1，在上面的命令中加上 ``'scipy=1.16.1'``。
+这组旧版 GDT 来自 ``conda-pypi``。使用严格频道优先级时，
+可在本次命令中显式指定 ``conda-pypi::astro-gdt=2.1.0``。
+``astro-gdt 2.2.3`` 自身要求 SciPy ≥ 1.16.3。
 
 旧版 ``jinwu-gw`` 在 ``conda-pypi`` 索引中要求 ``ligo-skymap``。
 即使装有 conda-forge 的 ``ligo.skymap``，求解器也可能找不到该依赖。
-从 0.5.7 起，GW 覆盖报告无需安装 ``ligo.skymap``。已有环境可先加 ``--dry-run`` 检查依赖变动。
+从 0.5.7 起，GW 覆盖报告无需安装 ``ligo.skymap``。
 
 安装当前源码
 --------------

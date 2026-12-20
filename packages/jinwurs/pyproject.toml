@@ -12,7 +12,7 @@ authors = [
     { name = "Xinxiang Sun", email = "sunxx@nao.cas.cn" }
 ]
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.24"]
+dependencies = ["numpy>=1.23.5"]
 keywords = ["astrophysics", "transient", "x-ray", "rebinning", "statistics"]
 classifiers = [
     "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",

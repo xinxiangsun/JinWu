@@ -34,6 +34,17 @@ python -m pip install "jinwu[ep]"
 
 核心与仪器包共享 `jinwu` 命名空间。其他仪器插件和可选功能见下方的可选依赖。
 
+### 通过 Conda 安装 JinWu
+
+启用 Rattler、`conda-forge` 和 `conda-pypi` 后，可以在目标环境中安装日常分析依赖。
+
+```bash
+conda install 'jinwu=0.5.7[extras=conda]'
+```
+
+与 pip 的 `jinwu[all]` 相比，这个组只少了 Rust 加速包 `jinwurs`。两者都不自动安装 Swift。
+已有环境建议先加 `--dry-run` 检查变动。Rust 安装方式和 SciPy 版本冲突见[安装说明](docs/installation.rst)。
+
 ### 通过 Conda 安装 HEASoft
 
 先安装 Conda（例如 [Miniforge](https://github.com/conda-forge/miniforge)），再从 HEASARC 的官方频道创建独立环境。做 EP 谱分析时，可以在同一环境安装 EP 插件。

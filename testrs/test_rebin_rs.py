@@ -1,14 +1,13 @@
-"""Test Rust rebinning vs Python reference implementation.
+"""Compare the Rust and Python fractional overlap implementations.
 
-Verifies numerical identity between `ops.rebin_lightcurve()` and
-`rebin_rs.rebin_lightcurve_rs()` across a range of inputs.
+The public rebin_lightcurve counts events or coadds whole bins.
 """
 
 import numpy as np
 import pytest
 
 from jinwu.ogip.data import LightcurveData
-from jinwu.timing.binning import rebin_lightcurve
+from jinwu.ogip.rebin import _rebin_lightcurve as rebin_by_overlap
 from jinwu.timing.rebin_rs import rebin_lightcurve_rs, _HAS_RUST
 
 
@@ -57,7 +56,7 @@ class TestRebinIdentity:
     @pytest.mark.parametrize("is_rate", [False, True])
     def test_identity(self, binsize, method, is_rate):
         lc = make_lc(n=200, dt=3.0, is_rate=is_rate)
-        py_result = rebin_lightcurve(lc, binsize=binsize, method=method)
+        py_result = rebin_by_overlap(lc, binsize=binsize, method=method)
         rs_result = rebin_lightcurve_rs(lc, binsize=binsize, method=method)
 
         np.testing.assert_allclose(
@@ -75,21 +74,21 @@ class TestRebinIdentity:
 
     def test_identity_with_align_ref(self):
         lc = make_lc(n=100, dt=7.0)
-        py_result = rebin_lightcurve(lc, binsize=30.0, align_ref=0.0)
+        py_result = rebin_by_overlap(lc, binsize=30.0, align_ref=0.0)
         rs_result = rebin_lightcurve_rs(lc, binsize=30.0, align_ref=0.0)
         np.testing.assert_allclose(py_result.value, rs_result.value, atol=1e-12)
 
     def test_identity_small_binsize_enforced(self):
         """When binsize < max orig bin, it's silently raised."""
         lc = make_lc(n=50, dt=10.0)
-        py_result = rebin_lightcurve(lc, binsize=3.0)
+        py_result = rebin_by_overlap(lc, binsize=3.0)
         rs_result = rebin_lightcurve_rs(lc, binsize=3.0)
         np.testing.assert_allclose(py_result.value, rs_result.value, atol=1e-12)
 
     def test_identity_empty_bin_nan(self):
         lc = make_lc(n=10, dt=1.0)
         # Use huge binsize to get zero-exposure bins at edge
-        py_result = rebin_lightcurve(lc, binsize=100.0, empty_bin="nan")
+        py_result = rebin_by_overlap(lc, binsize=100.0, empty_bin="nan")
         rs_result = rebin_lightcurve_rs(lc, binsize=100.0, empty_bin="nan")
         np.testing.assert_allclose(
             py_result.value, rs_result.value, atol=1e-12, equal_nan=True
@@ -101,7 +100,7 @@ class TestRebinIdentity:
             time=np.array([], dtype=float), value=np.array([], float),
             error=None, dt=1.0, exposure=0.0, is_rate=False,
         )
-        py_result = rebin_lightcurve(lc, binsize=10.0)
+        py_result = rebin_by_overlap(lc, binsize=10.0)
         rs_result = rebin_lightcurve_rs(lc, binsize=10.0)
         assert len(py_result.time) == len(rs_result.time) == 0
 
@@ -116,7 +115,7 @@ def test_rebin_performance():
     # Python
     t0 = time.perf_counter()
     for _ in range(50):
-        _ = rebin_lightcurve(lc, binsize=5.0)
+        _ = rebin_by_overlap(lc, binsize=5.0)
     t_py = (time.perf_counter() - t0) * 1000
 
     # Rust

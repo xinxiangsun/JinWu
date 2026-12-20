@@ -114,7 +114,8 @@ def test_dr11_without_cds_keeps_ids_morphology_and_redshift_sources(tmp_path, mo
     requests = pytest.importorskip("requests")
     center = SkyCoord(0, 2, unit="deg")
     pos = center.directional_offset_by(270 * u.deg, [1, 2, 3, 4, 5, 6, 11] * u.arcsec)
-    ids = np.arange(7, dtype=np.int64) + 48423160378299357
+    first_id = 48423160378299357
+    ids = np.arange(first_id, first_id + 7, dtype=np.int64)
     raw = Table(dict(ls_id_dr11=ids, ra=pos.ra.deg, dec=pos.dec.deg,
                      brick_primary=[1, 1, 1, 1, 1, 0, 1], type=["PSF", "SER", "REX", "PSF", "DUP", "EXP", "DEV"],
                      fitbits=[8192, 0, 0, 4224, 128, 0, 0], flux_r=[-1., 10, 1, 1, 0, 1, 2],

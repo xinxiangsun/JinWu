@@ -791,6 +791,39 @@ def fetch_gbm_products_for_interval(
     )
 
 
+def _write_gbm_spectrum(product, path: Path, *, poisson_errs: bool) -> None:
+    """Write count spectra with the same channel and error conventions on GDT 2.1 and 2.2."""
+    from inspect import signature
+
+    if "poisson_errs" in signature(product.write).parameters:
+        product.write(path.parent, filename=path.name, poisson_errs=poisson_errs, overwrite=True)
+        return
+
+    # Before 2.2.3 the BAK writer only supported rates. Reuse GDT's integer
+    # PHA count encoding and carry the fitted uncertainties in counts.
+    from astropy.io import fits
+    from gdt.core.pha import Pha
+
+    spectrum = Pha._spectrum_table(product)
+    if not poisson_errs:
+        error = fits.Column(name="STAT_ERR", format="E", unit="count", array=product.data.count_uncertainty)
+        spectrum = fits.BinTableHDU.from_columns(
+            [spectrum.columns["CHANNEL"], spectrum.columns["COUNTS"], error], header=spectrum.header,
+        )
+    spectrum.header.remove("POISERR", ignore_missing=True)
+    spectrum.header.update(HDUCLAS3="COUNT", POISSERR=poisson_errs, TELESCOP="GLAST", INSTRUME="GBM")
+    if product.trigtime is None:
+        # GDT 2.1 otherwise tries to annotate nonexistent TZERO columns.
+        gti = fits.BinTableHDU.from_columns([
+            fits.Column(name="START", format="D", unit="s", array=product.gti.low_edges()),
+            fits.Column(name="STOP", format="D", unit="s", array=product.gti.high_edges()),
+        ], header=product.headers["GTI"])
+    else:
+        gti = product._gti_table()
+    primary = fits.PrimaryHDU(header=product.headers["PRIMARY"])
+    fits.HDUList([primary, spectrum, product._ebounds_table(), gti]).writeto(path, overwrite=True, checksum=True)
+
+
 def extract_gbm_spectral_products(
     tte_paths: Sequence[str | Path],
     *,
@@ -852,7 +885,7 @@ def extract_gbm_spectral_products(
         energy_range=(e_min, e_max)
     )
     source_name = f"gbm_{detector}_source.pha"
-    source_pha.write(outdir, filename=source_name, poisson_errs=True, overwrite=True)
+    _write_gbm_spectrum(source_pha, outdir / source_name, poisson_errs=True)
     fit_start = min(start for start, _ in background_ranges)
     fit_stop = max(stop for _, stop in background_ranges)
     grid = tte.data.channel_slice(int(channels[0]), int(channels[-1])).time_slice(
@@ -873,7 +906,7 @@ def extract_gbm_spectral_products(
     )
     bak = integrate_background_interval(fitter, ranges[0])
     background_name = f"gbm_{detector}_background.bak"
-    bak.write(outdir, filename=background_name, poisson_errs=False, overwrite=True)
+    _write_gbm_spectrum(bak, outdir / background_name, poisson_errs=False)
     background_variants: dict[int, Path] = {}
     # Materialize only models that passed the residual gate and were within
     # one standard error of the best predictive score.  The fit stage will
@@ -884,12 +917,7 @@ def extract_gbm_spectral_products(
             continue
         variant = integrate_background_interval(candidate_fitter, ranges[0])
         variant_name = f"gbm_{detector}_background_order{int(order)}.bak"
-        variant.write(
-            outdir,
-            filename=variant_name,
-            poisson_errs=False,
-            overwrite=True,
-        )
+        _write_gbm_spectrum(variant, outdir / variant_name, poisson_errs=False)
         background_variants[int(order)] = outdir / variant_name
     return GBMSpectralProducts(
         detector=str(detector).lower(),

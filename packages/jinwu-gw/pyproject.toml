@@ -12,15 +12,15 @@ requires-python = ">=3.11"
 dependencies = [
     "jinwu>=0.5.5,<0.6",
     "jinwu-fermi>=0.5.0,<0.6",
-    "numpy>=1.24",
-    "astropy>=7.1",
+    "numpy>=1.23.5",
+    "astropy>=5.3.4",
     "matplotlib>=3.7",
     "requests>=2.25",
-    "astropy-healpix>=1.1",
-    "mocpy>=0.20",
+    "astropy-healpix>=1.0.3",
+    "mocpy>=0.17.1",
     "networkx>=2.5",  # MOC.get_boundaries() in the coverage plots
     "healpy>=1.16",
-    "ligo-gracedb>=2.15",
+    "ligo-gracedb>=2.13.2",
 ]
 keywords = ["astrophysics", "gravitational waves", "sky map", "GBM", "Einstein Probe"]
 classifiers = [

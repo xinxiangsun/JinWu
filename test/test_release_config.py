@@ -105,6 +105,24 @@ def test_gw_declares_map_plot_dependencies_without_ligo_skymap():
     assert "0.5.6" not in Requirement(core["optional-dependencies"]["gw"][0]).specifier
 
 
+def test_conda_extra_keeps_the_all_plugins_without_native_rust():
+    project = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
+    extras = project["optional-dependencies"]
+    assert Requirement(extras["all"][0]).extras == {"conda", "rust"}
+    assert Requirement(extras["conda"][0]).extras == {
+        "docs", "ep", "fermi", "gw", "gecam", "coordination", "skymap", "crossmatch", "cluster", "bxa",
+    }
+
+
+def test_fermi_allows_the_gdt_pair_for_scipy_1_16_1():
+    project = tomllib.loads((ROOT / "packages/jinwu-fermi/pyproject.toml").read_text())["project"]
+    deps = {r.name: r.specifier for r in map(Requirement, project["dependencies"])}
+    assert "2.1.0" in deps["astro-gdt"]
+    assert "2.1.1" in deps["astro-gdt-fermi"]
+    # Earlier releases lack ContinuousFinder and TriggerFinder.
+    assert "2.1.0" not in deps["astro-gdt-fermi"]
+
+
 def test_ep_release_rejects_core_without_daily_fit_api():
     core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
     ep = tomllib.loads((ROOT / "packages/jinwu-ep/pyproject.toml").read_text())["project"]
@@ -121,6 +139,8 @@ def test_ep_release_rejects_core_without_daily_fit_api():
     # The DR11 catalog module and its EPTA caller were introduced together.
     assert "0.5.5" not in core_requirement.specifier
     assert "0.5.5" not in ep_requirement.specifier
+    # Astropy 5 returns lists for WCS grids, which EP 0.5.6 cannot index.
+    assert "0.5.6" not in ep_requirement.specifier
 
 
 @pytest.mark.parametrize("extra", ["ep", "fermi", "gbm", "gw", "coordination"])

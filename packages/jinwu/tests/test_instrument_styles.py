@@ -701,6 +701,7 @@ def test_fxt_pipeline_does_not_override_flux_curve_appearance(tmp_path, saved_fi
 @pytest.fixture
 def gbm_lightcurve_case(tmp_path):
     """Reuse the real synthetic GDT input for rendering and process-state checks."""
+    pytest.importorskip("jinwu.fermi")
     from gdt.core.data_primitives import Ebounds, EventList, Gti
     from gdt.missions.fermi.gbm.headers import TteHeaders
     from gdt.missions.fermi.gbm.tte import GbmTte
@@ -714,7 +715,8 @@ def gbm_lightcurve_case(tmp_path):
     start, stop = job.interval.start_met, job.interval.stop_met
     events = EventList(times=np.array([start + .001, stop - .001]), channels=np.array([0, 0]),
                        ebounds=Ebounds.from_bounds(np.arange(1, 129), np.arange(2, 130)))
-    tte = GbmTte.from_data(events, gti=Gti.from_list([(start, stop)]), headers=TteHeaders())
+    # GDT 2.1 requires a TZERO offset when writing even absolute MET.
+    tte = GbmTte.from_data(events, gti=Gti.from_list([(start, stop)]), headers=TteHeaders(), trigger_time=0.)
     tte.write(tmp_path, filename="glg_tte_n0_test.fit", overwrite=True)
     pipe = GBMPipeline(job, config=GBMContinuous(nai_band_keV=(1., 2.), lc_bin_s=4.))
     context = {"windows": StageResult(data={"segment_met": [start, stop]}),

@@ -145,6 +145,33 @@ def test_safe_response_command_uses_native_detector_names(tmp_path):
     assert command.arguments[-1] == str(tmp_path.resolve())
 
 
+def test_continuous_gdt_spectra_preserve_counts_errors_and_absolute_gti(tmp_path):
+    from astropy.io import fits
+    from gdt.core.background.primitives import BackgroundSpectrum
+    from gdt.core.data_primitives import EnergyBins, Gti
+    from gdt.core.pha import Bak, Pha
+
+    start = 770829595.0
+    gti = Gti.from_list([(start, start + 10)])
+    lo, hi = [10., 20.], [20., 30.]
+    source = Pha.from_data(EnergyBins([5, 0], lo, hi, 8.), gti=gti, channel_mask=[True, False])
+    background = Bak.from_data(BackgroundSpectrum([1., 2.], [.25, .5], lo, hi, [8., 8.]), gti=gti)
+    for product, name, poisson in [(source, "source.pha", True), (background, "background.bak", False)]:
+        path = tmp_path / name
+        gbm_pipeline._write_gbm_spectrum(product, path, poisson_errs=poisson)
+        with fits.open(path, memmap=False, checksum=True) as hdus:
+            np.testing.assert_array_equal(hdus["GTI"].data["START"], [start])
+            np.testing.assert_array_equal(hdus["GTI"].data["STOP"], [start + 10])
+            np.testing.assert_array_equal(hdus["EBOUNDS"].data["E_MIN"], lo)
+            assert hdus["SPECTRUM"].header["EXPOSURE"] == 8.
+            rows = hdus["SPECTRUM"].data
+            np.testing.assert_array_equal(rows["COUNTS"], [5, 0] if poisson else [8, 16])
+            if poisson:
+                np.testing.assert_array_equal(rows["QUALITY"], [0, 1])
+            else:
+                np.testing.assert_array_equal(rows["STAT_ERR"], [2., 4.])
+
+
 def test_profile_amplitude_reuses_gbm_gaussian_background_contract():
     config = instrument("GBM", detector="N0")
     config.upper_limit = replace(config.upper_limit, result_modes=("observed_upper_bound",))

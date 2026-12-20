@@ -806,8 +806,9 @@ def test_duration_reference_strokes_and_band_edges_follow_rc():
             assert patch.get_linewidth() == 2.3
             assert patch.get_edgecolor()[-1] > 0
     t90 = next(p for p in rate.patches if p.get_label().startswith("T90 interval"))
-    assert t90.get_x() == pytest.approx(1.1)
-    assert t90.get_width() == pytest.approx(.8)
+    # Span patches are polygons before Matplotlib 3.9 and rectangles thereafter.
+    bounds = t90.get_path().get_extents(t90.get_patch_transform())
+    assert bounds.intervalx == pytest.approx((1.1, 1.9))
     assert blocks.patches[1].get_hatch() == "///"
     assert r"Li-Ma $> 5.0\sigma$" in blocks.patches[1].get_label()
     keys = [text.get_text() for text in fig.legends[0].texts]
@@ -829,8 +830,8 @@ def test_plotfit_reference_stroke_and_band_edge_follow_rc(tmp_path, monkeypatch)
     band = residual.patches[0]
     assert band.get_linewidth() == 2.3
     assert band.get_edgecolor()[-1] > 0
-    assert band.get_y() == -3
-    assert band.get_height() == 6
+    bounds = band.get_path().get_extents(band.get_patch_transform())
+    assert bounds.intervaly == pytest.approx((-3, 3))
 
 
 @pytest.mark.parametrize("status, marker, shared, review", [
@@ -1152,6 +1153,7 @@ def test_gbm_owned_single_layout_is_local(tmp_path, layout_exports, figsize, pap
     from contextlib import nullcontext
     from pathlib import Path
     from PIL import Image
+    pytest.importorskip("jinwu.fermi")
     from gdt.core.data_primitives import Ebounds, EventList, Gti
     from gdt.missions.fermi.gbm.headers import TteHeaders
     from gdt.missions.fermi.gbm.tte import GbmTte
@@ -1166,7 +1168,8 @@ def test_gbm_owned_single_layout_is_local(tmp_path, layout_exports, figsize, pap
     start, stop = job.interval.start_met, job.interval.stop_met
     events = EventList(times=np.array([start + .001, stop - .001]), channels=np.array([0, 0]),
                       ebounds=Ebounds.from_bounds(np.arange(1, 129), np.arange(2, 130)))
-    tte = GbmTte.from_data(events, gti=Gti.from_list([(start, stop)]), headers=TteHeaders())
+    # GDT 2.1 requires a TZERO offset when writing even absolute MET.
+    tte = GbmTte.from_data(events, gti=Gti.from_list([(start, stop)]), headers=TteHeaders(), trigger_time=0.)
     tte.write(tmp_path, filename="tte.fit", overwrite=True)
     pipe = GBMPipeline(job, config=GBMContinuous(nai_band_keV=(1., 2.), lc_bin_s=4.))
     context = {"windows": StageResult(data={"segment_met": [start, stop]}),

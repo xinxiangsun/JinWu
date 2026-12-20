@@ -41,12 +41,6 @@ from jinwu.integrations.xspec.results import flux_err_from_log10, get_asym_err
 from jinwu.statistics.significance import li_ma_snr
 from jinwu.utils.compression import extract_all_gz_recursive, gunzip
 
-try:  # 0.2.0 起 generate_download_url 移植到 jinwu-fermi（可选包）
-    from jinwu.fermi.gbm import generate_download_url
-except ImportError:  # 无 fermi extra 时跳过 GBM URL 测试
-    generate_download_url = None
-
-
 # ---------------------------------------------------------------------------
 # 1a. li_ma_snr — Li & Ma 信噪比公式 / Li & Ma SNR formula
 # ---------------------------------------------------------------------------
@@ -335,8 +329,8 @@ class TestGenerateDownloadUrl:
         / Passing an astropy Time object should generate a URL pointing
         to the NASA HEASARC server.
         """
-        if generate_download_url is None:
-            pytest.skip("jinwu-fermi extra not installed")
+        pytest.importorskip("jinwu.fermi")
+        from jinwu.fermi.gbm import generate_download_url
         from astropy.time import Time
 
         t = Time("2024-06-15T12:00:00", format="isot")
@@ -361,6 +355,8 @@ class TestGenerateDownloadUrl:
         不同日期应生成指向不同目录的 URL。
         / Different dates should generate URLs pointing to different directories.
         """
+        pytest.importorskip("jinwu.fermi")
+        from jinwu.fermi.gbm import generate_download_url
         from astropy.time import Time
 
         t1 = Time("2023-01-01T00:00:00", format="isot")

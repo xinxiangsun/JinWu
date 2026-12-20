@@ -14,8 +14,8 @@ authors = [
 requires-python = ">=3.11"
 dependencies = [
     "jinwu>=0.5.5,<0.6",
-    "astro-gdt>=2.2",
-    "astro-gdt-fermi>=2.2",
+    "astro-gdt>=2.1",
+    "astro-gdt-fermi>=2.1.1",
     "requests>=2.25",
 ]
 keywords = ["astrophysics", "transient", "fermi", "gbm", "jinwu"]

@@ -25,6 +25,7 @@ requirements:
     - maturin
   run:
     - python
+    - numpy >=1.23.5
 
 test:
   imports:

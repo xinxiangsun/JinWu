@@ -270,3 +270,4 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `render_duration_summary` / `render_lightcurve_fit` | `jinwu.reporting.timing` | 汇报时标边界与未解误差、光变拟合参数与统计量 | 是 |
 | `query_desi_dr11` / `match_desi_dr11` / `HostGalaxyFinder.query_desi_dr11` | `jinwu.localization.catalogs` / `jinwu.localization.host` | 在线或本地做 DR11 光学交叉匹配，保留形态、质量标记、测光及红移来源 | 是 |
 | `dr11_cutout_request` / `dr11_rgb` | `jinwu.localization.catalogs` | 生成 Legacy Viewer 切图参数并读取带天球 WCS 和覆盖掩码的 DR11 grz 彩图 | 是 |
+| `_write_gbm_spectrum`（内部） | `jinwu.fermi.gbm.pipeline` | 为 `extract_gbm_spectral_products` 统一写出 GDT 2.1 和 2.2 的源谱、背景谱和候选背景谱，保留计数误差和 GTI | 是 |
