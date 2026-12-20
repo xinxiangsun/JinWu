@@ -1,4 +1,6 @@
+from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 
 import astropy.units as u
 import numpy as np
@@ -10,6 +12,7 @@ from astropy.wcs import WCS
 from PIL import Image
 
 from jinwu.ep.epta.sky import run_sky
+from jinwu.localization.catalogs import match_desi_dr11
 from jinwu.localization.host import HostGalaxyFinder
 
 
@@ -25,8 +28,10 @@ def _image(path, center, width=400):
 def test_local_finding_chart_uses_all_error_circles(tmp_path):
     center = SkyCoord(0.001, 2, unit="deg")
     positions = center.directional_offset_by(270*u.deg, [5, 15, 200]*u.arcsec)
-    Table({"RA": positions.ra.deg, "DEC": positions.dec.deg, "Type": ["G", "*", "G"],
-           "Object Name": ["near", "star", "outside"]}).write(tmp_path / "ned.ecsv")
+    ned = Table({"RA": positions.ra.deg, "DEC": positions.dec.deg, "Type": ["G", "*", "G"],
+                 "Object Name": ["near", "star", "outside"]})
+    ned["RA"].unit = ned["DEC"].unit = u.UnrecognizedUnit("degrees")
+    ned.write(tmp_path / "ned.ecsv")
     _image(tmp_path / "survey.fits", center)
     circles = [{"kind": kind, "ra_deg": center.ra.deg, "dec_deg": center.dec.deg}
                for kind in ("wxt_ground", "fxt_beidou", "fxt_ground")]
@@ -105,6 +110,97 @@ def test_vizier_http_success_can_carry_a_service_error(monkeypatch):
         HostGalaxyFinder.query_catalog(SkyCoord(7, 1, unit="deg"), 3*u.arcmin, "VII/291/gladep")
 
 
+def test_dr11_without_cds_keeps_ids_morphology_and_redshift_sources(tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    center = SkyCoord(0, 2, unit="deg")
+    pos = center.directional_offset_by(270 * u.deg, [1, 2, 3, 4, 5, 6, 11] * u.arcsec)
+    ids = np.arange(7, dtype=np.int64) + 48423160378299357
+    raw = Table(dict(ls_id_dr11=ids, ra=pos.ra.deg, dec=pos.dec.deg,
+                     brick_primary=[1, 1, 1, 1, 1, 0, 1], type=["PSF", "SER", "REX", "PSF", "DUP", "EXP", "DEV"],
+                     fitbits=[8192, 0, 0, 4224, 128, 0, 0], flux_r=[-1., 10, 1, 1, 0, 1, 2],
+                     flux_ivar_r=[1., 4, 0, 1, 0, 1, 2], z_spec=[-99., -99, .03, -99, -99, -99, -99],
+                     z_phot_mean_i=[.6] * 7, z_phot_std_i=[.1] * 7, survey=["", "", "DESI", "", "", "", ""]))
+    payload = BytesIO()
+    raw.write(payload, format="votable")
+    _image(tmp_path / "base.fits", center, width=40)
+    data, header = fits.getdata(tmp_path / "base.fits", header=True)
+    header.update(VERSION="DR11", BANDS="grz")
+    cube = BytesIO()
+    fits.writeto(cube, np.stack([data] * 3), header)
+    calls = []
+
+    def get(url, *, params, timeout):
+        calls.append(url)
+        if url == "https://datalab.noirlab.edu/tap/sync":
+            assert "LEFT JOIN ls_dr11.photo_z AS p ON t.ls_id_dr11=p.ls_id_dr11" in params["QUERY"]
+            body = payload.getvalue()
+        else:
+            assert url == "https://www.legacysurvey.org/viewer/fits-cutout"
+            assert params["layer"] == "ls-dr11" and params["bands"] == "grz"
+            body = cube.getvalue()
+        return SimpleNamespace(content=body, url=url, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(requests, "get", get)
+    config = {"catalogs": ["ls-dr11"], "localizations": [{"kind": "fxt_ground", "ra_deg": 0, "dec_deg": 2}],
+              "counterparts": [{"name": "optical", "ra_deg": pos[1].ra.deg, "dec_deg": pos[1].dec.deg}]}
+    result = run_sky(config, tmp_path)
+    assert result["status"] == "completed" and result["survey"] == "ls-dr11"
+    matches = Table.read(result["candidates"])
+    assert list(matches["source_id"]) == list(ids[:5].astype(str))
+    assert matches["host_candidate"].tolist() == [False, True, True, False, False]
+    assert matches["stellar_candidate"].tolist() == [False, False, False, True, False]
+    assert "ITERATIVE" in matches["evidence"][0] and np.isnan(matches["redshift"][0])
+    assert matches["redshift_field"][1:3].tolist() == ["Z_PHOT_MEAN_I", "Z_SPEC"]
+    assert matches["redshift_survey"][2] == "DESI"
+    np.testing.assert_allclose(matches["redshift"][1:3], [.6, .03])
+    np.testing.assert_allclose(matches["counterpart_separation_arcsec"], [1, 0, 1, 2, 3], atol=1e-7)
+    np.testing.assert_allclose(matches["rmag"][:3], [np.nan, 20, np.nan])
+    assert matches["e_rmag"][1] == pytest.approx(2.5 / np.log(10) / 20)
+    assert run_sky(config, tmp_path)["status"] == "completed"
+    assert len(calls) == 2
+
+
+def test_dr11_local_units_are_converted_without_relabeling_input():
+    center = SkyCoord(10, 20, unit="deg")
+    table = Table({"RA": [center.ra.rad] * u.rad, "DEC": [center.dec.rad] * u.rad,
+                   "TYPE": ["EXP"], "LS_ID_DR11": [48423160378299357],
+                   "SHAPE_R": [500] * u.mas, "FLUX_R": [1e-8] * u.mgy, "FLUX_IVAR_R": [4.]})
+    table["FLUX_IVAR_R"].unit = u.UnrecognizedUnit("nanomaggies^(-2)")
+    result = match_desi_dr11(table, center, 1 * u.arcsec)
+    np.testing.assert_allclose([result[key][0] for key in ("RA", "DEC", "SHAPE_R", "rmag")], [10, 20, .5, 20])
+    assert table["RA"].unit == u.rad and result["RA"].unit == u.deg
+    assert result["FLUX_IVAR_R"].unit == u.nmgy**-2
+    table["FLUX_R"].unit = u.Jy
+    with pytest.raises(u.UnitConversionError):
+        match_desi_dr11(table, center, 1 * u.arcsec)
+
+
+def test_dr11_tap_overflow_uses_viewer_and_propagates_viewer_errors(monkeypatch):
+    requests = pytest.importorskip("requests")
+    center = SkyCoord(0, 1, unit="deg")
+    catalog = BytesIO()
+    Table({"ls_id_dr11": [48423160378299357], "ra": [359.999], "dec": [1.],
+           "type": ["EXP"]}).write(catalog, format="fits")
+    viewer = iter([catalog.getvalue(), b"No catalog sources in layer and RA,Dec box", b"Gateway error"])
+
+    def get(url, *, params, timeout):
+        if url.endswith("/tap/sync"):
+            body = b'<VOTABLE><RESOURCE><INFO name="QUERY_STATUS" value="OVERFLOW"/></RESOURCE></VOTABLE>'
+        else:
+            assert url.endswith("/ls-dr11/cat.fits") and params["ralo"] > params["rahi"]
+            body = next(viewer)
+        return SimpleNamespace(content=body, url=url, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(requests, "get", get)
+    table = HostGalaxyFinder.query_catalog(center, 10 * u.arcsec, "ls-dr11")
+    assert table.meta["service"] == "Legacy Viewer" and not table.meta["photo_z_available"]
+    assert "OVERFLOW" in table.meta["fallback_reason"]
+    assert table["classification"][0] == "Galaxy" and np.isnan(table["redshift"][0])
+    assert len(HostGalaxyFinder.query_catalog(center, 10 * u.arcsec, "ls-dr11")) == 0
+    with pytest.raises(RuntimeError, match="Legacy Viewer failed"):
+        HostGalaxyFinder.query_catalog(center, 10 * u.arcsec, "ls-dr11")
+
+
 def test_missing_localization_and_invalid_confidence(tmp_path):
     assert run_sky({}, tmp_path)["status"] == "missing_localization"
     assert run_sky({"enabled": False}, tmp_path)["status"] == "disabled"
@@ -141,8 +237,6 @@ def test_charts_cap_markers_without_dropping_catalog_rows(tmp_path):
 
 @pytest.mark.parametrize("selected_index", [0, 1, 2])
 def test_survey_priority_with_rgb_and_grayscale_fallback(tmp_path, monkeypatch, selected_index):
-    from io import BytesIO
-
     requests = pytest.importorskip("requests")
     center = SkyCoord(17, 2, unit="deg")
     image = tmp_path / "survey.fits"
@@ -163,7 +257,6 @@ def test_survey_priority_with_rgb_and_grayscale_fallback(tmp_path, monkeypatch, 
                 hdus[0].data = np.stack([plane, plane // 2, 255 - plane, alpha])
             payload = BytesIO()
             hdus.writeto(payload)
-        from types import SimpleNamespace
         return SimpleNamespace(content=payload.getvalue(), url=url, raise_for_status=lambda: None)
 
     monkeypatch.setattr(requests, "get", cutout)

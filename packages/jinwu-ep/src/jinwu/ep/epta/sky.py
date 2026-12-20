@@ -16,11 +16,13 @@ from astropy.io import fits
 from astropy.table import Table
 from astropy.wcs import WCS
 
+from jinwu.localization.catalogs import DR11, DR11_PIXEL_SCALE, dr11_cutout_request, dr11_rgb, match_desi_dr11
 from jinwu.localization.host import HostGalaxyFinder
 from jinwu.utils.provenance import sha256_file, write_json
 
 _RADII = {"wxt_ground": 180.0, "fxt_beidou": 20.0, "fxt_ground": 10.0}
 _CATALOGS = {
+    DR11: ("RA", "DEC", "LS_ID_DR11"),
     "NED": ("RA", "DEC", "Object Name"),
     "VII/291/gladep": ("RAJ2000", "DEJ2000", "GLADE+"),
     "II/349/ps1": ("RAJ2000", "DEJ2000", "objID"),
@@ -33,7 +35,9 @@ _DEFAULT_SURVEYS = (
     "CDS/P/DSS2/red",
 )
 _SURVEY_LABELS = dict(zip(_DEFAULT_SURVEYS, ("Pan-STARRS DR1 i/r/g", "SDSS DR9 color", "DSS2 red"), strict=True))
+_SURVEY_LABELS[DR11] = "DESI Legacy Surveys DR11 grz"
 _CUTOUT_URL = "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
+_MAG_COLUMNS = tuple(f"{prefix}{band}mag" for band in "griz" for prefix in ("", "e_"))
 
 
 def _position(row):
@@ -43,7 +47,20 @@ def _position(row):
     return SkyCoord(ra, dec, unit="deg", frame="icrs")
 
 
-def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, color, label):
+def _fxt_detail(circles):
+    """Center and half-width (arcsec) of the optional FXT detail panel."""
+    fxt = [row for row in circles if row["kind"].startswith("fxt_")]
+    if not fxt:
+        return None
+    center = _position(min(fxt, key=lambda row: row["radius_arcsec"]))
+    radius = max(center.separation(_position(row)).arcsec + row["radius_arcsec"] for row in fxt)
+    if max(c["radius_arcsec"] for c in circles) >= 3 * radius:
+        return center, 1.4 * radius
+    return None
+
+
+def _chart(data, wcs, output, circles, counterparts, markers, *, zoom, detail, title, marker, color, label):
+    import matplotlib.patheffects as effects
     import matplotlib.pyplot as plt
     from astropy.visualization.wcsaxes import SphericalCircle
     from jinwu.plotting.plotstyle import (
@@ -55,12 +72,13 @@ def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, 
     if data.ndim == 2:
         low, high = np.percentile(data[np.isfinite(data)], (2, 99.5))
         image_style = dict(cmap="gray", vmin=low, vmax=high)
-    zoom = min(circles, key=lambda row: row["radius_arcsec"])
-    zoom_center = _position(zoom)
-    fxt = [row for row in circles if row["kind"].startswith("fxt_")]
-    zoom_radius = max((zoom_center.separation(_position(row)).arcsec + row["radius_arcsec"]
-                       for row in fxt), default=zoom["radius_arcsec"])
-    panels = 2 if fxt and max(c["radius_arcsec"] for c in circles) >= 3 * zoom_radius else 1
+    panels = 2 if zoom else 1
+    if zoom:
+        zoom_center, half_width = zoom
+        detail_data, detail_wcs = detail or (data, wcs)
+        x, y = detail_wcs.world_to_pixel(zoom_center)
+        scales = [v.to_value(u.arcsec) for v in detail_wcs.proj_plane_pixel_scales()]
+        dx, dy = half_width / np.asarray(scales)
     # WCSAxes computes projected tick boxes during drawing. Keep the two
     # equal-scale viewports independent of the zoomed-out circle extents.
     scale = plt.rcParams["font.size"] / 10
@@ -72,8 +90,8 @@ def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, 
     fig = plt.figure(figsize=(width, height), layout="none")
     try:
         for panel in range(panels):
-            ax = fig.add_subplot(rows, cols, panel + 1, projection=wcs)
-            ax.imshow(data, origin="lower", **image_style)
+            ax = fig.add_subplot(rows, cols, panel + 1, projection=detail_wcs if panel else wcs)
+            ax.imshow(detail_data if panel else data, origin="lower", **image_style)
             ax.set_autoscale_on(False)
             transform = ax.get_transform("icrs")
             for index, circle in enumerate(circles):
@@ -83,27 +101,25 @@ def _chart(data, wcs, output, circles, counterparts, markers, *, title, marker, 
                              transform=transform, fill=False, color=f"C{index % 10}",
                              lw=plt.rcParams["lines.linewidth"], label=f"{instrument.upper()} {origin}"))
             if panel:
-                x, y = wcs.world_to_pixel(zoom_center)
-                scales = [v.to_value(u.arcsec) for v in wcs.proj_plane_pixel_scales()]
-                dx, dy = 1.4 * zoom_radius / np.asarray(scales)
                 ax.set(xlim=(x-dx, x+dx), ylim=(y-dy, y+dy))
                 set_plot_title(ax, "FXT detail")
             if markers:
                 ax.scatter([row["ra_deg"] for row in markers], [row["dec_deg"] for row in markers],
                            transform=transform, marker=marker, s=40 * scale**2, facecolors="none",
                            edgecolors=color, label=label)
-                limits = None if not panel else (x - dx, x + dx, y - dy, y + dy)
                 offsets = ((6, -8), (8, -3), (7, 9), (-8, -2), (-6, 12))
                 for row, (dx_label, dy_label) in zip(markers, offsets):
                     position = (row["ra_deg"], row["dec_deg"])
-                    if limits:
-                        px, py = wcs.world_to_pixel(_position(row))
-                        if not limits[0] <= px <= limits[1] or not limits[2] <= py <= limits[3]:
+                    if panels == 2:
+                        px, py = detail_wcs.world_to_pixel(_position(row))
+                        # Label each object once, in the most detailed panel containing it.
+                        if bool(panel) != (abs(px - x) <= dx and abs(py - y) <= dy):
                             continue
                     ax.annotate(
                         row["label"], position, xycoords=transform, xytext=(dx_label * scale, dy_label * scale),
                         textcoords="offset points", color=color, clip_on=True,
                         ha="left" if dx_label > 0 else "right", va="center",
+                        path_effects=[effects.withStroke(linewidth=1.6 * scale, foreground="#191920")],
                         arrowprops=dict(arrowstyle="-", color=color, lw=.5 * scale, shrinkB=3 * scale),
                     )
             for source in counterparts:
@@ -154,7 +170,9 @@ def _markers(rows, circles, field, prefix):
 
 
 def _cutout_image(hdus):
-    """Read celestial FITS images with grayscale or CDS RGB(A) axes."""
+    """Read celestial FITS images with grayscale, CDS RGB(A) or DR11 grz axes."""
+    if hdus[0].header.get("VERSION") == "DR11" and hdus[0].header.get("NAXIS") == 3:
+        return dr11_rgb(hdus)
     for hdu in hdus:
         data = hdu.data
         if data is None:
@@ -192,7 +210,11 @@ def _image_status(wcs, usable, circles, counterparts):
     return "completed"
 
 
-def _finding_charts(image_path, folder, circles, counterparts, rows, survey):
+def _finding_charts(image_path, folder, circles, counterparts, rows, survey, zoom, detail_path):
+    detail = None
+    if zoom and detail_path:
+        with fits.open(detail_path) as hdus:
+            detail = dr11_rgb(hdus)[:2]
     with fits.open(image_path) as hdus:
         data, wcs, usable = _cutout_image(hdus)
         figures = {}
@@ -203,7 +225,7 @@ def _finding_charts(image_path, folder, circles, counterparts, rows, survey):
             markers = _markers(rows, circles, field, prefix)
             path = folder / f"{name}.png"
             title = f"{name.replace('_', ' ').capitalize()} · {_SURVEY_LABELS.get(survey, survey)}"
-            _chart(data, wcs, path, circles, counterparts, markers, title=title,
+            _chart(data, wcs, path, circles, counterparts, markers, zoom=zoom, detail=detail, title=title,
                    marker=marker, color=color, label=label)
             figures[name] = {"path": str(path), "markers": markers}
         return _image_status(wcs, usable, circles, counterparts), figures
@@ -215,13 +237,17 @@ def _download_cutout(path, surveys, center, extent, circles, counterparts):
     attempts = []
     selected = None
     for survey in surveys:
-        params = dict(hips=survey, ra=center.ra.deg, dec=center.dec.deg, fov=2.5*extent/3600,
-                      width=900, height=900, projection="TAN", coordsys="icrs", format="fits")
+        if survey == DR11:
+            url, params = dr11_cutout_request(center, 1.25 * extent * u.arcsec)
+        else:
+            url = _CUTOUT_URL
+            params = dict(hips=survey, ra=center.ra.deg, dec=center.dec.deg, fov=2.5*extent/3600,
+                          width=900, height=900, projection="TAN", coordsys="icrs", format="fits")
         try:
-            response = requests.get(_CUTOUT_URL, params=params, timeout=30)
+            response = requests.get(url, params=params, timeout=30)
             response.raise_for_status()
             with fits.open(BytesIO(response.content)) as hdus:
-                data, wcs, usable = _cutout_image(hdus)
+                data, wcs, usable = dr11_rgb(hdus) if survey == DR11 else _cutout_image(hdus)
                 if survey.endswith(("/color", "/color-i-r-g")) and data.ndim != 3:
                     raise ValueError("Color survey returned a grayscale image")
                 status = _image_status(wcs, usable, circles, counterparts)
@@ -246,19 +272,32 @@ def _download_cutout(path, surveys, center, extent, circles, counterparts):
 
 def _catalog_rows(catalog, table, circles):
     ra, dec, id_col = _CATALOGS[catalog]
-    centers = [_position(circle) for circle in circles]
     rows = []
-    if len(table) and not {ra, dec}.issubset(table.colnames):
+    if not len(table):
+        return rows
+    if not {ra, dec}.issubset(table.colnames):
         raise ValueError(f"Catalog {catalog} lacks {ra} or {dec}")
-    for source in table:
+    # All configured coordinate columns are in degrees. NED labels them
+    # "degrees", which Astropy cannot parse as a VOUnit.
+    ras, decs = np.asarray(table[ra], dtype=float), np.asarray(table[dec], dtype=float)
+    if (np.ma.is_masked(table[ra]) or np.ma.is_masked(table[dec])
+            or not np.all((ras >= 0) & (ras < 360) & (np.abs(decs) <= 90))):
+        raise ValueError(f"Invalid ICRS coordinates in {catalog}")
+    positions = SkyCoord(ras, decs, unit=u.deg)
+    distances = [_position(circle).separation(positions).arcsec for circle in circles]
+    for i, source in enumerate(table):
         def value(*keys, default=None):
             for key in keys:
                 if key in source.colnames and not np.ma.is_masked(source[key]):
                     return source[key]
             return default
-        coord = _position({"ra_deg": value(ra), "dec_deg": value(dec)})
         stellar = False
-        if catalog == "II/349/ps1":
+        redshift_key = "zhelio" if catalog == "VII/291/gladep" else "Redshift"
+        if catalog == DR11:
+            kind, evidence = source["classification"], [source["evidence"]]
+            stellar = kind == "Star"
+            redshift_key = value("redshift_field", default="")
+        elif catalog == "II/349/ps1":
             kind, _, evidence = HostGalaxyFinder._classify_ps1_source(source)
             stellar = kind == "Star"
         elif catalog == "I/355/gaiadr3":
@@ -271,17 +310,21 @@ def _catalog_rows(catalog, table, circles):
             kind = str(value("Type", default="Unknown")).strip()
             evidence = [f"{catalog} object type {kind}"]
             stellar = catalog == "NED" and kind.casefold() in {"*", "**", "star", "v*", "wd*"}
-        for index, (circle, center) in enumerate(zip(circles, centers, strict=True)):
-            distance = coord.separation(center).arcsec
+        for index, circle in enumerate(circles):
+            distance = distances[index][i]
             if distance <= circle["radius_arcsec"]:
-                identifier = str(value(id_col, default=f"J{coord.ra.deg:.7f}{coord.dec.deg:+.7f}"))
-                redshift_key = "zhelio" if catalog == "VII/291/gladep" else "Redshift"
-                rows.append(dict(catalog=catalog, source_id=identifier, ra_deg=coord.ra.deg, dec_deg=coord.dec.deg,
+                ra_deg, dec_deg = ras[i], decs[i]
+                identifier = str(value(id_col, default=f"J{ra_deg:.7f}{dec_deg:+.7f}"))
+                rows.append(dict(catalog=catalog, source_id=identifier, ra_deg=ra_deg, dec_deg=dec_deg,
                                  circle=index, localization=circle["kind"], separation_arcsec=distance,
                                  host_candidate=kind.casefold() in {"g", "galaxy", "ginp", "ging", "ginc"},
                                  stellar_candidate=stellar, classification=kind, evidence="|".join(evidence),
                                  redshift=float(value(redshift_key, default=np.nan)),
-                                 redshift_field=redshift_key if value(redshift_key) is not None else ""))
+                                 redshift_field=redshift_key if value(redshift_key) is not None else "",
+                                 redshift_std=float(value("redshift_std", default=np.nan)),
+                                 redshift_survey=value("SURVEY", default="") if redshift_key == "Z_SPEC" else "",
+                                 morphology=value("TYPE", default="") if catalog == DR11 else "",
+                                 **{key: float(value(key, default=np.nan)) for key in _MAG_COLUMNS}))
     return rows
 
 
@@ -322,12 +365,14 @@ def run_sky(config, output, *, base=None):
     radius = max(center.separation(_position(c)).arcsec + c["radius_arcsec"] for c in circles)
     counterparts = config.get("counterparts", [])
     extent = max([radius, *(center.separation(_position(c)).arcsec for c in counterparts)])
-    surveys = (config["survey"],) if config.get("survey") else _DEFAULT_SURVEYS
     local = config.get("catalog_files", {})
     catalogs = config.get("catalogs", list(_CATALOGS))
     if set(catalogs) - _CATALOGS.keys():
         raise ValueError("Unknown sky catalog ID")
-    inputs = [*local.values(), *([config["image_fits"]] if config.get("image_fits") else [])]
+    surveys = (DR11, *_DEFAULT_SURVEYS) if DR11 in catalogs else (*_DEFAULT_SURVEYS, DR11)
+    if config.get("survey"):
+        surveys = (config["survey"],)
+    inputs = [*local.values(), *(config[key] for key in ("image_fits", "detail_image_fits") if config.get(key))]
     inputs = [(base / p).resolve() for p in inputs]
     local_hashes = {str(p): sha256_file(p) if p.is_file() else None for p in inputs}
     signature = json.dumps([config, circles, surveys, local_hashes],
@@ -355,6 +400,8 @@ def run_sky(config, output, *, base=None):
             if table is None:
                 table = HostGalaxyFinder.query_catalog(center, radius*u.arcsec, catalog,
                                                        vizier_server=config.get("vizier_server"))
+            elif supplied and catalog == DR11:
+                table = match_desi_dr11(table, center, radius * u.arcsec)
             matches = _catalog_rows(catalog, table, circles)
             if not supplied and not path.exists():
                 _save_ecsv(table, path)
@@ -363,14 +410,30 @@ def run_sky(config, output, *, base=None):
                                                query_rows=len(table), matches=len(matches), raw=str(path),
                                                input="provided" if supplied else "cone_search",
                                                query_utc=table.meta.get("query_utc"), endpoint=table.meta.get("endpoint"))
+            if catalog == DR11:
+                result["catalogs"][catalog].update(
+                    service=table.meta.get("service"), fallback_reason=table.meta.get("fallback_reason"),
+                    photo_z_available=table.meta["photo_z_available"])
         except Exception as exc:
             result["catalogs"][catalog] = dict(status="failed", error=str(exc))
     columns = ("catalog", "source_id", "ra_deg", "dec_deg", "circle", "localization", "separation_arcsec",
-               "host_candidate", "stellar_candidate", "classification", "evidence", "redshift", "redshift_field")
+               "host_candidate", "stellar_candidate", "classification", "evidence", "redshift", "redshift_field",
+               "redshift_std", "redshift_survey", "morphology", *_MAG_COLUMNS)
     table = Table(rows=rows, names=columns) if rows else Table(names=columns, dtype=(
-        "U1", "U1", float, float, int, "U1", float, bool, bool, "U1", "U1", float, "U1"))
+        "U1", "U1", float, float, int, "U1", float, bool, bool, "U1", "U1", float, "U1",
+        float, "U1", "U1", *([float] * len(_MAG_COLUMNS))))
+    for column in _MAG_COLUMNS:
+        table[column].unit = "mag"
     for column in ("ra_deg", "dec_deg", "separation_arcsec"):
         table[column].unit = "arcsec" if column == "separation_arcsec" else "deg"
+    if counterparts:
+        # Keep the localization distance separate from the angular offset to
+        # an optical candidate. A nearest neighbor is not an identification.
+        optical = SkyCoord([_position(item) for item in counterparts])
+        positions = SkyCoord(table["ra_deg"], table["dec_deg"])
+        nearest, offsets, _ = positions.match_to_catalog_sky(optical)
+        table["nearest_counterpart"] = np.array([item["name"] for item in counterparts])[nearest]
+        table["counterpart_separation_arcsec"] = offsets.to(u.arcsec)
     table.sort(["circle", "separation_arcsec"])
     candidates = folder / "candidates.ecsv"
     _save_ecsv(table, candidates)
@@ -383,6 +446,8 @@ def run_sky(config, output, *, base=None):
         image_source = config.get("image_fits")
         path = (base / image_source).resolve() if image_source else folder / "survey.fits"
         survey = config.get("survey") or "Local image"
+        zoom = _fxt_detail(circles)
+        detail = (base / config["detail_image_fits"]).resolve() if config.get("detail_image_fits") else None
         query_path = folder / "image_query.json"
         if not image_source:
             if not path.is_file() or not query_path.is_file():
@@ -392,8 +457,21 @@ def run_sky(config, output, *, base=None):
             if not path.is_file():
                 raise RuntimeError("No configured survey returned a usable cutout")
             survey = query["survey"]
+            # A wide WXT cutout is downsampled by the Viewer. Preserve the
+            # native resolution at the FXT position with its own WCS.
+            if survey == DR11 and zoom and not detail and query["parameters"]["pixscale"] > DR11_PIXEL_SCALE:
+                detail_path = folder / "detail.fits"
+                if not detail_path.is_file() or "detail" not in query:
+                    fxt = [c for c in circles if c["kind"].startswith("fxt_")]
+                    query["detail"] = _download_cutout(detail_path, (DR11,), *zoom, fxt, [])
+                    write_json(query_path, query)
+                if query["detail"].get("status") == "completed":
+                    detail = detail_path
         result["survey"] = survey
-        result["image_status"], figures = _finding_charts(path, folder, circles, counterparts, rows, survey)
+        result["image_status"], figures = _finding_charts(path, folder, circles, counterparts, rows, survey,
+                                                          zoom, detail)
+        if detail:
+            result.update(detail_image_fits=str(detail), detail_image_sha256=sha256_file(detail))
         result.update(image_fits=str(path), image_sha256=sha256_file(path), figures=figures,
                       figure=figures["host_candidates"]["path"])
     except Exception as exc:

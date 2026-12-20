@@ -107,6 +107,9 @@ def test_ep_release_rejects_core_without_daily_fit_api():
     assert "0.3.6" not in core_requirement.specifier
     assert "0.3.6" not in ep_requirement.specifier
     assert "0.3.8" not in core_requirement.specifier  # FXT passes read_matrix to read_rmf.
+    # The DR11 catalog module and its EPTA caller were introduced together.
+    assert "0.5.5" not in core_requirement.specifier
+    assert "0.5.5" not in ep_requirement.specifier
 
 
 @pytest.mark.parametrize("extra", ["ep", "fermi", "gbm", "gw", "coordination"])

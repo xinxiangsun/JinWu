@@ -40,7 +40,7 @@ def _storage_config(config):
     absolute(config.get("observation", {}), ("data_root", "wxt_data_root", "fxt_data_root"))
     absolute(config.get("wxt_events", {}), EVENT_INPUT_PATHS)
     sky = config.get("sky", {})
-    absolute(sky, ("image_fits",))
+    absolute(sky, ("image_fits", "detail_image_fits"))
     absolute(sky.get("catalog_files", {}), tuple(sky.get("catalog_files", ())))
     config["target"].pop("output", None)
     return jsonable(config)
@@ -319,6 +319,8 @@ def _reuse_sky(config, old_config, old, output, run_sky):
         if status == "completed":
             config["image_fits"] = old["image_fits"]
             config.setdefault("survey", old.get("survey"))
+            if old.get("detail_image_fits") and Path(old["detail_image_fits"]).is_file():
+                config.setdefault("detail_image_fits", old["detail_image_fits"])
     files = dict(config.get("catalog_files", {}))
     for catalog, item in old.get("catalogs", {}).items():
         if item.get("status") in {"matched", "empty"} and item.get("raw") and Path(item["raw"]).is_file():

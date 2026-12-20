@@ -122,14 +122,37 @@ TA 默认启用天区分析。配置中的 ``sky.localizations`` 为带出处的
 ``confidence`` 记录已知的置信度，例如 ``0.9``。缺少定位来源时在配置中补充定位表。
 ``sky.counterparts`` 支持已有对应体的名称、坐标和出处。
 
-天区联网依赖通过 ``pip install 'jinwu-ep[epta]'`` 安装。底图优先使用
-Pan-STARRS DR1 的 i/r/g 彩色图，无可用覆盖时依次使用 SDSS DR9 彩色图和
-DSS2 红波段。可用 ``sky.survey`` 显式指定 HiPS 巡天，或指定
-``sky.image_fits`` 和 ``sky.catalog_files`` 使用当地的 WCS FITS 与目录表。
+天区联网依赖通过 ``pip install 'jinwu-ep[epta]'`` 安装。默认星表加入 DESI
+Legacy Imaging Surveys DR11。CDS 不可用时，把星表和底图都指定为 ``ls-dr11``，
+即可独立运行。这段 ``sky`` 配置也可直接传给 ``TApipeline.for_target``。
+
+.. code-block:: python
+
+   from jinwu.ep.epta.sky import run_sky
+
+   sky = {
+       "localizations": [{"kind": "fxt_ground", "ra_deg": 84.435,
+                          "dec_deg": -31.325, "radius_arcsec": 10,
+                          "source": "Example position"}],
+       "catalogs": ["ls-dr11"],
+       "survey": "ls-dr11",
+   }
+   result = run_sky(sky, "analysis/sky")
+   print(result["catalogs"]["ls-dr11"], result["candidates"])
+
+查询 DR11 时优先用 Legacy Viewer 的 grz 图，宽场降采样后另取 FXT 局部切图。
+未指定底图时还可使用 Pan-STARRS DR1、SDSS DR9 和 DSS2。显式指定 ``sky.survey``
+只访问该底图服务。离线可传入 ``sky.image_fits`` 和 ``sky.catalog_files``，
+后者按目录名映射到本地表路径。DR11 支持原始 Tractor FITS 或已保存的 ECSV。
+形态、测光和红移字段见 :doc:`catalogs`。
+
 宿主候选和近邻恒星分别输出 PNG。每张图保留定位圈和已知光学对应体，
 最多标出距离最精确 X 射线位置最近的五个对象。这里的距离指天球角距离。
 Gaia 恒星标记使用有明确的 DSC-Combmod 恒星概率且概率至少为 0.9 的记录。
-候选 ECSV 逐圈保留所有匹配以及分类证据。原始目录响应和服务状态
+候选 ECSV 逐圈保留所有匹配以及分类证据。``separation_arcsec`` 为到该圈中心的距离。
+给出 ``sky.counterparts`` 时，``nearest_counterpart`` 和
+``counterpart_separation_arcsec`` 另列最近的光学候选及其角距离，不改变筛选半径。
+目录数据和服务状态
 保存在天区报告中。计划外观测和无网环境可设 ``sky.enabled=false``。
 宿主物理关联须结合独立观测证据。天区阶段可用 ``jinwu.ep.epta.sky.run_sky``
 在原输出的 ``sky/`` 下单独重试。

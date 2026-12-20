@@ -268,3 +268,5 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `format_spectrum` / `render_xspec_summary` / `render_xspec_report` / `render_xray_candidate` / `render_model_comparison` / `render_upper_limit` | `jinwu.reporting` | 按能段、吸收、误差状态和实际统计量输出能谱、模型比较和观测上限 | 是 |
 | `render_wxt_report` / `render_observation_summary` / `render_wechat_fit_messages` | `jinwu.reporting.ep` | 分开生成 WXT 采用谱简报、详细观测摘要和逐时段模型消息 | 是 |
 | `render_duration_summary` / `render_lightcurve_fit` | `jinwu.reporting.timing` | 汇报时标边界与未解误差、光变拟合参数与统计量 | 是 |
+| `query_desi_dr11` / `match_desi_dr11` / `HostGalaxyFinder.query_desi_dr11` | `jinwu.localization.catalogs` / `jinwu.localization.host` | 在线或本地做 DR11 光学交叉匹配，保留形态、质量标记、测光及红移来源 | 是 |
+| `dr11_cutout_request` / `dr11_rgb` | `jinwu.localization.catalogs` | 生成 Legacy Viewer 切图参数并读取带天球 WCS 和覆盖掩码的 DR11 grz 彩图 | 是 |

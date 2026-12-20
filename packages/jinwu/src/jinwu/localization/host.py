@@ -2,10 +2,11 @@
 Host Galaxy Candidate Finder for Transient Sources
 
 This module provides tools to identify potential host galaxies around transient sources
-using multi-catalog cross-matching (NED, GLADE+, PanSTARRS, Gaia).
+using multi-catalog cross-matching (DESI Legacy Surveys DR11, NED, GLADE+, PanSTARRS, Gaia).
 """
 
 from datetime import datetime, timezone
+from functools import cached_property
 from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
@@ -15,8 +16,10 @@ from typing import Optional, Tuple, List
 import numpy as np
 from astropy.coordinates import SkyCoord
 import astropy.units as u
-from astropy.io.votable import parse
+from astropy.io import fits
 from astropy.table import Table
+
+from .catalogs import DR11, _read_votable, dr11_cutout_request, dr11_rgb, query_desi_dr11
 
 PLOTLY_AVAILABLE = find_spec('plotly') is not None
 REQUESTS_AVAILABLE = find_spec("requests") is not None
@@ -27,7 +30,8 @@ class HostGalaxyFinder:
     """
     查找暂现源周围宿主星系候选的工具类
 
-    支持多个目录的交叉匹配：NED、GLADE+、PanSTARRS、Gaia
+    支持 DESI Legacy Surveys DR11、NED、GLADE+、PanSTARRS、Gaia。
+    使用 ``finder.run(dr11_only=True)`` 可独立于 CDS 完成查询和定位图。
     可生成Aladin交互式图和Plotly可视化图
 
     Parameters
@@ -69,6 +73,8 @@ class HostGalaxyFinder:
 
     Attributes
     ----------
+    desi_df : pd.DataFrame
+        DR11 全部位置匹配。Type 为 Galaxy 的扩展源可用作宿主候选。
     ps1_df : pd.DataFrame
         PanSTARRS源数据表
     gaia_df : pd.DataFrame
@@ -111,7 +117,6 @@ class HostGalaxyFinder:
         """
         try:
             import pandas
-            from astroquery.vizier import Vizier
         except ImportError as exc:
             raise ImportError("Install jinwu[crossmatch] to use the interactive host finder") from exc
 
@@ -122,9 +127,9 @@ class HostGalaxyFinder:
         if coord is not None:
             if not isinstance(coord, SkyCoord):
                 raise TypeError("coord必须是SkyCoord对象")
-            self.coord = coord
-            self.ra = coord.ra.deg
-            self.dec = coord.dec.deg
+            self.coord = coord.icrs
+            self.ra = self.coord.ra.deg
+            self.dec = self.coord.dec.deg
         else:
             # 处理ra输入
             if ra is None:
@@ -169,13 +174,11 @@ class HostGalaxyFinder:
             self.search_radius = float(search_radius) * u.arcsec
 
         # 初始化数据框
+        self.desi_df = self._pandas.DataFrame()
         self.ps1_df = self._pandas.DataFrame()
         self.gaia_df = self._pandas.DataFrame()
         self.ned_df = self._pandas.DataFrame()
         self.glade_df = self._pandas.DataFrame()
-
-        # Vizier实例
-        self.vizier = Vizier(columns=['*'], row_limit=-1)
 
         # Aladin小部件（可选）
         self.aladin = None
@@ -193,9 +196,18 @@ class HostGalaxyFinder:
         print(f"  输出目录: {self.output_dir.resolve()}")
         print()
 
+    @cached_property
+    def vizier(self):
+        """首次访问 VizieR 目录时才加载 astroquery。"""
+        from astroquery.vizier import Vizier
+
+        return Vizier(columns=["*"], row_limit=-1)
+
     @staticmethod
     def query_catalog(coord: SkyCoord, radius: u.Quantity, catalog: str, *, vizier_server=None) -> Table:
-        """Return unfiltered cone-search rows with service and query provenance."""
+        """Query ``ls-dr11``, ``NED`` or a VizieR catalog, retaining service provenance."""
+        if catalog == DR11:
+            return query_desi_dr11(coord, radius)
         if catalog == "NED":
             from astroquery.ipac.ned import NedClass
 
@@ -214,17 +226,7 @@ class HostGalaxyFinder:
                     client = Vizier(columns=["**"], row_limit=-1, timeout=20, vizier_server=server)
                     response = client.query_region_async(coord, radius=radius, catalog=catalog, cache=False)
                     response.raise_for_status()
-                    document = parse(BytesIO(response.content))
-                    # VizieR can return HTTP 200 with a VO error instead of a table.
-                    elements = [document, *document.resources, *document.iter_tables()]
-                    errors = [(info.content or info.value).strip() for element in elements for info in element.infos
-                              if info.name.lower() == "error" or (
-                                  info.name.upper() == "QUERY_STATUS" and info.value.upper() in {"ERROR", "OVERFLOW"}
-                              )]
-                    if errors:
-                        raise RuntimeError(next((error for error in errors if error), "unusable VOTable"))
-                    first = next(document.iter_tables(), None)
-                    table = first.to_table(use_names_over_ids=True) if first is not None else Table()
+                    table = _read_votable(response.content)
                     endpoint = response.url
                     break
                 except (OSError, ValueError, RuntimeError, IndexError) as exc:
@@ -239,19 +241,46 @@ class HostGalaxyFinder:
 
     def catalog_table(self, catalog: str) -> Table:
         """Query a single catalog around this finder's position."""
-        return self.query_catalog(self.coord, self.search_radius, catalog, vizier_server=self.vizier.VIZIER_SERVER)
+        server = None if catalog in (DR11, "NED") else self.vizier.VIZIER_SERVER
+        return self.query_catalog(self.coord, self.search_radius, catalog, vizier_server=server)
 
     def query_all_catalogs(self) -> None:
         """查询所有目录"""
         print("="*60)
         print("开始查询多个目录...")
         print("="*60)
+        try:
+            self.query_desi_dr11()
+        except (ImportError, OSError, ValueError, RuntimeError) as exc:
+            print(f"   DESI DR11 查询失败: {exc}")
         self.query_ned()
         self.query_glade_panstarrs_gaia()
         print("="*60)
         print("目录查询完成")
         print("="*60)
         print()
+
+    def query_desi_dr11(self):
+        """查询 DR11 并返回按角距离排序的全部匹配，保存在 ``desi_df``。
+
+        ``Separation_arcsec`` 为角秒，``InErrorCircle`` 标识误差圈内的源。
+        ``Morphology`` 是 Tractor 模型，``Type`` 是候选分类。
+        红移来源见 ``RedshiftField``，测光红移的标准差见 ``RedshiftStd``。
+        """
+        self.desi_df = self._pandas.DataFrame()
+        table = self.catalog_table(DR11)
+        frame = table.to_pandas().rename(columns={
+            "DEC": "Dec", "TYPE": "Morphology", "classification": "Type", "evidence": "Features",
+            "separation_arcsec": "Separation_arcsec", "redshift": "Redshift",
+            "redshift_field": "RedshiftField", "redshift_std": "RedshiftStd",
+        })
+        frame["InErrorCircle"] = frame["Separation_arcsec"] <= self.error_radius.to_value(u.arcsec)
+        frame.attrs.update(table.meta)
+        self.desi_df = frame
+        print(f"   DESI DR11 找到 {len(frame)} 个源，其中 {(frame['Type'] == 'Galaxy').sum()} 个扩展源")
+        if table.meta.get("fallback_reason"):
+            print(f"   已改用 Legacy Viewer，仅有测光目录，未联接红移表。{table.meta['fallback_reason']}")
+        return frame
 
     def query_ned(self) -> None:
         """查询NED（名称搜索目录）"""
@@ -457,6 +486,15 @@ class HostGalaxyFinder:
         print("宿主星系候选汇总")
         print("="*60)
 
+        if not self.desi_df.empty:
+            hosts = self.desi_df[self.desi_df["Type"] == "Galaxy"]
+            print(f"\nDESI DR11 扩展源候选共 {len(hosts)} 个，误差圈内 {hosts['InErrorCircle'].sum()} 个")
+            if not hosts.empty:
+                if len(hosts) > 10:
+                    print("下面列出最近的 10 个，完整结果保存在 desi_df。")
+                print(hosts[["LS_ID_DR11", "Morphology", "Separation_arcsec", "rmag", "snr_r", "Redshift",
+                             "RedshiftField", "RedshiftStd", "Features"]].head(10).to_string(index=False))
+
         # PanSTARRS星系
         if not self.ps1_df.empty:
             galaxies = self.ps1_df[self.ps1_df['Type'] == 'Galaxy'].copy()
@@ -532,6 +570,16 @@ class HostGalaxyFinder:
             search_region = CircleSkyRegion(center=center, radius=self.search_radius)
             self.aladin.add_graphic_overlay_from_region(search_region, color='yellow', line_width=2)
 
+            if not self.desi_df.empty:
+                hosts = self.desi_df[self.desi_df["Type"] == "Galaxy"]
+                if not hosts.empty:
+                    cat_data = Table({"RA": hosts["RA"].values, "DEC": hosts["Dec"].values,
+                                      "name": hosts["LS_ID_DR11"].astype(str).values,
+                                      "rmag": hosts["rmag"].values, "reason": hosts["Features"].values})
+                    self.aladin.add_table(cat_data, name="DESI DR11 扩展源", color="lime",
+                                         source_size=12, shape="circle")
+                    print("  - 绿色圆点为 DESI DR11 扩展源候选")
+
             # 添加PanSTARRS星系
             if not self.ps1_df.empty:
                 galaxies = self.ps1_df[self.ps1_df['Type'] == 'Galaxy'].copy()
@@ -546,6 +594,7 @@ class HostGalaxyFinder:
                     })
                     self.aladin.add_table(cat_data, name='PanSTARRS星系', color='orange',
                                          source_size=12, shape='circle')
+                    print("  - 橙色圆点为 PanSTARRS 星系候选")
 
             # 添加Gaia星系
             if not self.gaia_df.empty:
@@ -561,12 +610,11 @@ class HostGalaxyFinder:
                     })
                     self.aladin.add_table(gaia_cat_data, name='Gaia星系', color='magenta',
                                          source_size=12, shape='square')
+                    print("  - 紫色方块为 Gaia 星系候选")
 
             print("✓ Aladin视图创建完成")
             print(f"  - 红色圆圈: GRB误差范围 ({self.error_radius.to(u.arcsec).value:.1f}\")")
             print(f"  - 黄色圆圈: 搜索半径 ({self.search_radius.to(u.arcsec).value:.1f}\")")
-            print(f"  - 橙色圆点: PanSTARRS星系候选")
-            print(f"  - 紫色方块: Gaia星系候选")
         except Exception as e:
             print(f"✗ Aladin视图创建失败: {e}")
             self.aladin = None
@@ -621,8 +669,8 @@ class HostGalaxyFinder:
         except Exception as e2:
             print(f"✗ 无法获取截图: {e2}")
 
-    def create_plotly_visualization(self) -> None:
-        """创建Plotly交互式可视化"""
+    def create_plotly_visualization(self, *, dr11_background: bool = False) -> None:
+        """创建交互图。指定 dr11_background 时直接使用 Legacy Viewer grz 底图。"""
         if not PLOTLY_AVAILABLE:
             print("⚠ plotly未安装，跳过Plotly可视化")
             return
@@ -634,7 +682,23 @@ class HostGalaxyFinder:
 
         # 加载底图
         bg_img = None
-        if self.aladin_screenshot_path and self.aladin_screenshot_path.exists():
+        fov_arcsec = 60
+        if dr11_background:
+            import requests
+
+            radius = 1.12 * max(self.search_radius, self.error_radius)
+            fov_arcsec = radius.to_value(u.arcsec)
+            url, params = dr11_cutout_request(self.coord, radius)
+            try:
+                response = requests.get(url, params=params, timeout=30)
+                response.raise_for_status()
+                with fits.open(BytesIO(response.content)) as hdus:
+                    rgb, wcs, _ = dr11_rgb(hdus)
+                fov_arcsec = rgb.shape[1] * wcs.proj_plane_pixel_scales()[0].to_value(u.arcsec) / 2
+                bg_img = Image.fromarray(rgb[::-1])
+            except (OSError, ValueError) as exc:
+                print(f"⚠ DR11 底图不可用，保留星表标记: {exc}")
+        elif self.aladin_screenshot_path and self.aladin_screenshot_path.exists():
             try:
                 bg_img = Image.open(self.aladin_screenshot_path)
                 print(f"✓ 使用底图: {self.aladin_screenshot_path.name}, 尺寸: {bg_img.size}")
@@ -642,37 +706,24 @@ class HostGalaxyFinder:
                 print(f"⚠ 无法加载底图: {e}")
         else:
             print("⚠ 未找到底图文件")
+            fov_arcsec = 1.12 * max(self.search_radius, self.error_radius).to_value(u.arcsec)
 
         # 计算角秒坐标
-        ps1_galaxies = self.ps1_df[self.ps1_df['Type'] == 'Galaxy'].copy()
-        ps1_stars = self.ps1_df[self.ps1_df['Type'] == 'Star'].copy()
+        def subset(frame, kind):
+            if frame.empty:
+                return frame
+            selected = frame[frame["Type"] == kind].copy()
+            if not selected.empty:
+                selected["offset_ra"], selected["offset_dec"] = self._to_arcsec_offset(
+                    selected["RA"].values, selected["Dec"].values)
+            return selected
 
-        if len(ps1_galaxies) > 0:
-            ps1_galaxies['offset_ra'], ps1_galaxies['offset_dec'] = zip(*[
-                self._to_arcsec_offset(r['RA'], r['Dec'])
-                for _, r in ps1_galaxies.iterrows()
-            ])
-
-        if len(ps1_stars) > 0:
-            ps1_stars['offset_ra'], ps1_stars['offset_dec'] = zip(*[
-                self._to_arcsec_offset(r['RA'], r['Dec'])
-                for _, r in ps1_stars.iterrows()
-            ])
-
-        if not self.gaia_df.empty:
-            gaia_gal = self.gaia_df[self.gaia_df['Type'] == 'Galaxy'].copy()
-        else:
-            gaia_gal = self._pandas.DataFrame()
-
-        if len(gaia_gal) > 0:
-            gaia_gal['offset_ra'], gaia_gal['offset_dec'] = zip(*[
-                self._to_arcsec_offset(r['RA'], r['Dec'])
-                for _, r in gaia_gal.iterrows()
-            ])
+        ps1_galaxies = subset(self.ps1_df, "Galaxy")
+        ps1_stars = subset(self.ps1_df, "Star")
+        gaia_gal = subset(self.gaia_df, "Galaxy")
 
         # 创建Plotly图表
         fig = go.Figure()
-        fov_arcsec = 60
 
         # 添加底图
         if bg_img:
@@ -689,6 +740,33 @@ class HostGalaxyFinder:
             )
 
         # 添加源标记
+        for kind, label, color, symbol in (
+            ("Galaxy", "扩展源", "#ffd165", "circle-open"),
+            ("Star", "恒星候选", "#51e2eb", "square-open"),
+            ("PointSource", "其他点源", "#bdcff5", "diamond-open"),
+            ("Duplicate", "Gaia 重合记录", "#efa9df", "x-open"),
+        ):
+            sources = subset(self.desi_df, kind)
+            if sources.empty:
+                continue
+            hover = []
+            for row in sources.itertuples():
+                lines = [f"DR11 {row.LS_ID_DR11} · {row.Morphology} · {row.Separation_arcsec:.2f}″",
+                         f"RA {row.RA:.7f}°　Dec {row.Dec:.7f}°", row.Features]
+                if np.isfinite(row.rmag):
+                    lines.append(f"r = {row.rmag:.2f} ± {row.e_rmag:.2f} AB · S/N {row.snr_r:.1f}")
+                if np.isfinite(getattr(row, "FRACFLUX_R", np.nan)):
+                    lines.append(f"FRACFLUX_R = {row.FRACFLUX_R:.3g}")
+                if np.isfinite(row.Redshift):
+                    uncertainty = f" ± {row.RedshiftStd:.3f}" if np.isfinite(row.RedshiftStd) else ""
+                    lines.append(f"{row.RedshiftField} = {row.Redshift:.4f}{uncertainty}")
+                hover.append("<br>".join(lines))
+            fig.add_trace(go.Scatter(
+                x=sources["offset_ra"], y=sources["offset_dec"], mode="markers", name=f"DR11 {label}",
+                marker=dict(size=11, color=color, symbol=symbol, line=dict(width=1.5)),
+                text=hover, hovertemplate="%{text}<extra></extra>",
+            ))
+
         if len(ps1_galaxies) > 0:
             fig.add_trace(go.Scatter(
                 x=ps1_galaxies['offset_ra'], y=ps1_galaxies['offset_dec'],
@@ -752,27 +830,30 @@ class HostGalaxyFinder:
         # 更新布局
         fig.update_layout(
             title=dict(
-                text=f'{self.source_name} 宿主星系候选<br>RA={self.ra:.5f}°, Dec={self.dec:.5f}°',
+                text=f'{self.source_name} 宿主星系候选<br>RA={self.ra:.5f}°, Dec={self.dec:.5f}°'
+                     + (" · DR11 grz" if dr11_background and bg_img else ""),
                 x=0.5, xanchor='center'
             ),
             xaxis=dict(
-                title='ΔRA × cos(Dec) (角秒) [东向左]',
+                title='向东偏移 (角秒) [东向左]',
                 range=[fov_arcsec, -fov_arcsec],
+                constrain='domain',
                 scaleanchor='y',
                 scaleratio=1,
                 gridcolor='rgba(255,255,255,0.2)',
                 zeroline=False
             ),
             yaxis=dict(
-                title='ΔDec (角秒)',
+                title='向北偏移 (角秒)',
                 range=[-fov_arcsec, fov_arcsec],
+                constrain='domain',
                 showgrid=True,
                 gridcolor='rgba(255,255,255,0.2)',
                 zeroline=False
             ),
             width=900, height=900,
             hovermode='closest',
-            plot_bgcolor='rgba(20, 20, 30, 0.3)',
+            plot_bgcolor='rgb(20, 20, 30)',
             paper_bgcolor='white',
             legend=dict(
                 x=1.02, y=1,
@@ -785,11 +866,10 @@ class HostGalaxyFinder:
         self.plotly_fig = fig
         print("✓ Plotly可视化创建完成")
 
-    def _to_arcsec_offset(self, ra_deg: float, dec_deg: float) -> Tuple[float, float]:
-        """转换为角秒偏移"""
-        delta_ra = (ra_deg - self.ra) * np.cos(np.radians(self.dec))
-        delta_dec = dec_deg - self.dec
-        return delta_ra * 3600, delta_dec * 3600
+    def _to_arcsec_offset(self, ra_deg, dec_deg):
+        """计算相对查询中心的东、北偏移量，单位为角秒。"""
+        east, north = self.coord.spherical_offsets_to(SkyCoord(ra_deg, dec_deg, unit=u.deg))
+        return east.arcsec, north.arcsec
 
     def save_plotly_html(self, filename: Optional[str] = None) -> Path:
         """保存Plotly图为HTML"""
@@ -834,21 +914,31 @@ class HostGalaxyFinder:
             return None
 
     def run(self, save_aladin: bool = True, save_plotly_html: bool = True,
-                         aladin_path: Optional[str] = None, plotly_path: Optional[str] = None) -> None:
-        """执行完整分析流程"""
+            aladin_path: Optional[str] = None, plotly_path: Optional[str] = None,
+            *, dr11_only: bool = False) -> None:
+        """执行分析。dr11_only 只查 DR11 并绘制 Plotly 图，跳过 CDS 和 Aladin。"""
         print("\n" + "="*70)
         print(f"开始分析: {self.source_name}")
         print("="*70)
 
         # 1. 查询所有目录
-        self.query_all_catalogs()
+        if dr11_only:
+            self.ps1_df = self._pandas.DataFrame()
+            self.gaia_df = self._pandas.DataFrame()
+            self.ned_df = self._pandas.DataFrame()
+            self.glade_df = self._pandas.DataFrame()
+            self.aladin = self.aladin_screenshot_path = None
+            self.query_desi_dr11()
+        else:
+            self.query_all_catalogs()
 
         # 2. 打印汇总
         self.print_summary()
 
         # 3. 创建和保存Aladin视图
-        self.create_aladin_view()
-        if save_aladin:
+        if not dr11_only:
+            self.create_aladin_view()
+        if save_aladin and not dr11_only:
             if aladin_path:
                 aladin_dir = Path(aladin_path)
                 aladin_dir.mkdir(parents=True, exist_ok=True)
@@ -856,7 +946,7 @@ class HostGalaxyFinder:
             self.save_aladin_screenshot()
 
         # 4. 创建Plotly可视化并保存
-        self.create_plotly_visualization()
+        self.create_plotly_visualization(dr11_background=dr11_only or not self.desi_df.empty)
         if save_plotly_html:
             if plotly_path:
                 plotly_dir = Path(plotly_path)

@@ -6,6 +6,15 @@ Changelog
 
 * LF 红移外推、背景先验、模拟光变、模拟能谱和触发预测从公开 JinWu 源码与发行配置移出。
 
+v0.5.6 (2026-12-20)
+-------------------
+
+* 光学交叉匹配和宿主候选查询新增 DESI Legacy Imaging Surveys DR11。
+  ``HostGalaxyFinder.run(dr11_only=True)`` 可独立于 CDS 获取星表和 grz 底图。
+  NOIRLab TAP 不可用时，Legacy Viewer 提供不含红移的 Tractor 记录。见 :doc:`usage/catalogs`。
+* EPTA 支持 ``ls-dr11`` 星表和定位图。候选表分列到定位中心与已知光学候选的角距离，
+  并记录形态、星等误差和红移来源。见 :doc:`usage/transient_analysis`。
+
 v0.5.5 (2026-12-15)
 -------------------
 

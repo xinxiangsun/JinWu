@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu"
-version = "0.5.5"
+version = "0.5.6"
 description = "Joint inference and physical modeling toolkit for high-energy transient light-curve and spectral analysis."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -45,7 +45,7 @@ docs = [
     "myst-parser>=3",
 ]
 rust = ["jinwurs>=0.5.0,<0.6"]
-ep = ["jinwu-ep>=0.5.5,<0.6"]
+ep = ["jinwu-ep>=0.5.6,<0.6"]
 swift = ["jinwu-swift>=0.5.0,<0.6"]
 fermi = ["jinwu-fermi>=0.5.5,<0.6"]
 gbm = ["jinwu-fermi>=0.5.5,<0.6"]
