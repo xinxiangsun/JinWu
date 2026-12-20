@@ -9,6 +9,7 @@ import subprocess
 import tomllib
 
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 import pytest
 
 
@@ -92,6 +93,16 @@ def test_public_checkout_gate_allows_only_the_documented_notebook(tmp_path, work
 def test_publish_wheel_gate_includes_swift_contract_tests():
     script = _workflow_step_script("Run offline gate tests against installed wheels")
     assert "packages/jinwu-swift/tests" in script
+
+
+def test_gw_declares_map_plot_dependencies_without_ligo_skymap():
+    core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
+    project = tomllib.loads((ROOT / "packages/jinwu-gw/pyproject.toml").read_text())["project"]
+    # conda-pypi indexes ligo.skymap as ligo-skymap, which conda-forge cannot resolve.
+    names = {canonicalize_name(Requirement(spec).name) for spec in project["dependencies"]}
+    assert "ligo-skymap" not in names
+    assert {"astropy-healpix", "mocpy", "networkx"} <= names
+    assert "0.5.6" not in Requirement(core["optional-dependencies"]["gw"][0]).specifier
 
 
 def test_ep_release_rejects_core_without_daily_fit_api():

@@ -15,7 +15,7 @@ HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由
 
 当前源码的 ``jinwu[all]`` 包含日常分析依赖。
 Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift`` 时安装；
-同时需要时可指定 ``jinwu[all,swift]``。该配置将在后续发布版中生效。
+同时需要时可指定 ``jinwu[all,swift]``。
 开发暂缓不影响现有 Swift 工作流和历史数据分析的按需使用。
 
 .. list-table:: 依赖选择
@@ -65,21 +65,31 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
 安装发布版
 ----------
 
-核心与仪器插件为独立发行包，按需安装；固定版本号可避免混用不同版本：
-以下为已发布的 0.2.3；当前源码 |release| 尚未上传 PyPI，使用下方源码安装方式。
+核心与仪器插件为独立发行包。以下以 0.5.7 为例，按需选择插件。
 
 .. code-block:: bash
 
-   python -m pip install 'jinwu==0.2.3'
+   python -m pip install 'jinwu==0.5.7'
    # 按需选择仪器插件和 Rust 扩展
-   python -m pip install 'jinwu-ep==0.2.3'
-   python -m pip install 'jinwu-swift[ukssdc,survey]==0.2.3'
-   python -m pip install 'jinwu-fermi[search,rsp]==0.2.3'
-   python -m pip install 'jinwu-gw==0.2.3'
-   python -m pip install 'jinwurs==0.2.3'
+   python -m pip install 'jinwu-ep==0.5.7'
+   python -m pip install 'jinwu-swift[ukssdc,survey]==0.5.7'
+   python -m pip install 'jinwu-fermi[search,rsp]==0.5.7'
+   python -m pip install 'jinwu-gw==0.5.7'
+   python -m pip install 'jinwurs==0.5.7'
 
 PyPI 的实际文件决定可安装版本与平台。``jinwurs`` 的发布目标为 Linux x86_64 与
 macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展。
+
+如果已启用 Rattler 求解器、``conda-forge`` 和 ``conda-pypi`` 频道，
+可在目标环境中一起安装 GW、Fermi、GECAM 和协同观测插件。
+
+.. code-block:: bash
+
+   conda install 'jinwu-gw>=0.5.7' jinwu-fermi jinwu-gecam jinwu-coordination
+
+旧版 ``jinwu-gw`` 在 ``conda-pypi`` 索引中要求 ``ligo-skymap``。
+即使装有 conda-forge 的 ``ligo.skymap``，求解器也可能找不到该依赖。
+从 0.5.7 起，GW 覆盖报告无需安装 ``ligo.skymap``。已有环境可先加 ``--dry-run`` 检查依赖变动。
 
 安装当前源码
 --------------

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-gw"
-version = "0.5.6"
+version = "0.5.7"
 description = "Gravitational-wave sky localization and high-energy coverage plots for jinwu."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -18,9 +18,9 @@ dependencies = [
     "requests>=2.25",
     "astropy-healpix>=1.1",
     "mocpy>=0.20",
+    "networkx>=2.5",  # MOC.get_boundaries() in the coverage plots
     "healpy>=1.16",
     "ligo-gracedb>=2.15",
-    "ligo.skymap>=2.5",
 ]
 keywords = ["astrophysics", "gravitational waves", "sky map", "GBM", "Einstein Probe"]
 classifiers = [
