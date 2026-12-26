@@ -74,6 +74,21 @@ class XspecChainResult:
         }
 
 
+def _xspec_off_counts(spectrum, background):
+    """Recover raw OFF counts and the dimensionless ON/OFF scale per noticed bin."""
+    from jinwu.statistics.model_comparison import recover_raw_off_counts
+
+    def scale(data):
+        factors = np.asarray(data.areaScale, dtype=float) * np.asarray(data.backScale, dtype=float)
+        if np.any(~np.isfinite(factors)) or np.any(factors <= 0) or not float(data.exposure) > 0:
+            raise ValueError("Invalid XSPEC exposure or area/background scaling")
+        return np.broadcast_to(factors, np.shape(spectrum.values)) * data.exposure
+
+    alpha = scale(spectrum) / scale(background)
+    counts = recover_raw_off_counts(background.values, spectrum.exposure, alpha, tolerance=1e-4)
+    return counts, alpha
+
+
 def _xspec_spectrum_counts(spectra: Sequence[Any], warnings_list: list[str]) -> tuple[float | None, float | None]:
     source_counts = 0.0
     background_counts = 0.0
@@ -96,14 +111,18 @@ def _xspec_spectrum_counts(spectra: Sequence[Any], warnings_list: list[str]) -> 
             continue
 
         try:
-            background_counts += float(np.sum(background.values)) * float(background.exposure)
+            if not background.isPoisson:
+                raise ValueError("non-Poisson background has no raw OFF counts")
+            counts, _ = _xspec_off_counts(spectrum, background)
+            background_counts += float(counts.sum())
             background_seen = True
-        except (AttributeError, TypeError, ValueError):
-            warnings_list.append("Could not calculate background counts for one XSPEC spectrum.")
+        except (AttributeError, TypeError, ValueError) as exc:
+            warnings_list.append(f"Cannot recover raw background counts: {exc}")
+            background_counts = float("nan")
 
     return (
         source_counts if source_seen else None,
-        background_counts if background_seen else None,
+        background_counts if background_seen and np.isfinite(background_counts) else None,
     )
 
 
@@ -572,6 +591,28 @@ def _prepared_poisson_flags(spectrum) -> dict[str, bool | None]:
         "background_is_poisson": getattr(background, "isPoisson", None),
         "has_background": background is not None,
     }
+
+
+def _record_energy_coverage(results, spectra, spectrum_keys, flux_band_keV):
+    """Compare cflux with the outer edges of the groups XSPEC actually noticed, in keV."""
+    noticed = {}
+    groups = {}
+    for key, spectrum in zip(spectrum_keys, spectra, strict=True):
+        channels = getattr(spectrum, "energies", ())
+        if len(channels):
+            noticed[key] = {"emin": min(lo for lo, _ in channels), "emax": max(hi for _, hi in channels)}
+            groups[key] = len(channels)
+    results["noticed_energy_ranges"] = noticed
+    results["noticed_group_counts"] = groups
+    if flux_band_keV is not None:
+        lo, hi = flux_band_keV
+        # PyXspec exposes EBOUNDS single-precision edges as Python doubles.
+        # Compare exact round trips, without an arbitrary energy offset.
+        results["cflux_extrapolated_spectra"] = [
+            key for key, limits in noticed.items()
+            if ((lo < limits["emin"] and float(np.float32(lo)) != limits["emin"])
+                or (hi > limits["emax"] and float(np.float32(hi)) != limits["emax"]))
+        ]
 
 
 def _record_spectrum_statistics(

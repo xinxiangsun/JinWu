@@ -6,6 +6,7 @@ from astropy.io import fits
 from astropy.table import Table
 import numpy as np
 
+from jinwu.ogip.channels import ChannelRule
 from jinwu.workflows.source_analysis import LightcurveProduct, SpectralObservation
 from jinwu.spectral.spectrum_prep import prepare_ogip_spectrum
 from jinwu.time import Time
@@ -31,7 +32,8 @@ def _met_reference(header, telescope, *, allow_mission_epoch=True):
 
 
 def prepare_gecam_spectra(source_files, background_files, responses, *, outdir,
-                          energy_range: u.Quantity, target_id: str, gain: str, met_reference_utc: str | None = None):
+                          energy_range: u.Quantity, target_id: str, gain: str, met_reference_utc: str | None = None,
+                          channel_rule: ChannelRule | None = None):
     """Convert matching GECAMTools full/background type-II rows to observations.
 
     Input mappings use GRD detector numbers. ``energy_range`` sets the fitted
@@ -120,7 +122,7 @@ def prepare_gecam_spectra(source_files, background_files, responses, *, outdir,
                 source, background=background, response=response, source_row=index, background_row=index,
                 source_poisson=True, background_poisson=False,
                 outdir=Path(outdir) / f"row_{index:03d}" / detector_label,
-                energy_range=energy_range, instrument=telescope, obsid=target_id, detector=detector_label, source_id=epoch,
+                channel_rule=channel_rule, energy_range=energy_range, instrument=telescope, obsid=target_id, detector=detector_label, source_id=epoch,
             )
             prepared.diagnostics.append(f"Native MET zero: {met_reference.isot} UTC ({clock_source})")
             if not clock_keys.intersection(background_header):

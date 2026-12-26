@@ -49,6 +49,13 @@ full 与 background 都含 FITS 时钟时必须具有相同的 MET 零点；本�
 分析使用 Poisson full 谱和 Gaussian 模型本底，按显式 1-based 行号写出隔离的
 Type-I PHA 副本，以 ``pgstat`` 拟合。默认 ``cflux*powerlaw``，用 ``energy_edges``
 首末值作为观测者系拟合与通量能段，并链接同时段的谱参数。
+
+``GECAMConfig.channel_rule`` 默认 ``None``，沿用 XSPEC 的能量筛选。
+可以指定 ``"contained"`` 仅保留完整落在拟合范围内的组，或 ``"overlap"``
+保留与拟合范围有正长度交集的组。先忽略坏道，再按已有组边界筛选。
+上游的 ``channel_bin`` 与光变分箱保持独立，原始分组与溢出道标记保留。
+通用的 ``prepare_ogip_spectrum`` 也支持这两种已有分组选法。
+
 ``GECAMConfig.analysis`` 接收自定义的 ``SourceAnalysisConfig``。缺少响应时返回
 ``needs_review``，可用光变仍会写出。
 

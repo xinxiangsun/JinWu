@@ -152,11 +152,12 @@ def slice_events(
     >>> # 仅时间筛选
     >>> evt_t = evt.slice(tmin=100, tmax=500)
     >>>
-    >>> # 时间 + PI 能段筛选（例如 0.5-4 keV 对应 PI 50-400）
-    >>> evt_filtered = evt.slice(tmin=100, tmax=500, pi_min=50, pi_max=400)
+    >>> # 先用本次响应的 EBOUNDS 确定完整带内道。
+    >>> # 例如 PI 50 从 0.50 keV 开始、PI 399 到 4.00 keV 结束。
+    >>> evt_filtered = evt.slice(tmin=100, tmax=500, pi_min=50, pi_max=399)
     >>>
     >>> # 仅能段筛选
-    >>> evt_energy = evt.slice(pi_min=50, pi_max=400)
+    >>> evt_energy = evt.slice(pi_min=50, pi_max=399)
 
     English
     -------

@@ -6,16 +6,9 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any
 
+from jinwu.spectral.parameters import _fit_point
+
 from .values import _fit_errors, format_fit_statistic, format_flux, format_parameter
-
-
-def _fit_point(fit):
-    """Resolve a BXA maximum-likelihood point without substituting marginal quantiles."""
-    point = fit.get("best_fit")
-    if not isinstance(point, Mapping):
-        return fit
-    bxa = point.get("bxa") or {k: fit.get(k) for k in ("sampler", "logz", "logzerr")}
-    return {**fit, **point, "bxa": bxa}
 
 
 def _profile_errors_available(fit):

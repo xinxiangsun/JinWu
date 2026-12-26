@@ -172,3 +172,15 @@ def test_catalog_rejects_foreign_mode_and_unscanned_poshist(tmp_path):
     catalog.manifests[0].layout = "gbm_spectra"
     with pytest.raises(ValueError, match="continuous analysis requires an archive catalog"):
         _runner(catalog, tmp_path)
+
+
+def test_gbm_configuration_and_report_code_are_stage_local(tmp_path):
+    catalog, *_ = _files(tmp_path)
+    job = _runner(catalog, tmp_path)
+    other = _runner(catalog, tmp_path, config=instrument("GBMContinuous", lc_bin_s=2.0))
+    assert [stage.name for stage in job.stages
+            if job._stage_config_fingerprint(stage) != other._stage_config_fingerprint(stage)] == ["lightcurve"]
+    assert set(job.implementation_hashes()[1]) == {stage.name for stage in job.stages}
+    assert [stage.name for stage in job.stages if any(
+        path.name == "report.py" for path in job.stage_code_dependencies(stage)
+    )] == ["report"]

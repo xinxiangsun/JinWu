@@ -4,6 +4,9 @@ Fermi GBM 连续数据与成品谱
 以坐标、UTC 区间、POSHIST 与 TTE/CSPEC 为输入，选择探测器、拟合背景、
 提取谱并生成响应，给出固定谱形的上限与质量状态。缺失覆盖/响应不能解释为源未探测。
 
+单台探测器的触发 TTE 可用 :doc:`spectral_lags` 测量多个能段的时滞，
+独立指定源区间和背景区间，无需准备能谱或生成响应。
+
 :mod:`jinwu.fermi.gbm` provides a resumable, single-target pipeline for
 Fermi/GBM continuous (TTE/CSPEC) data, registered as ``"fermi.gbm"`` and
 built on `astro-gdt <https://astro-gdt.readthedocs.io/>`_ and the generic
@@ -187,6 +190,14 @@ overridden with keywords such as
 若成品缺少 GTI 和起止时间，可提供已核实的提取窗口 ``source_windows_met``，
 单位为绝对 Fermi MET 秒。时间参考、覆盖或探测器信息不一致时，
 检查 ``needs_review`` 和响应诊断。
+``GBMContinuous`` 和 ``GBMSpectra`` 的 ``cfg.spectrum.channel_rule`` 默认为
+``"overlap"``。用 ``cfg.spectrum = replace(cfg.spectrum, channel_rule="contained")``
+可仅选完整落在带内的道，``replace`` 来自 ``dataclasses``。
+``cfg.gbm_analysis.nai_band_keV`` 和 ``bgo_band_keV`` 分别给出两类探测器的能段。
+原生流程直接选择探测器道，连续数据的光变和谱、背景、响应折叠共用选道规则。
+成品谱只会进一步筛选已有好道，背景误差和协方差按相同索引选取。
+``group_channel_range`` 用于通用 Type I 谱的重新分组。
+
 拟合复用连续流程的通道对齐、NaI/BGO 能段、背景误差处理与固定谱形轮廓似然。
 时序 CSPEC PHA-II 适用上面的连续数据入口。
 
@@ -199,14 +210,20 @@ Older one-based aliases must be migrated to canonical names: in particular,
 ``BGO_2`` is invalid, and ``NAI_05`` selects ``n5``. The separate historical
 ``GBM(detector=...)`` configuration convention does not change these helpers.
 
-Two interchangeable backends generate the detector response matrices:
+The two response backends have different time assumptions.
 
-* **official** — ``SA_GBM_RSP_Gen.pl`` with CSPEC + position history; the
-  RSP2 matrices are weighted by the actual GTI exposure.
-* **gbm_drm_gen** — the pure-Python ``DRMGenTTE`` stack (single matrix at
-  the segment midpoint).  The midpoint approximation is only kept when
-  its folded rate in the analysis band agrees with the GTI-weighted
-  response to within 1%; otherwise the weighted DRM is written out.
+* **official** uses ``SA_GBM_RSP_Gen.pl`` with CSPEC and position history.
+  JinWu checks the union of the returned DRM windows against the source
+  interval. If a window boundary falls short, JinWu retries once with a
+  wider generator interval. The margin on each side equals the measured
+  shortfall on that side plus ``rsp2_delta_time_s``. The PHA, background
+  windows and GTIs remain unchanged. A remaining gap stops the fit with
+  ``needs_review``. The initial and final windows and generator request
+  are recorded in ``response/response.json`` for accepted responses.
+  For multiple DRMs, JinWu retains the midpoint approximation only when
+  its folded rate agrees with the GTI-weighted response to within 1%.
+* **gbm_drm_gen** uses ``DRMGenTTE`` to generate a single matrix at the
+  segment midpoint. This path has no time-resolved matrices for comparison.
 
 Both branches produce normalised products (1-based ``CHANNEL``
 renumbering, ``MATRIX`` extension name) that are consistency-checked

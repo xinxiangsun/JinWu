@@ -225,13 +225,14 @@ The input contract is the *same* ``PreparedSpectrum`` /
         model_name="tbabs*ztbabs*cflux*powerlaw",
         galactic_nh_1e22=0.05,
         stat_method="cstat",          # must be cash / cstat / pstat
+        flux_band_keV=(0.8, 3.0),     # observer-frame cflux integration band
         # --- BXA / UltraNest tuning (BXAConfig contract) ---
         n_live_points=400,            # "publication"; use fewer to screen fast
         evidence_tolerance=0.5,
         speed="safe",
         resume=False,                 # True -> continue from the cached run
         calculate_flux_chain=True,
-        flux_erange="2.0 10.0",
+        flux_erange=None,            # use the explicit flux_band_keV above
     )
 
     print(result.logz, result.logzerr)     # Bayesian log-evidence
@@ -247,6 +248,51 @@ session products (result JSON / report / ``.xcm`` / transcript).  The
 ``chains/chain.fits`` it produces can be read back by
 :meth:`jinwu.spectral.upperlimit.UpperLimit.from_chain`.
 
+The fitted channels, cflux integration band, and optional full-model flux
+chain answer separate questions. ``flux_band_keV`` sets the frozen cflux
+limits. Without it, cflux uses each group's fit band. For the absorbed
+power law above, ``best_fit["flux_unabs"]`` records the unabsorbed flux at
+the maximum-likelihood sample. The optional XSPEC ``calcFlux`` chain
+includes absorption. Its ``flux_erange`` defaults to the explicit cflux band,
+or to the historical 2–10 keV when no flux band was supplied. A separate
+explicit ``flux_erange`` changes only this diagnostic chain.
+
+
+Posterior predictive count checks
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+.. code-block:: python
+
+    from jinwu.spectral import fit_prepared_bxa
+
+    result = fit_prepared_bxa(
+        prepared, outdir="fit/check", model_name="cflux*powerlaw",
+        flux_band_keV=(0.5, 4.0), stat_method="cstat",
+        predictive_draws=256, predictive_seed=42,
+    )
+    print(result.best_fit["posterior_predictive"]["spectra"])
+
+The standalone API defaults to zero draws. The WXT BXA preset requests 256.
+Each draw sets the same UltraNest posterior parameters for every member.
+PyXspec folds the source through each member's response on the noticed
+groups. The diagnostic simulates Poisson ON counts and, for W-stat, OFF
+counts. It then restores the maximum-likelihood point before saving XSPEC.
+
+For W-stat the background is profiled separately at every source draw.
+This conditional calculation omits posterior uncertainty in the nuisance
+background. P-stat holds the supplied background fixed. Source-only C-stat
+has no added background. All three keep the original grouping and channel
+mask. Adaptive bins chosen from the data can reduce observed scatter relative
+to simulations. The paired square-root discrepancy tail fraction is descriptive
+and cannot be interpreted as a calibrated goodness-of-fit probability.
+
+``predictive.json`` records totals and assumptions. The arrays in
+``predictive.npz`` include sampled parameters, group bounds in keV,
+expected counts and replicated counts. Each spectrum has its own prefix.
+The PNG shows pointwise 90% count intervals, standardized residuals and
+cumulative Q–Q. Use ``plot_predictive=False`` for numeric products only.
+See the `BXA diagnostics examples <https://johannesbuchner.github.io/BXA/tutorial_usage_plotbxa.html>`_
+and `XSPEC statistics manual <https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/XSappendixStatistics.html>`_.
 
 Declaring priors (``BXAPriorSpec``)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

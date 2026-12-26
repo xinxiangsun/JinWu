@@ -30,6 +30,37 @@ UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
 rmf=..., arf=..., intervals=..., response_compatible=True)`` 赋给 ``wxt_events``。
 多个时段的边界相对于 EP MET，或以 ``time_basis="trigger"`` 表示相对于 UTC T0 秒数。
 
+分别配置 WXT 和 FXT
+--------------------
+
+以下 TOML 片段可以合入已有的观测配置。JSON 中使用同名嵌套字段。
+Python 的 ``TApipeline.for_target`` 和 ``EPPipeline.for_target`` 接受
+``wxt_spectrum``、``fxt_spectrum`` 字典。省略的字段沿用各仪器的预设。
+各自的 ``group_min_counts`` 优先于共享的 ``observation.group_min``。
+默认采用动态分组。配置文件中单独设置固定计数门槛会关闭动态分组。
+如需覆盖共享固定门槛，按仪器设置 ``group_target_bins``。
+
+.. code-block:: toml
+
+    [observation.wxt_spectrum]
+    fit_energy_range_keV = [0.5, 4.0]
+    group_channel_range = "fit"
+    channel_rule = "contained"
+    group_target_bins = [20, 20]
+
+    [observation.fxt_spectrum]
+    fit_energy_range_keV = [0.3, 10.0]
+    group_channel_range = "fit"
+    channel_rule = "contained"
+    group_target_bins = [50, 100]
+
+各预设的默认行为见 :ref:`spectral-channel-selection`。
+``wxt_events`` 可以用 ``energy_band_keV``、``channel_rule``、``group_target_bins`` 或 ``group_min``
+覆盖仪器配置。联合演化图默认使用统一的观测者系 0.5–4 keV 通量。
+独立 ``[events]`` 的通量默认在事件能段内积分，可用 ``flux_band_keV`` 单独指定。
+事件重抽谱和 Larry 归档产品按拟合能段预选道。Larry 的配套光变固定为
+0.5–4 keV，必须保留该能段并通过原始 ON/OFF 核对。
+
 .. _epta-briefing:
 
 值班简报与手工补充

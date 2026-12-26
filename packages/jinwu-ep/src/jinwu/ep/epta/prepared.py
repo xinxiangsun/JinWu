@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import numpy as np
-from astropy.table import Table
+from astropy.table import MaskedColumn, Table
 
 from jinwu.instruments import Catalog
 from jinwu.reporting import render_ta_report
@@ -22,7 +22,7 @@ from jinwu.time import Time
 from jinwu.utils.provenance import write_json
 from ..fxt import FXTInput, FXTPipeline, FXTResult
 from ..wxt import WXTPointingInput, WXTPointingPipeline, WXTPointingResult
-from ..wxt.pipeline import build_wxt_spectrum_manifest
+from ..wxt.spectra import build_wxt_spectrum_manifest
 from ..constants import EP_FLUX_BAND_KEV
 from ..pipeline import EPInput, EPPipeline, EPProducts
 from ..fit_kwargs import model_fit_options
@@ -117,8 +117,9 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
                        formats: Sequence[str] = ("png",), figsize=None) -> dict[str, str]:
     """Save normalized rows as JSON/ECSV/CSV and plot WXT/FXT flux with UL arrows.
 
-    Missing intervals stay missing; upper-limit confidence/provenance remains
-    in the tables. This function consumes derived rows without refitting spectra.
+    Open markers identify measurements explicitly flagged as undetected.
+    Keep each local count band's limits separate from the common flux band.
+    This function consumes derived rows without refitting spectra.
     ``figsize`` overrides the standard single-panel canvas in export inches.
     """
     import matplotlib.pyplot as plt
@@ -134,6 +135,16 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
                "model_key", "status", "t0_utc", "t0_source", "redshift", "redshift_status", "target_redshift",
                "galactic_nh_1e22", "extra_nh_interpretation", "pileup_status", "cosmic_ray_status")
     table = Table(rows=[{key: row.get(key) for key in columns} for row in rows])
+    # A row from another instrument may carry no detection test at all.
+    flags = [row.get("is_detection") for row in rows]
+    table["is_detection"] = MaskedColumn(flags, dtype=bool, mask=[flag is None for flag in flags])
+    for name in ("significance", "detection_sigma"):
+        table[name] = np.asarray([row.get(name) for row in rows], dtype=float)
+    table["significance_method"] = [row.get("significance_method") or "" for row in rows]
+    for index, name in enumerate(("count_energy_min_keV", "count_energy_max_keV")):
+        table[name] = [row["count_band_keV"][index] if row.get("count_band_keV") is not None
+                       else np.nan for row in rows]
+        table[name].unit = "keV"
     for key in ("t_start", "t_stop", "t_center", "exposure_s"):
         table[key].unit = "s"
     for key in ("flux", "error_minus", "error_plus"):
@@ -148,12 +159,16 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
     fig, ax = plt.subplots(**layout["figure_kwargs"])
     for index, (instrument, marker) in enumerate((("WXT", "o"), ("FXT", "s"))):
         color = series_style(index)["color"]
-        labeled = False
+        labeled = set()
         for row in rows:
             if row["instrument"] != instrument:
                 continue
-            label = instrument if not labeled else None
-            labeled = True
+            weak = row.get("is_detection") is False and not row.get("is_upper_limit")
+            name = instrument
+            if weak:
+                name += " (not assessed)" if row.get("significance") is None else " (below threshold)"
+            label = name if name not in labeled else None
+            labeled.add(name)
             time, flux = row["t_center"], row["flux"]
             xerr = np.array([[time - row["t_start"]], [row["t_stop"] - time]])
             if row.get("is_upper_limit"):
@@ -163,7 +178,7 @@ def save_ta_flux_curve(rows: Sequence[Mapping[str, Any]], output_root: Path | st
                 errors = (row.get("error_minus"), row.get("error_plus"))
                 yerr = np.array(errors).reshape(2, 1) if all(value is not None for value in errors) else None
                 ax.errorbar(time, flux, xerr=xerr, yerr=yerr, fmt=marker, color=color,
-                            label=label)
+                            mfc="none" if weak else color, label=label)
     if all(row["t_start"] > 0 for row in rows):
         ax.set_xscale("log")
     else:
@@ -241,16 +256,16 @@ class PreparedTA:
                 source_id=label, layout="TA WXT bins",
                 provenance="TA WXT time bin", datafile_detector=child.files.detector,
             )
-            group_min = self.wxt_config.spectrum.group_min_counts
             if self.cache_root is None:
-                catalog = prepare_spectra(manifest, outdir=destination / "prepared", group_min=group_min, overwrite=True)
+                catalog = prepare_spectra(manifest, outdir=destination / "prepared",
+                                          config=self.wxt_config, overwrite=True)
                 if not catalog.spectra or not catalog.spectra[0].ready:
                     raise ValueError(f"WXT bin preparation failed: {catalog.diagnostics}")
                 prepared.append(catalog.spectra[0])
             else:
                 catalog = Catalog(manifest.root, [manifest])
                 prepared.append(prepare_wxt_cached(
-                    catalog, None, self.cache_root / "wxt_joint" / "prepared" / label, group_min=group_min,
+                    catalog, self.wxt_config, self.cache_root / "wxt_joint" / "prepared" / label,
                 ))
             cache = child.workspace / "galactic_absorption" / "nhtot.json"
             policy = self.wxt_config.galactic_absorption

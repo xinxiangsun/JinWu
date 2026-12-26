@@ -10,7 +10,8 @@ import numpy as np
 from jinwu.ogip.base import EventDataBase, LightcurveDataBase
 from jinwu.reporting.timing import render_duration_summary
 
-from . import timescale as timescale_mod
+from . import iterative, timescale as timescale_mod
+from .duration_inputs import _resolve_duration_event
 
 __all__ = ["DurationAnalyzer"]
 
@@ -156,7 +157,7 @@ class DurationAnalyzer:
             # 当 source 是路径时，读取事件头以获得 timezero/timezero_obj 作为锚点。
             if ((not np.isfinite(src_tz)) or (src_tz_obj is None)) and isinstance(src, (str, Path)):
                 try:
-                    src_evt = timescale_mod._resolve_duration_event(
+                    src_evt = _resolve_duration_event(
                         src, event_path=getattr(self, '_event_path', None), role='lc_src',
                     )
                     src_tz = self._safe_float(getattr(src_evt, 'timezero', np.nan), np.nan)
@@ -214,7 +215,7 @@ class DurationAnalyzer:
         method : 'aanda' | 'iterbkg'
             - ``'aanda'``（默认）：`timing.timescale.txx`，EXTraS 背景时间变换定窗、有符号累计，
               Koshut (1996) ON/OFF 适配误差；``nmc`` 为完整观测重选窗的模拟诊断次数。
-            - ``'iterbkg'``：`timescale_mod.txx_iterbkg`，迭代背景自洽的分箱贝叶斯块法
+            - ``'iterbkg'``：`iterative.txx_iterbkg`，迭代背景自洽的分箱贝叶斯块法
               （burstcube 移植，支持 ``nsamples`` 全流水线重采样误差）。
             两种方法返回结构兼容，可用同一分析器先后调用做方法学对比。
         """
@@ -222,7 +223,7 @@ class DurationAnalyzer:
         if method == 'aanda':
             _txx = timescale_mod.txx
         elif method == 'iterbkg':
-            _txx = timescale_mod.txx_iterbkg
+            _txx = iterative.txx_iterbkg
         else:
             raise ValueError(f"timescale.compute: 未知方法 {method!r}，可选 'aanda'/'iterbkg'")
 
@@ -312,7 +313,7 @@ class DurationAnalyzer:
         ) -> EventDataBase:
             if isinstance(value, EventDataBase) and path is None:
                 return _require_event(value, background=background)
-            return timescale_mod._resolve_duration_event(
+            return _resolve_duration_event(
                 value, event_path=path, role='background' if background else 'lc_src',
             )
 

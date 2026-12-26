@@ -10,14 +10,13 @@ import os
 from pathlib import Path
 
 from jinwu.utils.provenance import jsonable, safe_filename_token, sha256_file, write_json
-from jinwu.workflows.dependencies import code_dependency_files
 from jinwu.workflows.pipeline import module_source_path
 from jinwu.workflows.products import collect_runtime_environment
 
 from ..daily_state import run_product_stage
 from ..fxt import FXTResult
 from ..fit_cache import candidate_fitter, prepared_spectrum
-from ..wxt.pipeline import discover_wxt_files
+from ..wxt.observation import discover_wxt_files
 
 
 def _signature(settings):
@@ -30,20 +29,20 @@ def cache_wxt(pipeline, cache_root):
         raise ValueError("WXT cache must be outside the input product directory")
     files = discover_wxt_files(pipeline.input, config=pipeline.config, catalog=pipeline._catalog)
     pipeline._catalog_files = files
-    reduced = [stage for stage in pipeline.stages if stage.name not in {"fit", "fluxcurve", "report"}]
+    reduced = [stage for stage in pipeline.stages if stage.name not in {"fit", "fluxcurve", "report", "hardness"}]
     analysis = [stage for stage in pipeline.stages if stage not in reduced]
-    regions = [Path(p) for p in (pipeline.input.source_region, pipeline.input.background_region) if p is not None]
-    dep_files = set(regions)
+    dep_files = set()
     for stage in reduced:
         dep_files.update(pipeline.stage_input_dependencies(stage))
-        dep_files.update(code_dependency_files(pipeline.stage_code_dependencies(stage)))
     dep_files.update(p for p in asdict(files).values() if isinstance(p, Path))
-    dep_files.add(module_source_path(type(pipeline)))
+    shared_hash, _ = pipeline.implementation_hashes()
     env = collect_runtime_environment()
     workspace = cache_root / "wxt" / safe_filename_token(f"{files.obsid}-{files.detector}-{files.source_id}") / _signature({
         "input": replace(pipeline.input, output_root=None, redshift=0.0),
         "config": {stage.name: pipeline.stage_config_dependencies(stage) for stage in reduced},
         "files": {str(p): sha256_file(p) for p in sorted(dep_files)},
+        "implementation": shared_hash,
+        "code": {stage.name: pipeline._stage_code_fingerprint(stage) for stage in reduced},
         "extractor": getattr(pipeline.extractor, "__qualname__", None),
         "nhtot_query": getattr(pipeline.nhtot_query, "__qualname__", None),
         "environment": env,
@@ -52,13 +51,25 @@ def cache_wxt(pipeline, cache_root):
     pipeline.input = replace(pipeline.input, output_root=workspace)
     pipeline.config.execution = replace(pipeline.config.execution, workspace=workspace)
     pipeline._manifest_dir = workspace / ".pipeline"
-    version = _signature({
-        "redshift": pipeline.input.redshift,
-        "config": {stage.name: pipeline.stage_config_dependencies(stage) for stage in analysis},
-        "code": {str(p): sha256_file(p) for stage in analysis
-                 for p in code_dependency_files(pipeline.stage_code_dependencies(stage))},
-    })
-    pipeline.analysis_workspace = workspace / "analysis" / version
+    # Each downstream revision inherits the earlier science products. Editing
+    # a renderer must not allocate a fresh fit or overwrite a previous report.
+    parent = workspace / "analysis"
+    for stage in analysis:
+        version = _signature({
+            "stage": stage.name,
+            "config": pipeline.stage_config_dependencies(stage),
+            "code": pipeline._stage_code_fingerprint(stage),
+        })
+        if stage.name == "hardness":
+            pipeline.presentation_workspaces[stage.name] = workspace / "hardness" / version
+            continue
+        if stage.name == "report" and "hardness" in pipeline.presentation_workspaces:
+            version = _signature((version, pipeline.presentation_workspaces["hardness"].name))
+        parent = parent / version
+        if stage.name == "fit":
+            pipeline.analysis_workspace = parent
+        else:
+            pipeline.presentation_workspaces[stage.name] = parent
 
 
 def _read_fxt_stage(wrapper):
@@ -111,7 +122,7 @@ def run_fxt_epochs(pipeline, cache_root):
     from jinwu.integrations import xselect, heasoft, heasoft_grouping
     from jinwu.integrations.xspec import fit as integration_fit
     from jinwu.spectral import fit, spectrum_prep, upperlimit
-    from jinwu.workflows import products
+    from jinwu.workflows import flux, joint_gti, products
 
     output = pipeline.input.resolved_output_root()
     root = pipeline.input.resolved_root()
@@ -132,8 +143,8 @@ def run_fxt_epochs(pipeline, cache_root):
         raise ValueError(f"Requested FXT observations have no spectra: {sorted(unknown)}")
 
     standard_code = tuple(map(module_source_path, (type(pipeline), ep, base, config, xselect,
-                                                    heasoft, heasoft_grouping, spectrum_prep, products)))
-    fit_code = (*standard_code, *map(module_source_path, (fit, integration_fit, upperlimit, candidate_fitter)))
+                                                    heasoft, heasoft_grouping, spectrum_prep, products, joint_gti)))
+    fit_code = (*standard_code, *map(module_source_path, (fit, integration_fit, upperlimit, candidate_fitter, flux)))
     aggregate = FXTResult(output, "missing_inputs", count_band_keV=pipeline.fit_band)
     epoch_reports = {}
     for obsid in sorted(obsids):

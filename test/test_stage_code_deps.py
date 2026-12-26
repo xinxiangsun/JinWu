@@ -30,7 +30,7 @@ import pytest
 
 from jinwu.settings import ExecutionConfig
 from jinwu.instruments.config import WXT
-from jinwu.workflows.dependencies import code_dependency_files
+from jinwu.workflows.dependencies import code_dependency_files, stage_source_hashes
 from jinwu.workflows.pipeline import (
     InstrumentPipeline, PipelineInput, PipelineStage, StageResult, pipeline, register_pipeline,
 )
@@ -101,6 +101,31 @@ def test_wxt_duration_stage_declares_timescale():
 # Part 3/4 — 基类指纹行为
 # =============================================================================
 
+def test_handler_edit_is_local_and_unknown_dispatch_is_conservative():
+    source = b"""class Example:
+    def _stage_fit(self):
+        return 1
+
+    def _stage_report(self):
+        return 'A'
+
+    def shared(self):
+        return 2
+"""
+    stages = ("fit", "report")
+    shared, before = stage_source_hashes(source, "Example", stages)
+    edited = source.replace(b"return 'A'", b"title = 'B'\n        return title")
+    same, after = stage_source_hashes(edited, "Example", stages)
+    assert same == shared
+    assert before["fit"] == after["fit"] and before["report"] != after["report"]
+    assert stage_source_hashes(source.replace(b"return 2", b"return 3"), "Example", stages)[0] != shared
+    from hashlib import sha256
+
+    for text in (source, edited):
+        fallback, handlers = stage_source_hashes(text, "Example", (*stages, "unknown"))
+        assert not handlers and fallback == sha256(text).hexdigest()
+
+
 def test_stage_code_fingerprint_is_content_sensitive(tmp_path):
     """依赖文件内容变化必须改变指纹。"""
     f = tmp_path / "dep.py"
@@ -152,6 +177,23 @@ class _Pipeline(InstrumentPipeline):
 
     def build_result(self, context):
         return context
+
+
+def test_plan_checks_the_real_cache_without_writing_or_advancing_state(tmp_path):
+    job = _Pipeline(tmp_path)
+    assert list(job.plan()["action"]) == ["RERUN", "PENDING"]
+    assert not job.workspace.exists() and not job.executed
+    job.run()
+    before = job.status()
+    manifests = {p: p.stat().st_mtime_ns for p in job.workspace.rglob("*.json")}
+    assert list(job.plan()["action"]) == ["REUSE", "REUSE"]
+    assert list(job.plan(until="first", resume=False)["action"]) == ["RERUN"]
+    (job.workspace / "products" / "first.fits").write_text("changed")
+    plan = job.plan()
+    assert list(plan["action"]) == ["RERUN", "PENDING"]
+    assert "output" in plan["reason"][0]
+    assert before == job.status() and job.executed == ["first", "second"]
+    assert manifests == {p: p.stat().st_mtime_ns for p in job.workspace.rglob("*.json")}
 
 
 def test_directory_snapshot_detects_missing_members_and_allows_downstream_additions(tmp_path):
@@ -287,7 +329,6 @@ def test_wxt_tracks_native_time_gti_and_galactic_without_lf():
 
 def test_wxt_tracks_packaged_and_override_xselect_mdb(tmp_path, monkeypatch):
     from jinwu.ftools import xselect_mdb
-    from jinwu.workflows.dependencies import code_dependency_files
 
     bundled = Path(xselect_mdb.__file__).with_name("xselect.mdb")
     job = object.__new__(WXTPointingPipeline)

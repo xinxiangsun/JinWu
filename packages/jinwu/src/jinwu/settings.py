@@ -4,10 +4,13 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 import math
+from numbers import Integral
 from pathlib import Path
-from typing import Any, ClassVar, Iterator, Literal, Mapping
+from typing import Any, Iterator, Literal, Mapping
 
 from jinwu.integrations.xspec.session import xspec_session
+from jinwu.ogip.channels import CHANNEL_RULES, ChannelRule
+from jinwu.spectral.parameters import _validate_energy_band
 
 XSPEC_COSMO_PLANCK18 = "67.66 -0.534016305544544 0.6888463055445441"
 
@@ -30,6 +33,7 @@ class ExtractionConfig:
     image_binsize: int = 1
     timeout_s: float | None = None
     bands: Mapping[str, EnergyBandConfig] = field(default_factory=dict)
+    channel_rule: ChannelRule = "contained"
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,10 +89,45 @@ class BayesianBlockSpectrumConfig:
 
 @dataclass(frozen=True, slots=True)
 class SpectrumConfig:
-    """PHA construction and grouping defaults."""
+    """Configure spectral channel selection independently for each instrument.
+
+    With ``group_channel_range="fit"``, select channels from the response
+    before grouping. ``contained`` requires both edges inside the band and
+    ``overlap`` accepts any positive overlap. A pair fixes inclusive CHANNEL
+    numbers. None preserves full-grid grouping followed by the XSPEC cut.
+    With a selected range, group_target_bins requests a per-PHA interval
+    of usable bins. Set it to None to use the fixed group_min_counts.
+    """
 
     group_min_counts: int = 1
     fit_energy_range_keV: tuple[float, float] | None = None
+    group_channel_range: tuple[int, int] | Literal["fit"] | None = None
+    channel_rule: ChannelRule = "contained"
+    group_target_bins: tuple[int, int] | None = None
+
+    def __post_init__(self) -> None:
+        if self.fit_energy_range_keV is not None:
+            object.__setattr__(self, "fit_energy_range_keV", _validate_energy_band(self.fit_energy_range_keV))
+        minimum = self.group_min_counts
+        if isinstance(minimum, bool) or not isinstance(minimum, Integral) or minimum < 1:
+            raise ValueError("group_min_counts must be a positive integer")
+        if self.channel_rule not in CHANNEL_RULES:
+            raise ValueError("channel_rule must be 'contained' or 'overlap'")
+        target = self.group_target_bins
+        if target is not None:
+            if (not isinstance(target, (list, tuple)) or len(target) != 2
+                    or not all(isinstance(v, Integral) and not isinstance(v, bool) for v in target)
+                    or not 1 <= target[0] <= target[1]):
+                raise ValueError("group_target_bins must be a positive ordered pair or None")
+            object.__setattr__(self, "group_target_bins", tuple(map(int, target)))
+        limits = self.group_channel_range
+        if limits is None or (isinstance(limits, str) and limits == "fit"):
+            return
+        if (not isinstance(limits, (list, tuple)) or len(limits) != 2
+                or not all(isinstance(v, Integral) and not isinstance(v, bool) for v in limits)
+                or not 0 <= limits[0] <= limits[1]):
+            raise ValueError("group_channel_range must be None, 'fit' or two inclusive channel numbers")
+        object.__setattr__(self, "group_channel_range", tuple(map(int, limits)))
 
 
 #: Inference methods selectable via ``FitConfig.method`` / ``fit_spectral``.
@@ -171,7 +210,11 @@ class BXAConfig:
     speed: str = "safe"
     resume: bool = False
     calculate_flux_chain: bool = True
-    flux_erange: str = "2.0 10.0"
+    # Optional absorbed calcFlux chain. Follow the explicit cflux band when
+    # supplied, otherwise retain the standalone BXA default of 2–10 keV.
+    flux_erange: str | None = None
+    predictive_draws: int = 0
+    predictive_seed: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,6 +235,7 @@ class FluxCurveConfig:
     energy_range_keV: tuple[float, float] | None = None
     include_t90_aggregate: bool = True
     build_quicklook: bool = True
+    detection_sigma: float = 3.0
 
 
 @dataclass(frozen=True, slots=True)

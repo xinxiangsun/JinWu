@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Generic, Iterator, Mapping, Pro
 
 from jinwu.instruments.base import Catalog
 from jinwu.utils.provenance import jsonable as _jsonable
-from jinwu.workflows.dependencies import code_dependency_files
+from jinwu.workflows.dependencies import code_dependency_files, stage_source_hashes
 
 if TYPE_CHECKING:
     from jinwu.settings import ExecutionConfig
@@ -303,6 +303,8 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
     """Base class for deterministic, manifest-backed instrument workflows."""
 
     stages: ClassVar[tuple[PipelineStage, ...]] = ()
+    # Opt in only for direct _stage_<name> handlers with declared external dependencies.
+    stage_local_code: ClassVar[bool] = False
 
     def __init__(self, input_data: InputT, *, config: PipelineConfigProtocol):
         """保存输入配置并推导工作区 / Initialize pipeline identity and workspace.
@@ -369,19 +371,26 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         """Return inputs consumed across all stages; add stage-only fields to stage config."""
         return self.input
 
-    def _input_fingerprint(self) -> str:
-        """建立整次运行身份 / Hash run input, implementation identity and optional config.
+    @classmethod
+    def implementation_hashes(cls) -> tuple[str | None, Mapping[str, str]]:
+        """Return the shared implementation hash and any stage-local handler hashes."""
+        path = inspect.getsourcefile(cls)
+        if not path or not Path(path).is_file():
+            return None, {}
+        # A subclass may override dispatch or inherit handlers from a different file.
+        if cls.__dict__.get("stage_local_code", False):
+            return stage_source_hashes(
+                Path(path).read_bytes(), cls.__name__, tuple(stage.name for stage in cls.stages),
+            )
+        return _file_fingerprint(Path(path)), {}
 
-        包含输入对象、具体类全名和可读取的类源码文件 SHA；配置是否纳入由
-        include_config_in_input_fingerprint 决定。源码字节改变（包括注释）可
-        影响该指纹；无法定位源码时实现哈希为 None。
-        Include input, concrete class identity and its source-file hash when readable;
-        include config according to the hook. Source-byte changes, including comments,
-        can invalidate identity. Unlocatable implementation source is recorded as None."""
-        implementation = inspect.getsourcefile(type(self))
-        implementation_hash = None
-        if implementation is not None and Path(implementation).is_file():
-            implementation_hash = _file_fingerprint(Path(implementation))
+    def _input_fingerprint(self) -> str:
+        """Hash inputs, class identity, shared implementation and optionally configuration.
+
+        By default the entire module is shared. Pipelines declaring stage-local
+        code track each handler in its stage manifest instead.
+        """
+        implementation_hash, _ = self.implementation_hashes()
         payload: dict[str, Any] = {
             "input": self.input_fingerprint_data(),
             "pipeline_class": f"{type(self).__module__}.{type(self).__qualname__}",
@@ -512,6 +521,10 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
                     "sha256": _file_fingerprint(resolved),
                 }
             )
+        if type(self).__dict__.get("stage_local_code", False):
+            _, handlers = self.implementation_hashes()
+            if stage.name in handlers:
+                return _fingerprint({"handler": handlers[stage.name], "files": files})
         return _fingerprint(files)
 
     def _load_cached_stage(
@@ -520,51 +533,71 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         context: Mapping[str, StageResult],
     ) -> StageResult | None:
         """Load a completed stage with valid identity and output fingerprints."""
+        return self._inspect_cache(stage, context)[0]
+
+    def _config_sections(self, stage: PipelineStage) -> dict[str, str]:
+        """Record section digests for diagnostics without saving input values."""
+        config = _jsonable(self.stage_config_dependencies(stage))
+        if not isinstance(config, dict):
+            return {}
+        return {key: _fingerprint(value) for key, value in config.items() if key.isidentifier()}
+
+    def _inspect_cache(
+        self, stage: PipelineStage, context: Mapping[str, StageResult],
+    ) -> tuple[StageResult | None, str]:
+        """Return the same cache decision and reason for planning and execution."""
         path = self._stage_path(stage.name)
         if not path.is_file():
-            return None
+            return None, "missing manifest"
         try:
             payload = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, UnicodeError, json.JSONDecodeError):
-            return None
+            return None, "unreadable manifest"
         if not isinstance(payload, dict) or payload.get("schema_version") not in (2, _MANIFEST_SCHEMA):
-            return None
+            return None, "unsupported manifest"
         if payload.get("stage") != stage.name:
-            return None
+            return None, "wrong stage"
         result = payload.get("result")
         recorded = payload.get("output_fingerprints")
         if not isinstance(result, dict) or not isinstance(recorded, dict):
-            return None
+            return None, "incomplete manifest"
         if result.get("status") != PipelineStatus.COMPLETED.value:
-            return None
+            return None, "stage not completed"
         outputs, data, message = result.get("outputs"), result.get("data"), result.get("message")
         if (not isinstance(outputs, dict)
                 or any(not isinstance(value, str) or not value for value in outputs.values())
                 or not isinstance(data, dict)
                 or (message is not None and not isinstance(message, str))):
-            return None
+            return None, "invalid stage result"
         if payload.get("input_fingerprint") != self._input_fingerprint():
-            return None
+            return None, "input or implementation changed"
         # Manifests written before stage-level configuration fingerprints were
         # introduced are intentionally treated as stale.  Rebuilding once is
         # safer than allowing a fit to reuse products made with another model
         # or confidence convention.
         if payload.get("stage_config_fingerprint") != self._stage_config_fingerprint(stage):
-            return None
+            previous = payload.get("config_sections")
+            if isinstance(previous, dict):
+                current = self._config_sections(stage)
+                changed = sorted(key for key in previous.keys() | current.keys()
+                                 if previous.get(key) != current.get(key))
+                if changed:
+                    return None, "changed " + ", ".join(changed)
+            return None, "stage configuration changed"
         if payload.get("dependency_fingerprint") != self._dependency_fingerprint(stage, context):
-            return None
+            return None, "upstream products changed"
         if payload.get("stage_code_fingerprint") != self._stage_code_fingerprint(stage):
-            return None
+            return None, "stage code changed"
         if payload.get("stage_input_fingerprint") != self._stage_input_fingerprint(stage):
-            return None
+            return None, "external input changed"
         try:
             actual = _output_fingerprints(outputs, recorded)
         except OSError:
-            return None
+            return None, "output unreadable"
         if actual.keys() != outputs.keys() or actual != recorded:
-            return None
+            return None, "output missing or modified"
         self._output_snapshots[stage.name] = actual
-        return StageResult(outputs=outputs, data=data, message=message)
+        return StageResult(outputs=outputs, data=data, message=message), "verified"
 
     def _write_stage_manifest(
         self,
@@ -579,13 +612,15 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         Create manifest directory and store the version, result, runtime and fingerprints.
         Write a temporary sibling then replace target. Return None; hashing/I/O errors
         propagate. This records status and does not independently validate science."""
-        self._manifest_dir.mkdir(parents=True, exist_ok=True)
+        target = self._stage_path(stage.name)
+        target.parent.mkdir(parents=True, exist_ok=True)
         fingerprints = _output_fingerprints(result.outputs)
         payload = {
             "schema_version": _MANIFEST_SCHEMA,
             "stage": stage.name,
             "input_fingerprint": self._input_fingerprint(),
             "stage_config_fingerprint": self._stage_config_fingerprint(stage),
+            "config_sections": self._config_sections(stage),
             "dependency_fingerprint": self._dependency_fingerprint(stage, context),
             "stage_code_fingerprint": self._stage_code_fingerprint(stage),
             "stage_input_fingerprint": self._stage_input_fingerprint(stage),
@@ -596,9 +631,8 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
                 "platform": platform.platform(),
             },
         }
-        target = self._stage_path(stage.name)
         with tempfile.NamedTemporaryFile(
-            "w", encoding="utf-8", dir=self._manifest_dir, delete=False
+            "w", encoding="utf-8", dir=target.parent, delete=False
         ) as handle:
             json.dump(payload, handle, indent=2, sort_keys=True)
             handle.write("\n")
@@ -619,6 +653,61 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         from jinwu.integrations.heasoft import heasoft_tool_environment
 
         yield heasoft_tool_environment(self.workspace / ".pfiles" / stage_name)
+
+    def _validated_stages(self, until: str | None) -> tuple[PipelineStage, ...]:
+        stages = tuple(self.stages)
+        stage_names: set[str] = set()
+        for stage in stages:
+            name = stage.name
+            if not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
+                raise ValueError(f"Invalid pipeline stage name {name!r}")
+            if name in stage_names:
+                raise ValueError(f"Duplicate pipeline stage {name!r}")
+            missing = set(stage.dependencies) - stage_names
+            if missing:
+                raise RuntimeError(f"Stage {name!r} has undeclared or out-of-order dependencies: {sorted(missing)}")
+            stage_names.add(name)
+        if until is not None and until not in stage_names:
+            raise ValueError(f"Unknown pipeline stage {until!r}")
+
+        return stages
+
+    def plan(self, *, until: str | None = None, resume: bool | None = None):
+        """Preview run() as an Astropy table without executing stages or writing products.
+
+        REUSE means the cached outputs and all fingerprints verified. RERUN
+        names the first known miss. PENDING is conditional on the results of
+        an upstream stage. Like run(), validate inputs and honor until/resume.
+        """
+        from copy import copy
+        from astropy.table import Table
+
+        stages = self._validated_stages(until)
+        probe = copy(self)
+        probe._output_snapshots = {}
+        probe.validate_input()
+        use_cache = self.config.execution.resume if resume is None else bool(resume)
+        context: dict[str, StageResult] = {}
+        rows = []
+        for stage in stages:
+            missing = [key for key in stage.dependencies if key not in context]
+            if not use_cache:
+                action, reason = "RERUN", "resume disabled"
+            elif missing:
+                action, reason = "PENDING", "waiting for " + ", ".join(missing)
+            else:
+                result, reason = probe._inspect_cache(stage, context)
+                if result is not None and type(probe)._load_cached_stage is not InstrumentPipeline._load_cached_stage:
+                    result = probe._load_cached_stage(stage, context)
+                    if result is None:
+                        reason = "pipeline rejected cached result"
+                action = "RERUN" if result is None else "REUSE"
+                if result is not None:
+                    context[stage.name] = result
+            rows.append((stage.name, action, reason))
+            if stage.name == until:
+                break
+        return Table(rows=rows, names=("stage", "action", "reason"), dtype=(str, str, str))
 
     def run(
         self,
@@ -655,21 +744,7 @@ class InstrumentPipeline(ABC, Generic[InputT, ResultT]):
         Returned statuses other than completed/needs_review raise RuntimeError. Manifest
         writing and result-building errors also propagate. Completion describes workflow
         execution; scientific acceptance belongs to the concrete stages."""
-        stages = tuple(self.stages)
-        stage_names: set[str] = set()
-        for stage in stages:
-            name = stage.name
-            if not name.strip() or name in {".", ".."} or "/" in name or "\\" in name:
-                raise ValueError(f"Invalid pipeline stage name {name!r}")
-            if name in stage_names:
-                raise ValueError(f"Duplicate pipeline stage {name!r}")
-            missing = set(stage.dependencies) - stage_names
-            if missing:
-                raise RuntimeError(f"Stage {name!r} has undeclared or out-of-order dependencies: {sorted(missing)}")
-            stage_names.add(name)
-        if until is not None and until not in stage_names:
-            raise ValueError(f"Unknown pipeline stage {until!r}")
-
+        stages = self._validated_stages(until)
         self.validate_input()
         self.workspace.mkdir(parents=True, exist_ok=True)
         use_resume = self.config.execution.resume if resume is None else bool(resume)

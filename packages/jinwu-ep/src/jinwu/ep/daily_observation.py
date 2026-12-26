@@ -206,7 +206,8 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, l
 
     observation = config["observation"]
     allowed = {"data_root", "wxt_obsids", "fxt_obsids", "wxt_cmos", "jobs", "infer_target",
-               "galactic_nh_1e22", "group_min", "flux_bin_seconds", "wxt_data_root", "fxt_data_root", "cloud"}
+               "galactic_nh_1e22", "group_min", "flux_bin_seconds", "wxt_data_root", "fxt_data_root", "cloud",
+               "wxt_spectrum", "fxt_spectrum"}
     if unknown := set(observation) - allowed:
         raise ValueError(f"Unknown observation fields: {', '.join(sorted(unknown))}")
     requests = {kind: _obsids(observation.get(f"{kind}_obsids", []), f"{kind}_obsids")

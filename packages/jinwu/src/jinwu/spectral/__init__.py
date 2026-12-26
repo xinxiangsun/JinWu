@@ -5,6 +5,7 @@ from importlib import import_module
 _EXPORTS = {
     "fit_prepared": "fit",
     "fit_spectral": "fit",
+    "posterior_predictive_counts": "predictive",
     "fit_xray_models": "fit",
     "run_xspec_chain": "fit",
     "PreparedCatalog": "spectrum_prep",

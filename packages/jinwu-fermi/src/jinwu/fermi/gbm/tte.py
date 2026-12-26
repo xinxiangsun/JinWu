@@ -5,8 +5,21 @@ available there. Times are Fermi MET internally and relative seconds at output.
 """
 from pathlib import Path
 import re
+
 import numpy as np
-from .pipeline import _merge_intervals
+
+from jinwu.ogip.channels import ChannelRule, energy_channel_mask
+from .intervals import _merge_intervals
+
+
+def tte_channel_range(ebounds, band_keV: tuple[float, float], *, rule: ChannelRule) -> tuple[int, int]:
+    """Return inclusive GDT channel indices shared by GBM light curves and spectra."""
+    mask = energy_channel_mask(ebounds.low_edges(), ebounds.high_edges(), band_keV, rule=rule)
+    channels = np.flatnonzero(mask)
+    if not channels.size or np.any(np.diff(channels) != 1):
+        raise ValueError("GBM channel selection must cover one continuous set of TTE channels")
+    return int(channels[0]), int(channels[-1])
+
 
 def latest_products(paths):
     """Select the latest version of each named GBM archive product."""

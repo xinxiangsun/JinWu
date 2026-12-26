@@ -11,6 +11,33 @@ from jinwu.integrations.heasoft import HeasoftEnvManager
 from jinwu.integrations.commands import ensure_headas_env
 
 
+@pytest.mark.skipif(os.name != "posix", reason="HEASoft POSIX PFILES paths")
+def test_xselect_shortens_long_parameter_path_without_moving_parameters(tmp_path, monkeypatch):
+    import subprocess
+    from astropy.io import fits
+    from jinwu.integrations.libxselect import extract_products_with_xselect
+
+    local = tmp_path / ("stage" * 30)
+    local.mkdir()
+    event = tmp_path / "test.evt"
+    fits.PrimaryHDU().writeto(event)
+    env = {"PFILES": f"{local};/system1:/system2"}
+
+    def run(args, *, cwd, env, input, **kwargs):
+        user, system = env["PFILES"].split(";")
+        assert system == "/system1:/system2"
+        assert len(user) < len(str(local)) and Path(user).samefile(local)
+        (Path(user) / "xselect.par").write_text("updated")
+        filename = next(line.split()[-1] for line in input.splitlines() if line.startswith("save image"))
+        fits.PrimaryHDU([[1, 2], [3, 4]]).writeto(cwd / filename)
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", run)
+    extract_products_with_xselect(event, tmp_path, products="image", xselect_executable=sys.executable, env=env)
+    assert env["PFILES"] == f"{local};/system1:/system2"
+    assert (local / "xselect.par").read_text() == "updated"
+
+
 def test_init_respects_headas_script_symlink_and_restores_process(tmp_path, monkeypatch):
     headas = tmp_path / "hea's install"
     build_dir = headas / "BUILD_DIR"

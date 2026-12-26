@@ -31,7 +31,7 @@ import numpy as np
 __all__ = [
     "ValidationMessage", "ValidationReport",
     "OgipFitsBase", "OgipTimeSeriesBase", "OgipSpectrumBase", "OgipResponseBase",
-    "check_response_compatibility",
+    "check_response_compatibility", "validate_arf_grid",
 ]
 
 # ---------------- Validation Data Structures ----------------
@@ -375,6 +375,30 @@ class OgipResponseBase(OgipFitsBase):
 # 具体数据类将继承上述基类并在自身 validate() 中补充列检查。
 
 
+def validate_arf_grid(rmf_lo, rmf_hi, arf_lo, arf_hi, effective_area) -> None:
+    """Require matching incident grids in keV and finite, nonnegative ARF values in cm².
+
+    Matrix rows are incident energies. The detector PI grid is checked
+    separately against EBOUNDS. No interpolation or rounding of channel IDs.
+    """
+    r_lo, r_hi = np.asarray(rmf_lo), np.asarray(rmf_hi)
+    a_lo, a_hi = np.asarray(arf_lo), np.asarray(arf_hi)
+    area = np.asarray(effective_area)
+    grids = ((r_lo, r_hi), (a_lo, a_hi))
+    for lo, hi in grids:
+        if (lo.ndim != 1 or hi.shape != lo.shape or not lo.size
+                or np.any(~np.isfinite(lo)) or np.any(~np.isfinite(hi))
+                or np.any(lo < 0) or np.any(hi <= lo)
+                or np.any(lo[1:] < hi[:-1] - 1e-8)):
+            raise ValueError('RMF/ARF incident-energy bins must be finite, ordered and nonoverlapping')
+    if (area.shape != a_lo.shape or np.any(~np.isfinite(area)) or np.any(area < 0)):
+        raise ValueError('ARF effective areas must be finite, nonnegative and match its energy bins')
+    if (r_lo.shape != a_lo.shape
+            or not np.allclose(r_lo, a_lo, rtol=1e-6, atol=1e-8)
+            or not np.allclose(r_hi, a_hi, rtol=1e-6, atol=1e-8)):
+        raise ValueError('RMF and ARF incident-energy grids do not match; explicitly rebin before fitting')
+
+
 def check_response_compatibility(spectrum: Any, response: Any, *, arf: Any = None) -> ValidationReport:
     """谱 ↔ 响应兼容性检查（对齐 heasp "checking an RMF and an ARF/spectrum
     for compatibility" 语义）。
@@ -400,6 +424,19 @@ def check_response_compatibility(spectrum: Any, response: Any, *, arf: Any = Non
         det_chans = getattr(response, 'det_chans', None)
         ch = getattr(spectrum, 'channels', None)
         channels = np.asarray([] if ch is None else ch, dtype=int)
+        types = {str(value).strip().upper() for obj in (spectrum, response)
+                 if (value := (getattr(obj, "header", None) or {}).get("CHANTYPE"))}
+        if len(types) > 1:
+            rpt.add("ERROR", "INCOMPATIBLE_CHANNELS", f"PHA and response CHANTYPE differ: {sorted(types)}")
+        grid = getattr(response, "channel", None)
+        if grid is not None and channels.size:
+            grid = np.asarray(grid)
+            if (grid.ndim != 1 or not grid.size or not np.array_equal(channels, ch)
+                    or (det_chans is not None and grid.size != int(det_chans))
+                    or not np.array_equal(grid, grid.astype(int)) or np.any(np.diff(grid.astype(int)) != 1)
+                    or not np.array_equal(grid[np.isin(grid, channels)], channels)):
+                rpt.add("ERROR", "INCOMPATIBLE_CHANNELS",
+                        "Spectrum CHANNEL values or their order disagree with response EBOUNDS.")
         if channels.size > 0 and tlmin is not None and det_chans is not None:
             lo, hi = int(channels.min()), int(channels.max())
             r_lo, r_hi = int(tlmin), int(tlmin) + int(det_chans) - 1
@@ -420,22 +457,7 @@ def check_response_compatibility(spectrum: Any, response: Any, *, arf: Any = Non
         rpt.add('ERROR', 'INCOMPATIBLE_ARF', 'The RSP already includes effective area; omit the separate ARF.')
     elif arf is not None:
         try:
-            r_lo, r_hi = np.asarray(response.energ_lo), np.asarray(response.energ_hi)
-            a_lo, a_hi = np.asarray(arf.energ_lo), np.asarray(arf.energ_hi)
-            area = np.asarray(arf.specresp)
-            grids = ((r_lo, r_hi), (a_lo, a_hi))
-            for lo, hi in grids:
-                if (lo.ndim != 1 or hi.shape != lo.shape or not lo.size
-                        or np.any(~np.isfinite(lo)) or np.any(~np.isfinite(hi))
-                        or np.any(lo < 0) or np.any(hi <= lo)
-                        or np.any(lo[1:] < hi[:-1] - 1e-8)):
-                    raise ValueError('RMF/ARF incident-energy bins must be finite, ordered and nonoverlapping')
-            if (area.shape != a_lo.shape or np.any(~np.isfinite(area)) or np.any(area < 0)):
-                raise ValueError('ARF effective areas must be finite, nonnegative and match its energy bins')
-            if (r_lo.shape != a_lo.shape
-                    or not np.allclose(r_lo, a_lo, rtol=1e-6, atol=1e-8)
-                    or not np.allclose(r_hi, a_hi, rtol=1e-6, atol=1e-8)):
-                raise ValueError('RMF and ARF incident-energy grids do not match; explicitly rebin before fitting')
+            validate_arf_grid(response.energ_lo, response.energ_hi, arf.energ_lo, arf.energ_hi, arf.specresp)
         except (AttributeError, TypeError, ValueError) as exc:
             rpt.add('ERROR', 'INCOMPATIBLE_ARF', str(exc))
     rpt.ok = len(rpt.errors()) == 0

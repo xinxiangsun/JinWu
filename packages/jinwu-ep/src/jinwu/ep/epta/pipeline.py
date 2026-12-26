@@ -11,13 +11,14 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Literal, Mapping, Sequence
 
-from jinwu.instruments.config import InstrumentConfig
+from jinwu.instruments.config import FXT, InstrumentConfig
+from jinwu.ogip.channels import ChannelRule
 
 from ..remote_config import RemoteConfigInput
 from ..pipeline import EPInput, EPProducts
-from ..daily_common import target_config
+from ..daily_common import observation_spectrum, target_config
 from .prepared import (
-    TA_FLUX_BAND_KEV, PreparedTA, TAInput, TAResult, combine_ta_flux_rows, save_ta_flux_curve,
+    TA_FLUX_BAND_KEV as TA_FLUX_BAND_KEV, PreparedTA, TAInput, TAResult, combine_ta_flux_rows, save_ta_flux_curve,
 )
 from ..wxt import WXTPointingPipeline
 
@@ -46,6 +47,8 @@ class WXTEventInput:
     bin_seconds: float | None = None
     group_min: int | None = None
     nh_1e22: float | None = None
+    channel_rule: ChannelRule | None = None
+    flux_band_keV: tuple[float, float] | None = None
 
 
 class TApipeline(PreparedTA):
@@ -71,6 +74,7 @@ class TApipeline(PreparedTA):
         fxt_data_root: str | Path | None = None, wxt_cmos: str | int | Sequence[str | int] | None = None,
         wxt_job_id: str | None = None, fxt_job_id: str | None = None,
         galactic_nh_1e22: float | None = None, group_min: int | None = None,
+        wxt_spectrum: Mapping[str, Any] | None = None, fxt_spectrum: Mapping[str, Any] | None = None,
         flux_bin_seconds: float | None = None, spectral_models: str | Sequence[str] | None = None,
         reference_model: str | None = None, selection_metric: str = "aic",
         lightcurve_model: str | None = None, observable: Literal["flux", "count_rate"] | None = None,
@@ -97,7 +101,8 @@ class TApipeline(PreparedTA):
             wxt_obsids=wxt_obsids, fxt_obsids=fxt_obsids, wxt_cmos=wxt_cmos,
             data_root=data_root, wxt_data_root=wxt_data_root, fxt_data_root=fxt_data_root,
             wxt_job_id=wxt_job_id, fxt_job_id=fxt_job_id, galactic_nh_1e22=galactic_nh_1e22,
-            group_min=group_min, flux_bin_seconds=flux_bin_seconds, spectral_models=spectral_models,
+            group_min=group_min, wxt_spectrum=wxt_spectrum, fxt_spectrum=fxt_spectrum,
+            flux_bin_seconds=flux_bin_seconds, spectral_models=spectral_models,
             reference_model=reference_model, selection_metric=selection_metric,
             lightcurve_model=lightcurve_model, observable=observable, time_min_s=time_min_s,
             time_max_s=time_max_s, lightcurve_band_keV=lightcurve_band_keV,
@@ -166,6 +171,11 @@ class TApipeline(PreparedTA):
                 input_data, output=output, wxt_config=wxt_config, fxt_options=fxt_options,
                 wxt_options=wxt_options, flux_plot_formats=flux_plot_formats,
             )
+            if standard is not None:
+                if wxt_config is None:
+                    self.wxt_config.spectrum = observation_spectrum(standard.observation, self.wxt_config)
+                if "config" not in self.fxt_options:
+                    self.fxt_options["config"] = FXT(spectrum=observation_spectrum(standard.observation, FXT()))
             self.standard = standard
             if sky is not None:
                 self.sky = dict(sky)

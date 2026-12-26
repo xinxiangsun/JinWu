@@ -21,7 +21,7 @@ from jinwu.fermi.gbm import (
     select_gbm_detectors,
 )
 from jinwu.fermi.gbm.response import build_gbm_response_command
-import jinwu.fermi.gbm.pipeline as gbm_pipeline
+from jinwu.fermi.gbm import coverage as gbm_coverage, extraction
 
 
 class _FakeStates:
@@ -71,7 +71,7 @@ def _interval():
 
 def test_coverage_full_and_tte_intersection(monkeypatch):
     monkeypatch.setattr(
-        gbm_pipeline,
+        gbm_coverage,
         "_detector_angles",
         lambda frame, coordinate, mask: {"n0": 20.0, "n1": 50.0, "b0": 70.0},
     )
@@ -95,7 +95,7 @@ def test_coverage_full_and_tte_intersection(monkeypatch):
 
 def test_coverage_reason_and_detector_selection(monkeypatch):
     monkeypatch.setattr(
-        gbm_pipeline,
+        gbm_coverage,
         "_detector_angles",
         lambda frame, coordinate, mask: {"n0": 40.0, "n1": 61.0, "n2": 10.0, "b0": 89.0, "b1": 91.0},
     )
@@ -158,7 +158,7 @@ def test_continuous_gdt_spectra_preserve_counts_errors_and_absolute_gti(tmp_path
     background = Bak.from_data(BackgroundSpectrum([1., 2.], [.25, .5], lo, hi, [8., 8.]), gti=gti)
     for product, name, poisson in [(source, "source.pha", True), (background, "background.bak", False)]:
         path = tmp_path / name
-        gbm_pipeline._write_gbm_spectrum(product, path, poisson_errs=poisson)
+        extraction._write_gbm_spectrum(product, path, poisson_errs=poisson)
         with fits.open(path, memmap=False, checksum=True) as hdus:
             np.testing.assert_array_equal(hdus["GTI"].data["START"], [start])
             np.testing.assert_array_equal(hdus["GTI"].data["STOP"], [start + 10])

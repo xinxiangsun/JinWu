@@ -43,7 +43,9 @@ def test_fxt_rejects_wrong_standard_products_before_fitting(tmp_path):
     obsid = "01709322835"
     source = FXTInput(target_id="target", root=root, ra_deg=1.0, dec_deg=2.0, obsids=(obsid,),
                       intervals={obsid: [(60, 70)]}, response_compatible=True, output_root=tmp_path / "fit")
-    report = write_json(workspace / "fxt_products.json", {"stage": "standard_products", "input": source})
+    report = write_json(workspace / "fxt_products.json", {
+        "stage": "standard_products", "input": source, "spectrum": FXT.default_spectrum,
+    })
     standard = FXTResult(workspace, "completed", epoch_results=[{"obsid": obsid}],
                          count_band_keV=(0.3, 10.0), products={"report": str(report)})
     for changes, reason in [
@@ -57,6 +59,16 @@ def test_fxt_rejects_wrong_standard_products_before_fitting(tmp_path):
     assert not root.exists()
 
 
+def test_fxt_legacy_standard_products_require_explicit_full_grid(tmp_path):
+    data = FXTInput(target_id="target", root=tmp_path / "raw", ra_deg=1.0, dec_deg=2.0)
+    report = write_json(tmp_path / "fxt_products.json", {"stage": "standard_products", "input": data})
+    standard = FXTResult(tmp_path, "completed", count_band_keV=(0.3, 10.0), products={"report": str(report)})
+    with pytest.raises(ValueError, match="spectral settings changed"):
+        FXTPipeline(data)._validate_standard(standard, 0.0)
+    legacy = FXT(spectrum=replace(FXT.default_spectrum, group_channel_range=None))
+    FXTPipeline(data, config=legacy)._validate_standard(standard, 0.0)
+
+
 def test_fxt_reanchors_prepared_count_plots_without_changing_the_extraction(tmp_path, monkeypatch):
     from astropy.table import Table
     from jinwu.ep.fxt import pipeline as module
@@ -68,7 +80,9 @@ def test_fxt_reanchors_prepared_count_plots_without_changing_the_extraction(tmp_
     workspace = tmp_path / "prepared"
     source = FXTInput(target_id="target", root=tmp_path / "raw", ra_deg=1.0, dec_deg=2.0, obsids=(obsid,),
                       intervals={obsid: [(nextafter(t0 + 60, inf), t0 + 70)]}, response_compatible=True)
-    report = write_json(workspace / "fxt_products.json", {"stage": "standard_products", "input": source})
+    report = write_json(workspace / "fxt_products.json", {
+        "stage": "standard_products", "input": source, "spectrum": FXT.default_spectrum,
+    })
     prefix = f"{obsid}:seg000:FXTA:epoch_count"
     curve = workspace / "counts.ecsv"
     original_plot = workspace / "counts.png"

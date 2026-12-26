@@ -362,13 +362,17 @@ def register_instrument(cls: type["InstrumentConfig"]) -> type["InstrumentConfig
     return cls
 
 
+def _instrument_class(name: str) -> type["InstrumentConfig"] | None:
+    return _INSTRUMENT_REGISTRY.get(_registry_key(name))
+
+
 def instrument(name: str, **kwargs: Any) -> "InstrumentConfig":
     """Build a registered instrument configuration."""
-    key = _registry_key(name)
-    if key not in _INSTRUMENT_REGISTRY:
+    cls = _instrument_class(name)
+    if cls is None:
         available = ", ".join(sorted(_INSTRUMENT_REGISTRY))
         raise ValueError(f"Unknown instrument: {name}. Available: {available}")
-    return _INSTRUMENT_REGISTRY[key](**kwargs)
+    return cls(**kwargs)
 
 
 @dataclass(slots=True)
@@ -447,6 +451,13 @@ class InstrumentConfig:
 
     aliases: ClassVar[tuple[str, ...]] = ()
     default_scan_rules: ClassVar[ScanRules | None] = None
+    default_spectrum: ClassVar[SpectrumConfig] = SpectrumConfig()
+
+    def spectrum_for_detector(self, detector: str | None = None) -> SpectrumConfig:
+        """Resolve a bundle's immutable spectral policy, including its fit band in keV."""
+        if self.spectrum.fit_energy_range_keV is not None:
+            return self.spectrum
+        return replace(self.spectrum, fit_energy_range_keV=self.energy_range_keV)
 
     # 允许的响应文件类型（OGIP 词表；见 response_type 字段注释与参考）
     _RESPONSE_TYPES: ClassVar[tuple[str, ...]] = ("rsp2", "drm", "rsp", "rmf")
@@ -513,6 +524,10 @@ class FXT(InstrumentConfig):
     """
 
     default_scan_rules = _EP_FXT_SCAN
+    default_spectrum = SpectrumConfig(
+        group_min_counts=3, fit_energy_range_keV=(0.3, 10.0),
+        group_channel_range="fit", channel_rule="contained", group_target_bins=(50, 100),
+    )
     aliases = ("EP_FXT",)
 
     def __init__(self, **kwargs: Any):
@@ -528,7 +543,7 @@ class FXT(InstrumentConfig):
             "background_type": "spatial",
             "stat_method": "wstat",
             "response_type": "rmf",
-            "spectrum": SpectrumConfig(group_min_counts=3, fit_energy_range_keV=(0.3, 10.0)),
+            "spectrum": self.default_spectrum,
             "fitting": FitConfig(
                 model_name="tbabs*ztbabs*cflux*powerlaw",
                 statistic="cstat",
@@ -555,11 +570,16 @@ class WXT(InstrumentConfig):
     """Einstein Probe Wide-field X-ray Telescope."""
 
     default_scan_rules = _EP_WXT_SCAN
+    default_spectrum = SpectrumConfig(
+        group_min_counts=1, fit_energy_range_keV=(0.5, 4.0),
+        group_channel_range="fit", channel_rule="contained", group_target_bins=(20, 20),
+    )
     aliases = ("EP_WXT",)
 
     def __init__(self, **kwargs: Any):
         defaults: dict[str, Any] = {
             "name": "WXT",
+            "bxa": BXAConfig(predictive_draws=256),
             "mission": "EP",
             "energy_range_keV": (0.5, 4.0),
             "scanner": "wxt",
@@ -583,9 +603,9 @@ class WXT(InstrumentConfig):
                 lightcurve_binsize_s=0.5,
                 image_binsize=16,
                 bands={
-                    "full": EnergyBandConfig((0.5, 4.0), (50, 400)),
-                    "soft": EnergyBandConfig((0.5, 1.4), (50, 140)),
-                    "hard": EnergyBandConfig((1.4, 4.0), (140, 400)),
+                    "full": EnergyBandConfig((0.5, 4.0), (50, 399)),
+                    "soft": EnergyBandConfig((0.5, 1.4), (50, 139)),
+                    "hard": EnergyBandConfig((1.4, 4.0), (140, 399)),
                 },
             ),
             "regions": RegionConfig(
@@ -609,10 +629,7 @@ class WXT(InstrumentConfig):
                 minimum_significance=3.0,
                 strict_thresholds=True,
             ),
-            "spectrum": SpectrumConfig(
-                group_min_counts=1,
-                fit_energy_range_keV=(0.5, 4.0),
-            ),
+            "spectrum": self.default_spectrum,
             "fitting": FitConfig(
                 model_name="tbabs*ztbabs*cflux*powerlaw",
                 statistic="cstat",
@@ -851,6 +868,9 @@ class GBM(InstrumentConfig):
     """Fermi Gamma-ray Burst Monitor detector config."""
 
     aliases = ("FERMI_GBM",)
+    default_spectrum = SpectrumConfig(
+        group_min_counts=25, group_channel_range=None, channel_rule="overlap",
+    )
     detectors = {
         "NAI_1": (8.0, 1000.0),
         "NAI_2": (8.0, 1000.0),
@@ -869,6 +889,12 @@ class GBM(InstrumentConfig):
         "B0": (200.0, 40000.0),
         "B1": (200.0, 40000.0),
     }
+
+    def spectrum_for_detector(self, detector: str | None = None) -> SpectrumConfig:
+        """Honor native detector labels on manually assembled GBM catalogs."""
+        if detector and detector.upper() != self.detector and detector.upper() in self.detectors:
+            return replace(self.spectrum, fit_energy_range_keV=self.detectors[detector.upper()])
+        return super().spectrum_for_detector(detector)
 
     def __init__(self, detector: str = "NAI_1", **kwargs: Any):
         detector = detector.upper()
@@ -890,7 +916,7 @@ class GBM(InstrumentConfig):
             # （.rsp2，每时间 bin 一行 DRM）；单窗口 .rsp 亦可读取。
             # 参考：HEASARC GBM data products 响应文件说明；OGIP/92-007。
             "response_type": "rsp2",
-            "spectrum": SpectrumConfig(group_min_counts=25, fit_energy_range_keV=self.detectors[detector]),
+            "spectrum": replace(self.default_spectrum, fit_energy_range_keV=self.detectors[detector]),
             "upper_limit": UpperLimitConfig(
                 strategy="modeled_count_spectrum",
                 background_likelihood="poisson_gaussian_profile",
@@ -921,7 +947,16 @@ class GBMContinuous(InstrumentConfig):
     """
 
     default_scan_rules: ClassVar[ScanRules | None] = _GBM_SCAN
+    default_spectrum = GBM.default_spectrum
     aliases = ("FERMI_GBM_CONTINUOUS", "fermi.gbm")
+
+    def spectrum_for_detector(self, detector: str | None = None) -> SpectrumConfig:
+        """Match GBM archive detector labels to the corresponding analysis band."""
+        if self.gbm_analysis is None or not detector:
+            return super().spectrum_for_detector(detector)
+        band = (self.gbm_analysis.bgo_band_keV if detector.upper().startswith("B")
+                else self.gbm_analysis.nai_band_keV)
+        return replace(self.spectrum, fit_energy_range_keV=band)
 
     def __init__(self, **kwargs: Any):
         analysis = GBMAnalysisConfig()
@@ -958,7 +993,7 @@ class GBMContinuous(InstrumentConfig):
             # 的 create_rsp2 / 官方 SA_GBM_RSP_Gen.pl），文件类型为 .rsp2。
             "response_type": "rsp2",
             "pipeline": "fermi.gbm",
-            "spectrum": SpectrumConfig(group_min_counts=25, fit_energy_range_keV=analysis.nai_band_keV),
+            "spectrum": replace(self.default_spectrum, fit_energy_range_keV=analysis.nai_band_keV),
             "fitting": FitConfig(
                 model_name="powerlaw",
                 statistic="pgstat",
@@ -1006,6 +1041,10 @@ class GRM(InstrumentConfig):
     """SVOM GRM spectra stored as matching sg01–sg03 PHA, BAK and RSP files."""
 
     aliases = ("SVOM_GRM",)
+    default_spectrum = SpectrumConfig(
+        group_min_counts=5, fit_energy_range_keV=(30.0, 5000.0),
+        group_channel_range="fit", channel_rule="contained",
+    )
     default_scan_rules = ScanRules(
         mode="grm",
         identity=(("TELESCOP", "SVOM"), ("INSTRUME", "GRM")),
@@ -1023,7 +1062,7 @@ class GRM(InstrumentConfig):
             "mission": "SVOM",
             "energy_range_keV": (30.0, 5000.0),
             "response_type": "rsp",
-            "spectrum": SpectrumConfig(group_min_counts=5, fit_energy_range_keV=(30.0, 5000.0)),
+            "spectrum": self.default_spectrum,
         }
         defaults.update(kwargs)
         super().__init__(**defaults)
@@ -1034,6 +1073,9 @@ class GECAM(InstrumentConfig):
     """GECAM detector config with an explicit calibrated analysis band."""
 
     aliases = ("GECAM_A", "GECAM_B")
+    default_spectrum = SpectrumConfig(
+        group_min_counts=25, group_channel_range=None, channel_rule="contained",
+    )
 
     def __init__(
         self,
@@ -1063,7 +1105,7 @@ class GECAM(InstrumentConfig):
             "background_type": "temporal",
             "stat_method": "pgstat",
             "response_type": "rsp",
-            "spectrum": SpectrumConfig(group_min_counts=25, fit_energy_range_keV=(emin, emax)),
+            "spectrum": replace(self.default_spectrum, fit_energy_range_keV=(emin, emax)),
             "upper_limit": UpperLimitConfig(
                 strategy="modeled_count_spectrum",
                 background_likelihood="poisson_gaussian_profile",

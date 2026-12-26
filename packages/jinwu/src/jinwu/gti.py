@@ -83,6 +83,34 @@ def merge_gti(starts: Optional[np.ndarray], stops: Optional[np.ndarray], *, tol:
     return np.asarray(merged_s, dtype=float), np.asarray(merged_e, dtype=float)
 
 
+def intersect_gti(intervals, *, tol: float = 1e-7) -> list[tuple[float, float]]:
+    """Intersect sequences of (starts, stops) arrays on one seconds axis.
+
+    Return sorted, disjoint positive common windows. Adjacent rows and
+    duplicate coverage within an instrument contribute only once. The
+    tolerance in seconds discards numerical slivers at touching endpoints.
+    """
+    if not np.isfinite(tol) or tol < 0:
+        raise ValueError("GTI tolerance must be finite and nonnegative")
+    series = []
+    for start, stop in intervals:
+        a, b = np.asarray(start, dtype=float), np.asarray(stop, dtype=float)
+        if (a.ndim != 1 or a.shape != b.shape or not np.isfinite([a, b]).all() or np.any(b <= a)):
+            raise ValueError("Expected paired, finite, strictly increasing GTI bounds")
+        if not a.size:
+            return []
+        series.append(merge_gti(a, b, tol=0.0))
+    if not series:
+        raise ValueError("Supply at least one GTI series")
+    edges = np.unique(np.concatenate([bounds for pair in series for bounds in pair]))
+    widths = np.diff(edges)
+    covered = np.logical_and.reduce([
+        np.isclose(exposure_per_bins(*pair, edges), widths, rtol=0, atol=tol) for pair in series
+    ]) & (widths > tol)
+    starts, stops = merge_gti(edges[:-1][covered], edges[1:][covered], tol=0.0)
+    return [] if starts is None else list(zip(starts, stops, strict=True))
+
+
 def union_gti(list_of_starts: List[np.ndarray], list_of_stops: List[np.ndarray], *, tol: float = 1e-9) -> Tuple[Optional[np.ndarray], Optional[np.ndarray]]:
     """合并多组 GTI 的并集 / Return the merged union of several GTI tables.
 

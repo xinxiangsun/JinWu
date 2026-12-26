@@ -11,7 +11,9 @@ from astropy.table import QTable
 
 from jinwu.workflows.pipeline import InstrumentPipeline, PipelineStage, StageResult, PipelineStatus, register_pipeline
 from jinwu.utils.provenance import write_json
-from ..pipeline import fetch_gbm_products_for_interval, _sha256, _utc_hours, _utc_days, _merge_intervals
+from jinwu.utils.provenance import sha256_file as _sha256
+from ..archive import fetch_gbm_products_for_interval, _utc_hours, _utc_days
+from ..intervals import _merge_intervals
 from .models import GBMTargetedSearchConfig, GBMTargetedSearchInput, GBMTargetedSearchResult, seconds, fingerprint
 from .data import latest_products, prepare_search_data, PreparedSearchData, MeasuredHistory
 
@@ -45,6 +47,13 @@ def validate_search_templates(root):
     return records
 
 
+def _gbm_sources():
+    gbm = Path(__file__).parent.parent
+    return tuple(gbm / name for name in (
+        "archive.py", "background.py", "intervals.py", "poshist.py", "products.py", "tte.py",
+    ))
+
+
 @register_pipeline("fermi.gbm.subthreshold")
 class GBMTargetedSearchPipeline(InstrumentPipeline):
     """Use core manifests without importing optional search dependencies eagerly."""
@@ -70,7 +79,7 @@ class GBMTargetedSearchPipeline(InstrumentPipeline):
     def stage_code_dependencies(self, stage):
         root = Path(__file__).parent
         import jinwu.time as time_module
-        return tuple(sorted(root.rglob("*.py"))) + (root.parent / "pipeline.py", root.parent / "poshist.py", root.parent / "tte.py", Path(time_module.__file__))
+        return tuple(sorted(root.rglob("*.py"))) + (*_gbm_sources(), Path(time_module.__file__))
 
     def _bounds(self):
         lo, hi = seconds(self.config.search_interval)
@@ -184,7 +193,7 @@ class GBMTargetedSearchPipeline(InstrumentPipeline):
         return {"settings": self.config.to_dict(), "templates": context["preflight"].data["templates"],
                 "time_code_sha256": _sha256(Path(time_module.__file__)),
                 "versions": context["preflight"].data["versions"],
-                "shared_gbm_pipeline_sha256": _sha256(Path(__file__).parents[1] / "pipeline.py"),
+                "shared_gbm_pipeline_sha256": fingerprint({p.name: _sha256(p) for p in _gbm_sources()}),
                 "position_deg": self.input.to_dict()["position_deg"],
                 "skymap_sha256": None if self.input.skymap is None else _sha256(Path(self.input.skymap)),
                 "code": {p.name if p.parent.name != "_vendor" else "vendor/" + p.name: _sha256(p)

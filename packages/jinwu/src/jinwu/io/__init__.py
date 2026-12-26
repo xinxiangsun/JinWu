@@ -3,6 +3,7 @@
 from importlib import import_module
 
 _EXPORTS = {
+    'read_gti': 'gti',
     'OgipArfReader': 'response',
     'OgipRmfReader': 'response',
     'OgipPhaReader': 'api',

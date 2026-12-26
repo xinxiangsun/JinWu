@@ -3,6 +3,10 @@
 from importlib import import_module
 
 _EXPORTS = {
+    "spectral_lags": "lags",
+    "SpectralLagResult": "lags",
+    "hardness_ratio": "hardness",
+    "hardness_curve": "hardness",
     "FitResult": "fit",
     "LightcurveFitter": "fit",
     "ModelRegistry": "fit",

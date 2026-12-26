@@ -13,6 +13,7 @@
    usage/time_gti
    usage/lightcurve
    usage/duration
+   usage/spectral_lags
    usage/significance
    usage/visualization
 

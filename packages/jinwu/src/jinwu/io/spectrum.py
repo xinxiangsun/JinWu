@@ -9,6 +9,7 @@ from astropy.io import fits
 import numpy as np
 
 from jinwu.ogip.base import ChannelBand, EnergyBand, PhaBase
+from jinwu.ogip.channels import ChannelRule, energy_channel_mask
 
 from .fits import _OgipWriter, _build_meta, _collect_headers_dump, _gti_hdu, _opt_int, _reject_existing_file
 from .product import save_native
@@ -303,17 +304,16 @@ def channel_mask_from_ebounds(
     ebounds: tuple[np.ndarray, np.ndarray, np.ndarray],
     band: EnergyBand,
     ch_band: Optional[ChannelBand] = None,
+    *, rule: ChannelRule = "overlap",
 ) -> np.ndarray:
-    """按能量交叠与可选通道范围选道 / Select channels overlapping an energy band.
+    """按能量边界和可选道号选道 / Select channels on the EBOUNDS grid.
 
-    ebounds=(channel, e_lo, e_hi)；采用 e_hi>emin 且 e_lo<emax 的严格
-    交叠规则，再按包含端点的 ch_band 限制。返回同形状 bool 数组。
-    band 数值须与 EBOUNDS 已同单位；不读取 band 的单位字符串换算。
-    Use e_hi>emin and e_lo<emax, then optional inclusive channel limits. Return
-    boolean mask of matching shape. Band numbers must already match EBOUNDS
-    units; the band's unit strings are not converted here."""
+    ``overlap`` 选有正交叠的道，``contained`` 只选整道落入能段的道。
+    Return a boolean mask for (channel, e_lo, e_hi), optionally limited by
+    inclusive channel numbers. Band and EBOUNDS units must already agree.
+    """
     ch, e_lo, e_hi = ebounds
-    mask = (e_hi > float(band.emin)) & (e_lo < float(band.emax))
+    mask = energy_channel_mask(e_lo, e_hi, (band.emin, band.emax), rule=rule)
     if ch_band is not None:
         mask &= (ch >= int(ch_band.ch_lo)) & (ch <= int(ch_band.ch_hi))
     return mask

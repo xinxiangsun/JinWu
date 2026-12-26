@@ -8,6 +8,35 @@ PHA、本底、响应、拟合能段和统计量。只有显式指定相同 ``ep
 输出统一到同一个观测者 UTC 参考时刻。调用者负责关联天体及统一到达时间的修正
 约定。可给每个产品填写 ``target_id``，流水线会核对其与输入目标一致。
 
+联合拟合前检查共同 GTI
+----------------------
+
+.. code-block:: python
+
+   from jinwu.workflows.source_analysis import SourceAnalysisConfig, SourceAnalysisPipeline
+
+   config = SourceAnalysisConfig(min_common_fraction=0.95)
+   job = SourceAnalysisPipeline(inputs, config=config)
+   for epoch, audit in job.common_exposure().items():
+       print(epoch, audit["status"], audit["common_gti_s"], audit["intervals_s"])
+       for key, member in audit["members"].items():
+           print(key, member["coverage"])
+
+``common_exposure()`` 在拟合前即可运行。它先合并每台仪器自己的重叠 GTI，
+再按统一的 ``reference_utc`` 求交集。输出的起止时间均为相对该时刻的秒数。
+每份谱的 ``coverage`` 为共同 GTI 时长除以该谱 GTI 总时长。
+死时间和效率修正会使实际 ``EXPOSURE`` 与 GTI 时长不同，拟合保留原始曝光。
+相同时间参考位置也不保证时钟已校正，需检查 ``warnings``。
+
+默认读分组 PHA 的 GTI。如果转换过的谱未保留 GTI，
+在 ``SpectralObservation`` 中用 ``gti_path`` 明确指定同一次提取的原始产品。
+只有在核实原始时间单位和任务历元后，才对缺少 MJDREF 的文件提供
+``gti_time_format``，例如 SVOM MET 用 ``"svom"``。
+不同时间参考位置、空 GTI 和无交集均会阻止联合拟合。无 GTI 表时
+默认标为 ``unverified``。显式设置 ``min_common_fraction`` 后，缺失或任一
+成员不达阈值都会阻止拟合。检查结果保存在 ``stages.validate.data.joint_gti``。
+不能仅通过修改起止时间来裁剪已积分的成品谱，应按交集窗口重新提取。
+
 同一目标的不同时段
 ------------------
 

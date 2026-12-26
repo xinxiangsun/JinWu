@@ -7,7 +7,8 @@ import numpy as np
 import astropy.units as u
 
 from jinwu.time import Time
-from ..pipeline import _intersect_intervals, validate_background_residuals
+from ..background import validate_background_residuals
+from ..intervals import _intersect_intervals
 from .models import CHANNEL_EDGES, seconds
 
 

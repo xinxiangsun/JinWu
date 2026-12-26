@@ -707,6 +707,22 @@ class PreparedOnOffMarginalLikelihood:
             self.blocks.append((start, end, power, coefficients))
             start = end
 
+    def source_mixture(self) -> tuple[np.ndarray, np.ndarray]:
+        """Gamma shapes and probabilities for one source mean with a flat prior.
+
+        Each term of the marginalized likelihood has the form
+        exp(coefficient - s) * s**power. Its integral over s >= 0 is
+        exp(coefficient) * Gamma(power+1). All components have unit rate.
+        """
+        if self.on.size != 1 or self.fallback:
+            raise ValueError("Supply a single ON/OFF bin within max_terms")
+        _, _, powers, coefficients = self.blocks[0]
+        shapes = powers[0] + 1
+        logs = coefficients[0] + gammaln(shapes)
+        weights = np.exp(logs - logsumexp(logs))
+        keep = weights > 0
+        return shapes[keep], weights[keep]
+
     def __call__(self, source_model_counts: Any) -> float:
         """计算给定源期望的精确边际似然 / Evaluate the prepared marginal likelihood.
 

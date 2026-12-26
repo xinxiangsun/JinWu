@@ -47,9 +47,26 @@ def _fits(payload):
 def render_wxt_report(payload: Mapping[str, Any]) -> str:
     """Return a single copy-ready WXT briefing, preferring T100, T90, then the full observation."""
     row = _wxt_spectrum(payload)
-    return render_ta_report(
+    text = render_ta_report(
         {"briefing": {"name": payload.get("target_id") or payload.get("candidate_id"), "spectra": [row]}}
     )
+    interval = (payload.get("fit_intervals") or {}).get(row.get("segment", "").lower(), {})
+    if interval.get("is_detection") is False and (note := _detection_note(interval)):
+        text += "\n" + note
+    return text
+
+
+def _detection_note(interval):
+    """Report the recorded count test separately from the spectral estimate."""
+    if "is_detection" not in interval:
+        return ""
+    significance = interval.get("significance")
+    if significance is None or not isfinite(significance):
+        return "该时段缺少可核验的 ON/OFF 计数，未做探测判定。"
+    lo, hi = interval["count_band_keV"]
+    state = "超过" if interval["is_detection"] else "未超过"
+    return (f"{lo:g}–{hi:g} keV 计数的局部 Li & Ma 显著性为 {significance:.3g}σ，"
+            f"{state} {interval['detection_sigma']:g}σ 探测阈值。")
 
 
 def _labels(keys):
@@ -139,6 +156,8 @@ def render_wechat_fit_messages(payload: Mapping[str, Any]) -> dict[str, str]:
                 state = "自动采用" if key == adopted else "候选对比"
                 line = _fit_line(fit, (comparison.get("metrics") or {}).get(key))
                 text = f"各位好，{target} 的 WXT {name}（{state}）拟合结果如下。\n{line}"
+                if note := _detection_note(interval):
+                    text += "\n" + note
                 if note := _profile_note(_fit_point(fit)):
                     text += "\n" + note
             else:
@@ -184,6 +203,22 @@ def render_observation_summary(payload: Mapping[str, Any]) -> str:
             ]
         )
         if fit:
+            if note := _detection_note(interval):
+                lines.append(note)
+            audit = fit.get("fit_counts") or {}
+            if audit.get("available"):
+                native, used = audit["native"], audit["used"]
+                low, high = audit["band_keV"]
+                lines.append(
+                    f"{low:g}–{high:g} keV 带内原始 ON/OFF 为 {native['on']}/{native['off']}，"
+                    f"XSPEC 使用 {audit['groups']} 组，ON/OFF 为 {used['on']}/{used['off']}。"
+                )
+                for flag, counts in audit["excluded_by_quality"].items():
+                    if counts["on"] or counts["off"]:
+                        lines.append(f"QUALITY={flag} 排除 ON/OFF {counts['on']}/{counts['off']}。")
+                excluded = audit["excluded_by_energy"]
+                if excluded["on"] or excluded["off"]:
+                    lines.append(f"分组后能段筛选排除带内 ON/OFF {excluded['on']}/{excluded['off']}。")
             key = fit.get("model_key") or comparison.get("adopted_key") or fit.get("model", "N/A")
             lines.extend(
                 [f"自动采用 {key}，理由为 {comparison.get('adopted_reason', '单模型拟合')}。", _fit_line(fit)]

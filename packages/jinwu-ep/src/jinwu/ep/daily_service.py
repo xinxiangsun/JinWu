@@ -8,7 +8,8 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from .daily_common import EVENT_INPUT_PATHS, load_event_config, resolve_path
+from .constants import EP_FLUX_BAND_KEV
+from .daily_common import EVENT_INPUT_PATHS, load_event_config, observation_spectrum, resolve_path
 from .remote_config import RemoteConfigInput
 
 __all__ = ['DailyRun', 'run_config']
@@ -149,12 +150,10 @@ def _run_ta(config, target, base, output, resume, *, wxt_pipelines=None, standar
     )
     wxt_config.plotting = replace(wxt_config.plotting, formats=("png",))
     fxt_options = dict(config.get("fxt_options", {}))
-    group_min = config.get("observation", {}).get("group_min")
-    if group_min is not None:
-        wxt_config.spectrum = replace(wxt_config.spectrum, group_min_counts=group_min)
-        fxt_config = FXT()
-        fxt_config.spectrum = replace(fxt_config.spectrum, group_min_counts=group_min)
-        fxt_options.setdefault("config", fxt_config)
+    observation = config.get("observation", {})
+    wxt_config.spectrum = observation_spectrum(observation, wxt_config)
+    fxt_config = fxt_options.get("config") or FXT()
+    fxt_options["config"] = replace(fxt_config, spectrum=observation_spectrum(observation, fxt_config))
     fxt_options.setdefault("candidate_keys", fxt_models)
     fxt_options.setdefault("selection_metric", fxt_metric)
     fxt_options["curve_plot_formats"] = ("png",)
@@ -323,6 +322,7 @@ def _execute_observation(config, target, base, output, *,
                      remote_config=None, wxt_pipelines=None, standard=None, optical=(),
                      correct_galactic_extinction=False, duty=None):
     from jinwu import time
+    from jinwu.instruments.config import WXT, FXT
     from jinwu.utils.provenance import write_json
     from .daily_archive import larry_input_files
     from .daily_fit import resolve_daily_fit_options
@@ -343,8 +343,6 @@ def _execute_observation(config, target, base, output, *,
     fit = dict(config.get("fit", {}))
     instrument_fits = {}
     if transient is not None:
-        from jinwu.instruments.config import WXT, FXT
-
         saved = previous["request"] if previous and resume else {}
         explicit_reference = fit.get("reference_model")
         for preset in (WXT(), FXT()):
@@ -378,9 +376,8 @@ def _execute_observation(config, target, base, output, *,
     for key in ("data_root", "wxt_data_root", "fxt_data_root"):
         if key in observation:
             observation[key] = str(resolve_path(observation[key], base))
-    group_min = observation.get("group_min")
-    if group_min is not None and (type(group_min) is not int or group_min < 1):
-        raise ValueError("observation.group_min must be a positive integer")
+    wxt_spectrum = observation_spectrum(observation, WXT())
+    observation_spectrum(observation, FXT())  # Reject invalid options before local or remote acquisition.
     nh = observation.get("galactic_nh_1e22")
     if nh is not None and (not math.isfinite(nh) or nh < 0):
         raise ValueError("observation.galactic_nh_1e22 must be finite and nonnegative")
@@ -447,8 +444,13 @@ def _execute_observation(config, target, base, output, *,
         "utils/provenance.py", "time.py",
     ))
     if larry := prepared.get("larry"):
+        from .daily_products import check_larry_spectrum
+
+        check_larry_spectrum(wxt_spectrum)
         options = dict(target=target["name"], models=models, reference_model=reference,
-                       selection_metric=metric, min_counts=observation.get("group_min", 1),
+                       selection_metric=metric, min_counts=wxt_spectrum.group_min_counts,
+                       group_target_bins=wxt_spectrum.group_target_bins,
+                       channel_rule=wxt_spectrum.channel_rule,
                        nh=observation.get("galactic_nh_1e22"), redshift=target.get("redshift"),
                        flux_bin_width=observation.get("flux_bin_seconds"))
         products_path = run_product_stage(
@@ -465,20 +467,29 @@ def _execute_observation(config, target, base, output, *,
                 analysis_target = {**target, "trigger_time_utc": reference}
         if curve:
             filename = "count_rate.csv" if curve["observable"] == "count_rate" else "flux_curve.csv"
-            sources["wxt"] = (products_path.parent / filename, {"band_keV": (0.5, 4.0)})
+            sources["wxt"] = (products_path.parent / filename, {"band_keV": WXT.default_spectrum.fit_energy_range_keV})
         write_json(report_path, report)
     event_incomplete = False
     if transient is not None and config.get("wxt_events"):
         from .daily_events import _run_events
 
-        events = {**config.get("fit", {}), **request["wxt_events"]}
+        if wxt_spectrum.group_channel_range != "fit":
+            raise ValueError("WXT event intervals require group_channel_range='fit'")
+        events = {
+            "group_min": wxt_spectrum.group_min_counts, "channel_rule": wxt_spectrum.channel_rule,
+            "group_target_bins": None if "group_min" in request["wxt_events"] else wxt_spectrum.group_target_bins,
+            "energy_band_keV": wxt_spectrum.fit_energy_range_keV or WXT.default_spectrum.fit_energy_range_keV,
+            "flux_band_keV": config.get("fxt_options", {}).get("flux_band_keV") or EP_FLUX_BAND_KEV,
+            **config.get("fit", {}), **request["wxt_events"],
+        }
         input_paths = [Path(events[key]) for key in EVENT_INPUT_PATHS]
         event_code = stage_code + [ep_dir / "daily_events.py", jinwu_dir / "gti.py"]
         if cache_root is not None:
             from .daily_events import refit_event_products
 
             extraction = {key: value for key, value in events.items()
-                          if key not in {"nh_1e22", "models", "reference_model", "selection_metric"}}
+                          if key not in {"nh_1e22", "models", "reference_model", "selection_metric", "flux_band_keV",
+                                         "group_min", "group_target_bins"}}
             timing_target = {key: analysis_target[key] for key in ("name", "trigger_time_utc")
                              if key in analysis_target}
             extracted_report = run_product_stage(

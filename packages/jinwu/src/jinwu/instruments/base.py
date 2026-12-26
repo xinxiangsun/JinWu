@@ -14,6 +14,8 @@ from typing import Any, Callable, Iterable, cast
 
 from astropy.io import fits
 
+from jinwu.settings import SpectrumConfig
+
 from .config import InstrumentConfig, ScanRules, _INSTRUMENT_REGISTRY, _SCAN_MODE_CONFIGS, _registry_key
 
 _SCANNERS: dict[str, type["LayoutScanner"]] = {}
@@ -214,6 +216,7 @@ class SpectrumBundle:
     source_id: str | None = None
     rsp: DataFile | None = field(default=None, kw_only=True)
     rsp2: DataFile | None = field(default=None, kw_only=True)
+    spectrum_config: SpectrumConfig | None = field(default=None, kw_only=True, repr=False)
 
     @property
     def source_label(self) -> str | None:
@@ -795,7 +798,7 @@ def _choose_scanner(
     root: Path,
     requested: tuple[str, InstrumentConfig | None] | None,
     active: dict[str, LayoutScanner],
-) -> tuple[str, LayoutScanner, str]:
+) -> tuple[str, LayoutScanner, str, InstrumentConfig | None]:
     headers = _science_headers(root.iterdir())
 
     if requested is not None:
@@ -814,12 +817,12 @@ def _choose_scanner(
             if any(_matches_identity(header, rules) for _, header in headers):
                 if mode not in active:
                     active[mode] = _make_scanner(mode, config)
-                return mode, active[mode], "fits_header"
+                return mode, active[mode], "fits_header", config
         if mode not in active:
             active[mode] = _make_scanner(mode, config)
         scanner = active[mode]
         if scanner.matches(root) or isinstance(scanner, _RuleScanner):
-            return mode, scanner, "explicit_mode"
+            return mode, scanner, "explicit_mode", config
         raise _NoLayout(f"{root} does not match scan mode {mode!r}")
 
     matches = {
@@ -843,8 +846,8 @@ def _choose_scanner(
             raise ValueError(f"Ambiguous layouts in {root}: {keys}. Specify mode=.")
         raise _NoLayout(f"Could not identify an instrument layout in {root}")
     mode, config = _named_scan(candidates[0].key)
-    _, scanner, _ = _choose_scanner(root, (mode, config), active)
-    return mode, scanner, "layout"
+    _, scanner, _, _ = _choose_scanner(root, (mode, config), active)
+    return mode, scanner, "layout", config
 
 
 def scan(
@@ -878,7 +881,7 @@ def scan(
         while pending:
             directory, depth = pending.popleft()
             try:
-                selected, scanner, basis = _choose_scanner(directory, requested, active)
+                selected, scanner, basis, selected_config = _choose_scanner(directory, requested, active)
                 manifest = scanner.scan(directory)
                 if not manifest.files and not manifest.bundles and not manifest.diagnostics:
                     raise _NoLayout(f"No {selected} products found in {directory}")
@@ -895,6 +898,10 @@ def scan(
                 continue
             manifest.scan_mode, manifest.scan_identification = selected, basis
             manifest._scanner = scanner
+            # Carry only spectral settings through selection and mixed-instrument fits.
+            if selected_config is not None:
+                for bundle in manifest.bundles:
+                    bundle.spectrum_config = selected_config.spectrum_for_detector(bundle.detector)
             catalog.manifests.append(manifest)
     finally:
         _SCAN_HEADERS.reset(token)

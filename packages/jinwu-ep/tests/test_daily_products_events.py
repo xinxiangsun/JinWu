@@ -107,8 +107,9 @@ def larry_zip(tmp_path):
 def fake_larry_fit(monkeypatch):
     observed = {"noticed_channels": 2}
 
-    def group(source, grouped, min_counts, *, channel_range, bkg, rmf, arf, clobber):
+    def group(source, grouped, min_counts, *, channel_range, bkg, rmf, arf, clobber, target_bins):
         assert min_counts == 4
+        assert target_bins is None
         assert channel_range == (2, 3)
         assert all(path.is_file() for path in (bkg, rmf, arf))
         assert not clobber
@@ -269,7 +270,9 @@ def test_explicit_events_write_ogip_spectra_and_clipped_gti(tmp_path, config_for
         '[events.intervals]\nfirst = [100.5, 105.0]\nsecond = [105.0, 110.5]\n'
     )
     if config_format == "json":
-        contents = json.dumps(tomllib.loads(contents))
+        settings = tomllib.loads(contents)
+        settings["events"].update(channel_rule="overlap", energy_band_keV=[0.6, 3.8], flux_band_keV=[0.5, 4.0])
+        contents = json.dumps(settings)
     config.write_text(contents, encoding="utf-8")
 
     output = tmp_path / "products"
@@ -277,6 +280,9 @@ def test_explicit_events_write_ogip_spectra_and_clipped_gti(tmp_path, config_for
     report = json.loads((output / "event_result.json").read_text())
     assert report["status"] == "completed"
     assert report["alpha"] == pytest.approx(0.2)
+    assert report["group_channel_range"] == [2, 3]
+    assert report["flux_band_keV"] == [0.5, 4.0]
+    assert report["channel_rule"] == ("overlap" if config_format == "json" else "contained")
     expected = {
         "first": ([100.5, 105], [[100.5, 103], [104, 105]], [1, 1, 1, 1], [0, 2, 1, 0], [1, 2], False),
         "second": ([105, 110.5], [[105, 110.5]], [0, 2, 1, 0], [1, 1, 0, 1], [2, 1], True),

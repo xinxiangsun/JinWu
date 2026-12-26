@@ -1,12 +1,17 @@
 """Expand source dependencies for pipeline cache fingerprints."""
 
-from collections.abc import Iterable
+import ast
+from collections.abc import Iterable, Mapping
+from functools import lru_cache
+from hashlib import sha256
+from types import MappingProxyType
 from pathlib import Path
 
 _PACKAGE = Path(__file__).resolve().parents[1]
 
 _SHARED = {
     "spectral/bxa_fit.py": (
+        "integrations/xspec/predictive.py", "plotting/predictive.py", "spectral/spectrum_prep.py",
         "reporting/spectral.py",
         "integrations/xspec/prepare.py",
         "integrations/xspec/results.py",
@@ -18,6 +23,8 @@ _SHARED = {
     "instruments/config.py": ("settings.py",),
     "instruments/base.py": ("instruments/config.py",),
     "ogip/datasets.py": ("ogip/bins.py",),
+    "ogip/grouping.py": ("ogip/channels.py", "ogip/binning.py"),
+    "integrations/xspec/prepare.py": ("ogip/channels.py", "spectral/parameters.py"),
     "spectral/fit.py": (
         "reporting/spectral.py",
         "integrations/xspec/fit.py",
@@ -25,6 +32,7 @@ _SHARED = {
         "settings.py",
     ),
     "integrations/xspec/fit.py": (
+        "spectral/spectrum_prep.py",
         "integrations/xspec/prepare.py",
         "integrations/xspec/results.py",
         "integrations/xspec/products.py",
@@ -43,20 +51,28 @@ _SHARED = {
     "reporting/timing.py": ("reporting/values.py",),
     "reporting/ta.py": ("reporting/spectral.py", "photometry.py"),
     "reporting/spectral.py": ("reporting/xspec.py", "spectral/model_comparison.py", "spectral/parameters.py"),
-    "reporting/xspec.py": ("reporting/values.py",),
-    "integrations/xspec/results.py": ("spectral/parameters.py", "reporting/xspec.py"),
+    "reporting/xspec.py": ("reporting/values.py", "spectral/parameters.py"),
+    "integrations/xspec/results.py": ("spectral/parameters.py", "reporting/xspec.py", "statistics/model_comparison.py"),
+    "integrations/xspec/predictive.py": ("spectral/predictive.py", "integrations/xspec/results.py"),
+    "spectral/predictive.py": ("statistics/count_profile.py", "statistics/model_comparison.py"),
+    "plotting/predictive.py": ("plotting/plotstyle.py",),
     "integrations/xspec/products.py": ("utils/provenance.py", "integrations/xspec/session.py"),
-    "workflows/products.py": (
+    "workflows/products.py": ("utils/provenance.py",),
+    "workflows/flux.py": (
         "utils/provenance.py",
         "spectral/parameters.py",
+        "plotting/plotstyle.py",
     ),
     "timing/rebin_rs.py": (
         "ogip/bins.py",
     ),
     "workflows/source_analysis.py": (
-        "utils/provenance.py",
+        "utils/provenance.py", "workflows/joint_gti.py",
     ),
+    "workflows/joint_gti.py": ("gti.py", "io/gti.py", "spectral/parameters.py"),
+    "io/gti.py": ("io/fits.py", "time.py"),
     "spectral/spectrum_prep.py": (
+        "spectral/parameters.py",
         "io/__init__.py",
         "ogip/grouping.py",
         "ogip/validation.py",
@@ -70,20 +86,35 @@ _SHARED = {
         "timing/fit.py",
     ),
     "timing/timescale.py": (
-        "io/events.py", "io/fits.py", "io/lightcurve.py",
-        "ogip/bins.py", "ogip/rebin.py", "timing/blocks.py",
+        "timing/duration_inputs.py", "timing/duration_quantiles.py", "statistics/significance.py",
+    ),
+    "timing/duration_inputs.py": (
+        "io/events.py", "io/fits.py", "io/lightcurve.py", "ogip/bins.py", "ogip/rebin.py",
+    ),
+    "timing/iterative.py": (
+        "timing/duration_inputs.py", "timing/duration_quantiles.py", "timing/blocks.py",
     ),
     "spectral/upperlimit.py": (
-        "reporting/spectral.py",
-        "statistics/upperlimit.py",
-        "integrations/xspec/fit.py",
-        "integrations/xspec/session.py",
-        "utils/provenance.py",
+        "spectral/chain_limits.py", "spectral/count_models.py", "spectral/limit_results.py",
+        "spectral/parameters.py", "spectral/sensitivity.py", "statistics/count_profile.py",
+        "settings.py",
     ),
+    "spectral/count_models.py": ("io/__init__.py", "integrations/xspec/session.py"),
+    "spectral/chain_limits.py": ("integrations/xspec/fit.py",),
+    "spectral/limit_results.py": (
+        "reporting/spectral.py", "statistics/count_profile.py", "utils/provenance.py",
+        "plotting/plotstyle.py",
+    ),
+    "spectral/sensitivity.py": (
+        "spectral/count_models.py", "spectral/limit_results.py", "statistics/count_profile.py",
+        "settings.py",
+    ),
+    "statistics/count_profile.py": ("statistics/upperlimit.py",),
     "timing/binning.py": (
         "ogip/bins.py", "ogip/data.py", "ogip/lightcurve.py", "ogip/rebin.py",
         "ogip/xselect.py", "timing/blocks.py",
     ),
+    "timing/hardness.py": ("statistics/model_comparison.py", "gti.py"),
     "ogip/bins.py": ("ogip/base.py", "gti.py", "time.py", "ftools/xselect_mdb.py"),
     "integrations/xselect.py": (
         "integrations/libxselect.py", "ogip/events.py", "ogip/selection.py",
@@ -108,7 +139,9 @@ _SHARED = {
         "ftools/ftselect.py", "ftools/region.py", "ftools/xselect_mdb.py", "io/events.py",
         "ogip/lightcurve.py", "ogip/selection.py", "ogip/spectrum.py",
     ),
-    "timing/duration.py": ("plotting/libogip.py", "timing/timescale.py", "reporting/timing.py"),
+    "timing/duration.py": (
+        "plotting/libogip.py", "timing/timescale.py", "timing/iterative.py", "reporting/timing.py",
+    ),
     "ogip/extract.py": (
         "integrations/commands.py", "integrations/libxselect.py",
         "io/events.py", "io/lightcurve.py", "io/product.py", "io/spectrum.py",
@@ -137,7 +170,7 @@ _SHARED = {
     "io/lightcurve.py": ("io/fits.py", "io/product.py"),
     "io/product.py": ("integrations/libxselect.py", "io/fits.py"),
     "io/response.py": ("io/fits.py", "ogip/response.py"),
-    "io/spectrum.py": ("io/fits.py", "io/product.py"),
+    "io/spectrum.py": ("io/fits.py", "io/product.py", "ogip/channels.py"),
     "ogip/io/__init__.py": ("io/__init__.py",),
     "ogip/base.py": ("time.py",),
     "spectral/galactic.py": ("integrations/nhtot.py",),
@@ -161,3 +194,35 @@ def code_dependency_files(paths: Iterable[Path]) -> tuple[Path, ...]:
     for path in paths:
         include(Path(path).resolve())
     return tuple(files)
+
+
+@lru_cache(maxsize=8)
+def stage_source_hashes(
+    source: bytes, class_name: str, stages: tuple[str, ...],
+) -> tuple[str, Mapping[str, str]]:
+    """Hash direct stage handlers separately from all shared module bytes.
+
+    Cache by source content, so an edit is visible even with identical size
+    and mtime. Ambiguous or nonstandard dispatch keeps whole-file tracking.
+    """
+    classes = [node for node in ast.parse(source).body
+               if isinstance(node, ast.ClassDef) and node.name == class_name]
+    names = {f"_stage_{name}": name for name in stages}
+    lines = source.splitlines(keepends=True)
+    hashes = {}
+    if len(classes) == 1:
+        for node in classes[0].body:
+            if not isinstance(node, ast.FunctionDef) or node.name not in names:
+                continue
+            name = names[node.name]
+            if name in hashes or node.end_lineno is None:
+                break
+            start = (node.decorator_list[0] if node.decorator_list else node).lineno - 1
+            hashes[name] = sha256(b"".join(lines[start:node.end_lineno])).hexdigest()
+            # Keep the location relative to shared code, independent of body length.
+            lines[start:node.end_lineno] = [b""] * (node.end_lineno - start)
+            lines[start] = node.name.encode() + b"\n"
+        else:
+            if hashes.keys() == set(stages):
+                return sha256(b"".join(lines)).hexdigest(), MappingProxyType(hashes)
+    return sha256(source).hexdigest(), MappingProxyType({})

@@ -1,5 +1,7 @@
 """Shared configuration and observation identity rules for the EP workflow."""
 
+from collections.abc import Mapping
+from dataclasses import fields, replace
 from pathlib import Path
 import json
 import math
@@ -48,9 +50,27 @@ def same_target_coordinates(record, target):
     )
 
 
+def observation_spectrum(observation, preset):
+    """Apply instrument-specific spectrum fields over the legacy shared group minimum."""
+    key = f"{preset.name.lower()}_spectrum"
+    options = observation.get(key, {})
+    if not isinstance(options, Mapping):
+        raise ValueError(f"observation.{key} must be a table of SpectrumConfig fields")
+    if unknown := options.keys() - {item.name for item in fields(preset.spectrum)}:
+        raise ValueError(f"Unknown observation.{key} fields: {', '.join(sorted(unknown))}")
+    if (minimum := observation.get("group_min")) is not None:
+        if type(minimum) is not int or minimum < 1:
+            raise ValueError("observation.group_min must be a positive integer")
+        options = {"group_min_counts": minimum, **options}
+    if "group_min_counts" in options and "group_target_bins" not in options:
+        options = {**options, "group_target_bins": None}
+    return replace(preset.spectrum, **options) if options else preset.spectrum
+
+
 def target_config(*, name, ra_deg, dec_deg, trigger_time_utc=None, redshift=None, wxt_obsids=(),
                   fxt_obsids=(), data_root=None, wxt_data_root=None, fxt_data_root=None, wxt_cmos=None,
                   wxt_job_id=None, fxt_job_id=None, galactic_nh_1e22=None, group_min=None,
+                  wxt_spectrum=None, fxt_spectrum=None,
                   flux_bin_seconds=None, spectral_models=None, reference_model=None, selection_metric="aic",
                   lightcurve_model=None, observable=None, time_min_s=None, time_max_s=None, lightcurve_band_keV=None):
     """Build a target request shared by the observation and transient entry points."""
@@ -62,7 +82,7 @@ def target_config(*, name, ra_deg, dec_deg, trigger_time_utc=None, redshift=None
     observation = {key: value for key, value in (
         ("data_root", data_root), ("wxt_data_root", wxt_data_root), ("fxt_data_root", fxt_data_root),
         ("galactic_nh_1e22", galactic_nh_1e22), ("group_min", group_min),
-        ("flux_bin_seconds", flux_bin_seconds),
+        ("flux_bin_seconds", flux_bin_seconds), ("wxt_spectrum", wxt_spectrum), ("fxt_spectrum", fxt_spectrum),
     ) if value is not None}
     for instrument, ids in (("wxt", wxt_obsids), ("fxt", fxt_obsids)):
         if ids:

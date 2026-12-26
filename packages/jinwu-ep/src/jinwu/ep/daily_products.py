@@ -10,13 +10,17 @@ import shutil
 
 import numpy as np
 
+from jinwu.instruments.config import WXT
 from jinwu.integrations.xspec.session import xspec_session
+from jinwu.ogip.channels import channel_mask_for_band
+from jinwu.ogip.validation import validate_arf_grid
 
 from .daily_archive import is_larry_target_name, iter_larry_cases, open_archive
 from .daily_fit import DEFAULT_REFERENCE_MODEL, fit_daily_models, resolve_daily_fit_options
 
 
-_BAND = (0.5, 4.0)
+# The packaged Larry light curve and PHA must describe the same WXT passband.
+_BAND = WXT.default_spectrum.fit_energy_range_keV
 _SEGMENT = re.compile(r"all|peak|split_[0-9]+")
 
 
@@ -66,24 +70,19 @@ def _spectrum(directory, *, required=True):
     return paths
 
 
-def _inspect_spectrum(paths):
+def _inspect_spectrum(paths, *, channel_rule):
     from astropy.io import fits
 
     with (fits.open(paths["source_pha"]) as source, fits.open(paths["background_pha"]) as background,
           fits.open(paths["rmf"]) as rmf, fits.open(paths["arf"]) as arf):
         ebounds = rmf["EBOUNDS"].data
+        in_band = channel_mask_for_band(rmf["EBOUNDS"], _BAND, rule=channel_rule)
         channels = np.asarray(ebounds["CHANNEL"], dtype=int)
         elo, ehi = ebounds["E_MIN"].astype(float), ebounds["E_MAX"].astype(float)
-        if (not channels.size or np.any(np.diff(channels) != 1) or np.any(ehi <= elo)
-                or np.any(elo[1:] < ehi[:-1] - 1e-8) or not np.all(np.isfinite(elo + ehi))):
-            raise ValueError(f"Invalid WXT RMF EBOUNDS: {paths['rmf']}")
         matrix = rmf["MATRIX"].data
         response = arf["SPECRESP"].data
-        if len(matrix) != len(response) or any(
-            not np.allclose(matrix[key], response[key], rtol=1e-6, atol=1e-8)
-            for key in ("ENERG_LO", "ENERG_HI")
-        ) or not np.all(np.isfinite(response["SPECRESP"]) & (response["SPECRESP"] >= 0)):
-            raise ValueError(f"RMF and ARF incident-energy grids or effective areas are incompatible in {paths['rmf'].parent}")
+        validate_arf_grid(matrix["ENERG_LO"], matrix["ENERG_HI"], response["ENERG_LO"],
+                          response["ENERG_HI"], response["SPECRESP"])
         headers = {
             "source_pha": source["SPECTRUM"].header, "background_pha": background["SPECTRUM"].header,
             "rmf": rmf["MATRIX"].header, "arf": arf["SPECRESP"].header,
@@ -117,13 +116,9 @@ def _inspect_spectrum(paths):
     (obsid, exposure, scale, gti, on), (bg_obsid, bg_exposure, bg_scale, bg_gti, off) = values
     if obsid != bg_obsid or gti.shape != bg_gti.shape or not np.allclose(gti, bg_gti, rtol=0, atol=1e-6):
         raise ValueError(f"WXT source and background have different observation IDs or GTIs: {paths['source_pha']}")
-    in_band = (elo + ehi) / 2 >= _BAND[0]
-    in_band &= (elo + ehi) / 2 <= _BAND[1]
-    if not np.any(in_band) or np.any(np.diff(np.flatnonzero(in_band)) != 1):
-        raise ValueError(f"Invalid response channel selection for {_BAND} keV: {paths['rmf']}")
     return {
         "obsid": str(obsid), "exposure_s": exposure, "gti": gti, "channels": channels,
-        "elo": elo, "ehi": ehi, "in_band": in_band, "on": on, "off": off,
+        "elo": elo, "ehi": ehi, "in_band": in_band, "on": on, "off": off, "channel_rule": channel_rule,
         "alpha": exposure * scale / (bg_exposure * bg_scale),
         "detnam": detectors, "warnings": warnings,
     }
@@ -157,12 +152,12 @@ def _verify_equivalent_spectra(first, second):
                                      f"{first[role]} and {second[role]}")
 
 
-def _t100_spectrum(spectra, bounds):
+def _t100_spectrum(spectra, bounds, *, channel_rule):
     candidates = []
     for name in ("all", "split_000"):
         paths = _spectrum(spectra / name, required=False)
         if paths is not None:
-            audit = _inspect_spectrum(paths)
+            audit = _inspect_spectrum(paths, channel_rule=channel_rule)
             if _same_window(audit, bounds):
                 candidates.append((paths, audit))
     if not candidates:
@@ -242,7 +237,7 @@ def _load_light_curve(path, bounds, audit, alpha):
     }
 
 
-def _prepare_larry_spectrum(paths, output, name, obsid, min_counts, channel_range):
+def _prepare_larry_spectrum(paths, output, name, obsid, min_counts, channel_range, channel_rule, target_bins):
     from jinwu.spectral.spectrum_prep import PreparedSpectrum
     from jinwu.ftools.ftgrouppha import ftgrouppha
 
@@ -251,26 +246,31 @@ def _prepare_larry_spectrum(paths, output, name, obsid, min_counts, channel_rang
     for key, path in paths.items():
         shutil.copyfile(path, local_paths[key])
 
-    grouped_path = output / f"grouped_g{min_counts}.pha"
+    grouped_path = output / ("grouped_auto.pha" if target_bins else f"grouped_g{min_counts}.pha")
     grouping = ftgrouppha(
         local_paths["source_pha"], grouped_path, min_counts, channel_range=channel_range,
+        target_bins=target_bins,
         bkg=local_paths["background_pha"], rmf=local_paths["rmf"], arf=local_paths["arf"], clobber=False,
     )
     if not grouping["success"]:
         raise RuntimeError(f"ftgrouppha failed for {paths['source_pha']}: {grouping}")
     return PreparedSpectrum(
         instrument="WXT", obsid=obsid, module=None, detector=None, source_id=name,
-        grouped_pha=grouped_path, group_min=min_counts, energy_range_keV=_BAND, **local_paths,
+        grouped_pha=grouped_path, group_min=grouping.get("group_min", min_counts), energy_range_keV=_BAND,
+        group_target_bins=target_bins, grouped_bins=grouping.get("groups"),
+        group_channel_range=channel_range, channel_rule=channel_rule, **local_paths,
     )
 
 
-def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, *, cache_root=None, **fit_options):
+def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, *, cache_root=None,
+                  group_target_bins=None, **fit_options):
     from astropy.io import fits
 
     channels, in_band = audit["channels"], audit["in_band"]
     lo, hi = map(int, channels[in_band][[0, -1]])
+    grouping = (name, audit["obsid"], min_counts, (lo, hi), audit["channel_rule"], group_target_bins)
     if cache_root is None:
-        prepared = _prepare_larry_spectrum(paths, output, name, audit["obsid"], min_counts, (lo, hi))
+        prepared = _prepare_larry_spectrum(paths, output, *grouping)
     else:
         from .daily_state import run_product_stage
         from .fit_cache import candidate_fitter, prepared_spectrum
@@ -279,32 +279,31 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, *, cache
         from jinwu.workflows.pipeline import module_source_path
 
         def operation(attempt):
-            spectrum = _prepare_larry_spectrum(paths, attempt, name, audit["obsid"], min_counts, (lo, hi))
+            spectrum = _prepare_larry_spectrum(paths, attempt, *grouping)
             write_json(attempt / "spectrum.json", spectrum)
 
         grouped = run_product_stage(
             cache_root / "larry_groups" / name, inputs=list(paths.values()),
             code=(Path(__file__), module_source_path(ftgrouppha)),
-            settings={"channel_range": (lo, hi), "group_min": min_counts},
+            settings={"channel_range": (lo, hi), "group_min": min_counts, "channel_rule": audit["channel_rule"],
+                      "group_target_bins": group_target_bins},
             report_name="spectrum.json", operation=operation,
         )
         prepared = prepared_spectrum(json.loads(grouped.read_text()))
         fit_options["candidate_fitter"] = candidate_fitter(cache_root / "larry_candidates")
         output.mkdir()
     grouped_path = prepared.grouped_pha
+    min_counts = prepared.group_min
     grouped = fits.getdata(grouped_path, "SPECTRUM")
     selected = in_band & (grouped["QUALITY"] == 0)
     starts = np.flatnonzero(grouped["GROUPING"][selected] == 1)
     if (not len(starts) or starts[0] != 0 or np.any(grouped["QUALITY"][~in_band] == 0)
             or not np.array_equal(grouped["CHANNEL"], channels)
             or not np.array_equal(grouped["COUNTS"], audit["on"])
-            or np.any(np.add.reduceat(audit["on"][selected], starts) < min_counts)):
+            or (group_target_bins is None and np.any(np.add.reduceat(audit["on"][selected], starts) < min_counts))):
         raise ValueError(f"ftgrouppha did not produce valid in-band groups for {paths['source_pha']}")
-    # QUALITY selects channels. Pad the secondary XSPEC filter past the
-    # *native* channel bounds to avoid dropping endpoint groups.
     comparison = fit_daily_models(
-        prepared, outdir=output, emin=float(audit["elo"][in_band].min()) - 1e-5,
-        emax=float(audit["ehi"][in_band].max()) + 1e-5, flux_band_keV=_BAND,
+        prepared, outdir=output, flux_band_keV=_BAND,
         explicit_bindings=True, stat_method="cstat",
         abundance="wilm", cross_section="vern", galactic_nh_1e22=nh, redshift=redshift,
         error_delta_stat=1, srcname=name, instname="WXT", plot_formats=(), **fit_options,
@@ -345,7 +344,8 @@ def _fit_spectrum(paths, audit, output, name, nh, redshift, min_counts, *, cache
         "candidate_spectrum_plots": plots, "candidate_failures": comparison.failures,
         "adopted_model": comparison.adopted_key, "adopted_model_reason": comparison.adopted_reason,
         "reference_model": reference_model, "selection_metric": comparison.selection_metric,
-        "group_min": min_counts, "grouping_type": "min",
+        "group_min": min_counts, "grouping_type": "min", "channel_rule": audit["channel_rule"],
+        "group_target_bins": group_target_bins,
     }
 
 
@@ -573,7 +573,13 @@ def _write_json(path, data):
     path.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def load_larry_products(root, target):
+def check_larry_spectrum(spectrum):
+    """The archived WXT light curve fixes the band used to calibrate its count rate."""
+    if spectrum.group_channel_range != "fit" or spectrum.fit_energy_range_keV not in (None, _BAND):
+        raise ValueError(f"Larry products require group_channel_range='fit' and the archived {_BAND} keV band")
+
+
+def load_larry_products(root, target, *, channel_rule=WXT.default_spectrum.channel_rule):
     """Load and audit a Larry T100 spectrum and the corresponding count data."""
     from jinwu.time import Time
 
@@ -581,7 +587,7 @@ def load_larry_products(root, target):
     bounds = np.asarray(Time([metadata["T0"], metadata["T100"]], format="isot", scale="utc").ep)
     if not np.all(np.isfinite(bounds)) or bounds[1] <= bounds[0]:
         raise ValueError("Invalid Larry T0 and T100 times")
-    paths, audit = _t100_spectrum(spectra, bounds)
+    paths, audit = _t100_spectrum(spectra, bounds, channel_rule=channel_rule)
     alpha = float(metadata["alpha"])
     if alpha <= 0 or not np.isclose(alpha, audit["alpha"], rtol=5e-6, atol=0):
         raise ValueError("Larry metadata alpha does not match the T100 PHA OGIP scaling")
@@ -589,9 +595,11 @@ def load_larry_products(root, target):
     return name, metadata, spectra, npz, bounds, paths, audit, native, native_info
 
 
-def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=None, segment=None,
+def run_products(path, output, *, target=None, min_counts=None, nh=None, redshift=None, segment=None,
+                 group_target_bins=None,
                  bin_width=5.0, flux_bin_width=None, trigger_offset=None,
-                 models=None, reference_model=None, selection_metric="aic", cache_root=None):
+                 models=None, reference_model=None, selection_metric="aic", cache_root=None,
+                 channel_rule=WXT.default_spectrum.channel_rule):
     """Analyze a Larry WXT ZIP or extracted tree. Time widths and offsets are in seconds.
 
     The 0.5–4 keV observer-frame flux is unabsorbed and conditional on a
@@ -602,12 +610,17 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
     from jinwu.time import Time
 
     path, output = (Path(item).expanduser().resolve() for item in (path, output))
+    if min_counts is None:
+        min_counts = WXT.default_spectrum.group_min_counts
+        if group_target_bins is None:
+            group_target_bins = WXT.default_spectrum.group_target_bins
     if min_counts < 1:
         raise ValueError("The minimum group count must be at least one")
     if segment is not None and not _SEGMENT.fullmatch(segment):
         raise ValueError("Expected --segment all, peak or split_NNN")
     models, reference_model, selection_metric = resolve_daily_fit_options(models, reference_model, selection_metric)
-    fit_options = {"models": models, "reference_model": reference_model, "selection_metric": selection_metric}
+    fit_options = {"models": models, "reference_model": reference_model, "selection_metric": selection_metric,
+                   "group_target_bins": group_target_bins}
     style = {"bin_seconds": bin_width, "flux_bin_seconds": flux_bin_width, "trigger_offset_s": trigger_offset}
     inputs = path
     if cache_root is not None and path.is_file():
@@ -615,7 +628,9 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
 
         inputs = stage_larry_archive(path, cache_root / "larry_archives")
     with open_archive(inputs) as root:
-        name, metadata, spectra, npz, bounds, paths, audit, native, native_info = load_larry_products(root, target)
+        name, metadata, spectra, npz, bounds, paths, audit, native, native_info = load_larry_products(
+            root, target, channel_rule=channel_rule,
+        )
         if nh is None and metadata.get("nH_Galactic"):
             nh = float(metadata["nH_Galactic"])
         if nh is None or not np.isfinite(nh) or nh < 0:
@@ -633,7 +648,7 @@ def run_products(path, output, *, target=None, min_counts=1, nh=None, redshift=N
         if style["trigger_offset_s"] is not None and not np.isfinite(style["trigger_offset_s"]):
             raise ValueError("Trigger offset must be finite")
         alternate = _spectrum(spectra / segment) if segment is not None else paths
-        alternate_audit = _inspect_spectrum(alternate) if alternate != paths else None
+        alternate_audit = _inspect_spectrum(alternate, channel_rule=channel_rule) if alternate != paths else None
         if alternate_audit is not None and _same_window(alternate_audit, bounds):
             _verify_equivalent_spectra(paths, alternate)
             alternate_audit = None

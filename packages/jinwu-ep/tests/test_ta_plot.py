@@ -40,8 +40,10 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
         return {fmt: str(path.with_suffix(f".{fmt}")) for fmt in formats}
 
     monkeypatch.setattr(ta_prepared, "save_figure", save_figure)
+    weak = dict(_row("WXT"), is_detection=False, significance=0.8, detection_sigma=3.,
+                significance_method="li_ma", count_band_keV=(0.5, 4.0))
     ta.save_ta_flux_curve(
-        [_row("WXT"), _row("FXT")],
+        [weak, _row("FXT")],
         tmp_path,
         title="Validation",
     )
@@ -51,6 +53,12 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
     lines = {line.get_marker(): line for line in ax.lines if line.get_marker() in {"o", "s"}}
     assert lines["o"].get_color() == SERIES_COLORS[0]
     assert lines["s"].get_color() == SERIES_COLORS[1]
+    assert lines["o"].get_markerfacecolor() == "none"
+    assert "WXT (below threshold)" in ax.get_legend_handles_labels()[1]
+    table = Table.read(tmp_path / "flux_rows.ecsv")
+    assert table["is_detection"].tolist() == [False, None]
+    assert not table["is_upper_limit"][0]
+    assert (table["count_energy_min_keV"][0], table["count_energy_max_keV"][0]) == (0.5, 4.)
 
 
 def test_epta_standard_product_entry_saves_flux_density(tmp_path, monkeypatch):

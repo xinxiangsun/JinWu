@@ -10,6 +10,9 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 import numpy as np
 
+from jinwu.ogip.channels import energy_channel_mask
+from jinwu.spectral.parameters import _prepared_spectrum_key
+
 if TYPE_CHECKING:
     from jinwu.spectral.spectrum_prep import PreparedSpectrum
 
@@ -267,7 +270,7 @@ def _configure_prepared_model(
         component.norm.frozen = index == 0
 
 
-def _prepared_input_dict(prepared) -> dict[str, str | int | None]:
+def _prepared_input_dict(prepared) -> dict[str, Any]:
     return {
         "instrument": prepared.instrument,
         "obsid": prepared.obsid or "unknown",
@@ -280,21 +283,13 @@ def _prepared_input_dict(prepared) -> dict[str, str | int | None]:
         "arf": str(prepared.arf) if prepared.arf else None,
         "rmf": str(prepared.rmf) if prepared.rmf else None,
         "group_min": prepared.group_min,
+        "group_target_bins": getattr(prepared, "group_target_bins", None),
+        "grouped_bins": getattr(prepared, "grouped_bins", None),
+        "manual_channel_range": getattr(prepared, "manual_channel_range", None),
+        "energy_range_keV": prepared.energy_range_keV,
+        "group_channel_range": getattr(prepared, "group_channel_range", None),
+        "channel_rule": getattr(prepared, "channel_rule", None),
     }
-
-
-def _prepared_spectrum_key(prepared) -> str:
-    key = getattr(prepared, "spectrum_key", None)
-    if key is not None:
-        if not key.strip():
-            raise ValueError("A prepared spectrum key must be nonempty")
-        return key
-    if prepared.module:
-        return f"{prepared.obsid}:{prepared.module}"
-    if prepared.detector:
-        suffix = f":{prepared.source_id}" if prepared.source_id else ""
-        return f"{prepared.obsid}:{prepared.detector}{suffix}"
-    return f"{prepared.obsid}:{prepared.instrument}"
 
 
 def _prepared_energy_ranges(
@@ -485,6 +480,40 @@ def _resolve_prepared_spectra(prepared, *, caller: str) -> list[PreparedSpectrum
     return prepared_spectra
 
 
+def _notice_band(loaded, spectrum, band):
+    """Restrict whole XSPEC groups, using their indices after ignore bad."""
+    rule = getattr(spectrum, "channel_rule", None)
+    masked = getattr(spectrum, "group_channel_range", None) is not None
+    if masked and rule is not None and band == tuple(spectrum.energy_range_keV):
+        # A second energy ignore can lose the entire last group at an exact
+        # EBOUNDS boundary. Check the live result of the original QUALITY cut.
+        expected = getattr(spectrum, "grouped_bins", None)
+        if expected is not None and len(loaded.noticed) != expected:
+            raise ValueError(f"XSPEC noticed {len(loaded.noticed)} groups, expected {expected}")
+        return
+    if rule is None and not masked:
+        # Legacy full-grid mode explicitly opts into XSPEC's energy filter.
+        loaded.ignore(f"**-{float(band[0])} {float(band[1])}-**")
+        return
+    if not loaded.noticed:
+        return
+    # PyXspec converts FITS single-precision edges to Python doubles.
+    # Restore the column precision when testing a narrower or native grid.
+    from astropy.io import fits
+
+    with fits.open(spectrum.rmf) as hdus:
+        columns = hdus["EBOUNDS"].columns
+        low, high = np.asarray(loaded.energies).T
+        if columns["E_MIN"].format.endswith("E"):
+            low = low.astype(np.float32)
+        if columns["E_MAX"].format.endswith("E"):
+            high = high.astype(np.float32)
+    keep = energy_channel_mask(low, high, band, rule=rule or "contained")
+    excluded = np.asarray(loaded.noticed)[~keep]
+    if len(excluded):
+        loaded.ignore(" ".join(map(str, excluded)))
+
+
 def _prepare_xspec_fit(
     xspec,
     prepared_spectra: Sequence[PreparedSpectrum],
@@ -537,8 +566,7 @@ def _prepare_xspec_fit(
     xspec.AllData.ignore("bad")
     for loaded, spectrum in zip(xspec_spectra, prepared_spectra):
         key = _prepared_spectrum_key(spectrum)
-        lower, upper = fit_ranges[key]
-        loaded.ignore(f"**-{lower} {upper}-**")
+        _notice_band(loaded, spectrum, fit_ranges[key])
         if require_noticed and not loaded.noticed:
             raise ValueError(f"{key}: no usable channels in the requested fit band")
 

@@ -236,8 +236,12 @@ def test_config_replace_and_science_defaults():
     assert not wxt.response_requires_arf
     with pytest.raises(ValueError, match="energy_range"):
         wxt.energy_range_keV = (4, 0.5)
-    assert instrument("WXT").spectrum.group_min_counts == 1
-    assert instrument("FXT").spectrum.group_min_counts == 3
+    for name, band, minimum in (
+        ("WXT", (0.5, 4.0), 1), ("FXT", (0.3, 10.0), 3), ("GRM", (30.0, 5000.0), 5),
+    ):
+        spectrum = instrument(name).spectrum
+        assert (spectrum.fit_energy_range_keV, spectrum.group_min_counts) == (band, minimum)
+        assert (spectrum.group_channel_range, spectrum.channel_rule) == ("fit", "contained")
 
 
 def test_slice_pha_keeps_ebounds_aligned():
@@ -854,6 +858,22 @@ def test_netdata_rejects_misaligned_absolute_time_and_bin_width():
     np.testing.assert_array_equal(netdata(src, curve(src.time), ratio=1.).value, np.zeros(3))
 
 
+def test_cflux_coverage_uses_actual_xspec_group_edges():
+    from jinwu.integrations.xspec.results import _record_energy_coverage
+
+    spectra = [SimpleNamespace(energies=[(0.5, 0.9), (0.9, 1.28)]),
+               SimpleNamespace(energies=[(0.8, 1.2), (1.2, 3.0)])]
+    result = {}
+    _record_energy_coverage(result, spectra, ["short", "full"], (0.8, 3.0))
+    assert result["noticed_energy_ranges"]["short"] == {"emin": 0.5, "emax": 1.28}
+    assert result["cflux_extrapolated_spectra"] == ["short"]
+    edge = SimpleNamespace(energies=[(float(np.float32(.7)), float(np.float32(1.4)))])
+    _record_energy_coverage(result, [edge], ["native"], (.7, 1.4))
+    assert result["cflux_extrapolated_spectra"] == []
+    _record_energy_coverage(result, [edge], ["native"], (.7, 1.401))
+    assert result["cflux_extrapolated_spectra"] == ["native"]
+
+
 @pytest.mark.parametrize('flux_failure', [False, True])
 def test_bxa_flux_chain_restores_model_even_on_failure(flux_failure):
     from jinwu.spectral.bxa_fit import _create_flux_chain_at_best_fit
@@ -946,6 +966,9 @@ def test_file_ftgrouppha_keeps_input_metadata_and_quality(tmp_path, monkeypatch)
     def run(args, **kwargs):
         assert args[0] == "/hea/bin/ftgrouppha"
         assert {"grouptype=min", "minchannel=2", "maxchannel=3"} <= set(args)
+        masked = Path(next(arg.split("=", 1)[1] for arg in args if arg.startswith("infile=")))
+        assert masked != source
+        np.testing.assert_array_equal(fits.getdata(masked, "SPECTRUM")["QUALITY"], [5, 0, 0, 2])
         private_pfiles = Path(kwargs["env"]["PFILES"].split(";")[0])
         assert private_pfiles.is_dir() and private_pfiles.parent.parent == tmp_path
         raw_output = next(arg.split("=", 1)[1] for arg in args if arg.startswith("outfile="))
@@ -973,6 +996,41 @@ def test_file_ftgrouppha_keeps_input_metadata_and_quality(tmp_path, monkeypatch)
                         lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="", stderr="FATAL"))
     assert not heasoft_grouping.ftgrouppha(source, output, 5)["success"]
     assert output.read_bytes() == saved
+
+
+def test_min_grouping_restarts_after_native_and_background_bad_channels(tmp_path, monkeypatch):
+    from jinwu.integrations import heasoft_grouping
+
+    src, bkg, out = [tmp_path / name for name in ("on.pha", "off.pha", "fit.pha")]
+    for path, quality in ((src, [0, 2, 0, 0, 0, 0]), (bkg, [0, 0, 0, 5, 0, 0])):
+        hdu = fits.BinTableHDU.from_columns([
+            fits.Column(name="CHANNEL", format="I", array=np.arange(49, 55)),
+            fits.Column(name="COUNTS", format="J", array=np.ones(6)),
+            fits.Column(name="QUALITY", format="I", array=quality),
+            fits.Column(name="GROUPING", format="I", array=[1, -1, -1, -1, -1, -1]),
+        ], name="SPECTRUM")
+        hdu.writeto(path)
+    originals = src.read_bytes(), bkg.read_bytes()
+    calls = []
+
+    def group(args, **kwargs):
+        options = dict(arg.split("=", 1) for arg in args[1:])
+        calls.append((int(options["minchannel"]), int(options["maxchannel"])))
+        with fits.open(options["infile"]) as hdus:
+            spectrum = hdus["SPECTRUM"].data
+            np.testing.assert_array_equal(spectrum["QUALITY"], [5, 2, 0, 5, 0, 0])
+            np.testing.assert_array_equal(spectrum["GROUPING"], np.ones(6))
+            spectrum["QUALITY"][:] = 0
+            spectrum["QUALITY"][-1] = 2
+            hdus.writeto(options["outfile"])
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(heasoft_grouping.shutil, "which", lambda name: "/hea/bin/" + name)
+    monkeypatch.setattr(heasoft_grouping.subprocess, "run", group)
+    assert heasoft_grouping.ftgrouppha(src, out, 1, channel_range=(50, 54), bkg=bkg)["success"]
+    assert calls == [(51, 51), (53, 54)]
+    assert (src.read_bytes(), bkg.read_bytes()) == originals
+    np.testing.assert_array_equal(fits.getdata(out, "SPECTRUM")["QUALITY"], [5, 2, 0, 5, 0, 2])
 
 
 def test_mle_to_chain_holds_one_reentrant_session(monkeypatch, tmp_path):
@@ -1140,12 +1198,17 @@ def test_lightcurve_binning_keeps_shared_implementation_below_its_callers():
         assert public_module not in targets, caller
 
     forbidden = {"jinwu.ogip.data", "jinwu.ogip.events", "jinwu.io", public_module}
-    for module in ("ogip.bins", "timing.blocks", "timing.timescale"):
+    for module in ("ogip.bins", "timing.blocks", "timing.timescale", "timing.duration_inputs",
+                   "timing.duration_quantiles", "timing.iterative"):
         assert not forbidden.intersection(_jinwu_source_imports(module)), module
 
     timescale_targets = _jinwu_source_imports("timing.timescale")
-    assert {"jinwu.io.fits", "jinwu.io.lightcurve", "jinwu.ogip.rebin",
-            "jinwu.timing.blocks"} <= timescale_targets
+    assert {"jinwu.timing.duration_inputs", "jinwu.timing.duration_quantiles",
+            "jinwu.timing.iterative"} <= timescale_targets
+    assert {"jinwu.io.fits", "jinwu.io.lightcurve", "jinwu.ogip.rebin"} <= _jinwu_source_imports(
+        "timing.duration_inputs"
+    )
+    assert {"jinwu.ogip.rebin", "jinwu.timing.blocks"} <= _jinwu_source_imports("timing.iterative")
     assert "jinwu.ogip.extract" in _jinwu_source_imports("ogip.events")
     assert "jinwu.integrations.libxselect" in _jinwu_source_imports("ogip.extract")
 

@@ -2,15 +2,11 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, is_dataclass
-from enum import Enum
-import hashlib
-import json
+from dataclasses import dataclass, field
 import math
 import os
 from pathlib import Path
 import platform
-import re
 import shutil
 import subprocess
 import sys
@@ -25,8 +21,11 @@ import astropy.units as u
 if TYPE_CHECKING:
     from jinwu.ogip.data import LightcurveData
 
-from jinwu.utils.provenance import jsonable, safe_filename_token, sha256_file, write_json
-from jinwu.spectral.parameters import _parameter
+from jinwu.utils.provenance import sha256_file
+from .flux import (
+    FluxCurveResult, FluxPoint, build_flux_curve, build_quicklook_flux_curve,
+    flux_point_from_fit, plot_flux_points, save_flux_curve,
+)
 
 __all__ = [
     "ExternalRunArtifacts",
@@ -41,6 +40,7 @@ __all__ = [
     "save_net_lightcurve",
     "load_net_lightcurve",
     "plot_net_lightcurve",
+    "flux_point_from_fit",
     "build_flux_curve",
     "build_quicklook_flux_curve",
     "save_flux_curve",
@@ -125,80 +125,6 @@ class NetLightcurve:
             fracexp=self.fractional_exposure, bin_exposure=self.bin_width * self.fractional_exposure,
             rate=rate, rate_err=error, value=rate, error=error, is_rate=True,
         )
-
-
-@dataclass(frozen=True, slots=True)
-class FluxPoint:
-    """One model-derived or quicklook flux measurement."""
-
-    label: str
-    start: float
-    stop: float
-    time: float
-    time_error: float
-    flux: float
-    error_low: float | None
-    error_high: float | None
-    energy_min_keV: float
-    energy_max_keV: float
-    kind: str
-    is_detection: bool
-    significance: float | None = None
-    model: str | None = None
-    model_key: str | None = None
-    model_expression: str | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class FluxCurveResult:
-    """Science and fixed-shape quicklook flux points."""
-
-    science_points: tuple[FluxPoint, ...]
-    aggregate_points: tuple[FluxPoint, ...] = ()
-    quicklook_points: tuple[FluxPoint, ...] = ()
-    status: str = "ok"
-
-
-def plot_flux_points(
-    points: Sequence[FluxPoint],
-    *,
-    ax=None,
-    fmt: str | None = None,
-    upper_limits: bool = False,
-    **artist_kwargs: Any,
-):
-    """Draw one series of model-derived fluxes on an existing or new axis.
-
-    Times and horizontal errors are in seconds. Flux and asymmetric error
-    magnitudes are in erg cm^-2 s^-1. With `upper_limits=True`, the caller
-    supplies explicit bounds and the arrows indicate their direction.
-    Axis scales and labels belong to the figure that composes the series.
-    """
-    from matplotlib import pyplot as plt
-    from jinwu.plotting.plotstyle import apply_style, fit_panel_aspect, get_style, resolve_layout
-
-    apply_style()
-    standalone = ax is None
-    if standalone:
-        _, ax = plt.subplots(**resolve_layout()["figure_kwargs"])
-    if points:
-        time = [p.time for p in points]
-        flux = [p.flux for p in points]
-        xerr = [p.time_error for p in points]
-        errors = [(p.error_low, p.error_high) for p in points]
-        yerr = None
-        if upper_limits:
-            yerr = np.asarray(flux) * 0.25
-        elif any(lo is not None or hi is not None for lo, hi in errors):
-            yerr = np.asarray(errors, dtype=float).T
-        if fmt is None:
-            fmt = "o"
-            if "color" not in artist_kwargs and "c" not in artist_kwargs:
-                artist_kwargs["color"] = get_style()["palette"]["data"]
-        ax.errorbar(time, flux, xerr=xerr, yerr=yerr, uplims=upper_limits, fmt=fmt, **artist_kwargs)
-    if standalone:
-        fit_panel_aspect(ax)
-    return ax
 
 
 def collect_xselect_artifacts(result: Any) -> ExternalRunArtifacts:
@@ -509,243 +435,3 @@ def plot_net_lightcurve(
     outputs = save_figure(fig, output_base, formats=formats, dpi=dpi, **layout["savefig_kwargs"])
     plt.close(fig)
     return tuple(outputs[extension] for extension in formats)
-
-
-def _flux_point(
-    label: str,
-    fit: Mapping[str, Any],
-    start: float,
-    stop: float,
-    *,
-    kind: str,
-    energy_range_keV: tuple[float, float],
-    significance: float | None = None,
-) -> FluxPoint:
-    parameters = fit.get("parameters") or {}
-    cflux = _parameter(parameters, "cflux.lg10flux")
-    if cflux is None:
-        raise ValueError(f"Fit {label} does not contain cflux.lg10Flux")
-    lg_flux = float(cflux["value"])
-    flux = 10.0**lg_flux
-    error_low = cflux.get("error_lo")
-    error_high = cflux.get("error_hi")
-    lo = flux - 10.0 ** (lg_flux - float(error_low)) if error_low is not None else None
-    hi = 10.0 ** (lg_flux + float(error_high)) - flux if error_high is not None else None
-    return FluxPoint(
-        label=label,
-        start=float(start),
-        stop=float(stop),
-        time=0.5 * (float(start) + float(stop)),
-        time_error=0.5 * (float(stop) - float(start)),
-        flux=flux,
-        error_low=lo,
-        error_high=hi,
-        energy_min_keV=float(energy_range_keV[0]),
-        energy_max_keV=float(energy_range_keV[1]),
-        kind=kind,
-        is_detection=True,
-        significance=significance,
-        model=str(fit.get("model")) if fit.get("model") is not None else None,
-        model_key=str(fit.get("model_key")) if fit.get("model_key") is not None else None,
-        model_expression=(
-            str(fit.get("model")) if fit.get("model") is not None else None
-        ),
-    )
-
-
-def build_flux_curve(
-    fits: Mapping[str, Mapping[str, Any]],
-    segments: Sequence[Mapping[str, Any]],
-    duration: Mapping[str, Any],
-    *,
-    energy_range_keV: tuple[float, float],
-    include_t90_aggregate: bool = True,
-) -> FluxCurveResult:
-    """Construct the model-derived flux curve from time-resolved cflux fits."""
-
-    science = []
-    for segment in segments:
-        label = f"bb{int(segment['index']):03d}"
-        if label not in fits:
-            continue
-        science.append(
-            _flux_point(
-                label, fits[label], float(segment["start"]), float(segment["stop"]),
-                kind="time_resolved", energy_range_keV=energy_range_keV,
-                significance=float(segment["significance"]),
-            )
-        )
-    aggregate = []
-    if include_t90_aggregate and "t90" in fits:
-        aggregate.append(
-            _flux_point(
-                "t90", fits["t90"], float(duration["t90_tstart"]),
-                float(duration["t90_tstop"]), kind="aggregate",
-                energy_range_keV=energy_range_keV,
-            )
-        )
-    status = "ok" if science else "insufficient_time_resolution"
-    return FluxCurveResult(tuple(science), tuple(aggregate), status=status)
-
-
-def build_quicklook_flux_curve(
-    curve: NetLightcurve,
-    *,
-    t90_flux: float,
-    t90_start: float,
-    t90_stop: float,
-    energy_range_keV: tuple[float, float],
-    model_key: str | None = None,
-    model_expression: str | None = None,
-) -> tuple[FluxPoint, ...]:
-    """Apply a fixed T90 spectral conversion while retaining signed bins."""
-
-    centers = curve.time + curve.timezero
-    bin_start = centers - 0.5 * curve.bin_width
-    bin_stop = centers + 0.5 * curve.bin_width
-    overlap = np.maximum(
-        0.0,
-        np.minimum(bin_stop, float(t90_stop))
-        - np.maximum(bin_start, float(t90_start)),
-    )
-    mask = overlap > 0
-    weights = overlap[mask] * curve.fractional_exposure[mask]
-    if not np.any(mask) or np.sum(weights) <= 0:
-        raise ValueError("T90 does not overlap the quicklook light curve")
-    t90_rate = float(np.sum(curve.net_rate[mask] * weights) / np.sum(weights))
-    if not math.isfinite(t90_rate) or t90_rate <= 0:
-        raise ValueError("T90 net rate must be positive for count-to-flux conversion")
-    factor = float(t90_flux) / t90_rate
-    points = []
-    for index, (center, start, stop, rate, error) in enumerate(
-        zip(centers, bin_start, bin_stop, curve.net_rate, curve.net_error)
-    ):
-        flux = float(rate * factor)
-        sigma = float(abs(error * factor))
-        points.append(
-            FluxPoint(
-                label=f"quicklook{index:05d}", start=float(start), stop=float(stop),
-                time=float(center), time_error=float(0.5 * (stop - start)),
-                flux=flux, error_low=sigma, error_high=sigma,
-                energy_min_keV=float(energy_range_keV[0]),
-                energy_max_keV=float(energy_range_keV[1]), kind="fixed_shape_quicklook",
-                is_detection=bool(flux > 0 and flux / sigma >= 3.0) if sigma > 0 else False,
-                model_key=model_key,
-                model_expression=model_expression,
-                model=model_expression,
-            )
-        )
-    return tuple(points)
-
-
-def save_flux_curve(
-    result: FluxCurveResult,
-    output_base: str | Path,
-    *,
-    formats: Sequence[str] = ("png", "svg"),
-    dpi: int = 300,
-    title: str = "Flux curve",
-    figsize: tuple[float, float] | None = None,
-    xlabel: str = "Mission time [s]",
-    ylabel: str = "Unabsorbed flux\n[erg cm$^{-2}$ s$^{-1}$]",
-    xlog: bool = False,
-    upper_limits: bool = False,
-    single_panel_without_quicklook: bool = False,
-) -> dict[str, Path]:
-    """Save machine-readable points and science/quicklook plots.
-
-    ``figsize`` overrides the standard single or equal-height stacked canvas.
-    ``upper_limits`` draws non-detection science points as upper-limit arrows;
-    otherwise all science points stay in one ``fmt='o'`` series. The quicklook
-    panel is omitted only when ``single_panel_without_quicklook`` is true and
-    there are no quicklook points. ``xlabel``/``ylabel`` and ``xlog`` control
-    the axis labels and logarithmic time axis.
-    """
-
-    import matplotlib.pyplot as plt
-
-    base = Path(output_base)
-    base.parent.mkdir(parents=True, exist_ok=True)
-    points = result.science_points + result.aggregate_points + result.quicklook_points
-    table = Table(
-        {
-            "label": [point.label for point in points],
-            "start": [point.start for point in points],
-            "stop": [point.stop for point in points],
-            "time": [point.time for point in points],
-            "time_error": [point.time_error for point in points],
-            "flux": [point.flux for point in points],
-            "error_low": [
-                np.nan if point.error_low is None else point.error_low for point in points
-            ],
-            "error_high": [
-                np.nan if point.error_high is None else point.error_high for point in points
-            ],
-            "energy_min_keV": [point.energy_min_keV for point in points],
-            "energy_max_keV": [point.energy_max_keV for point in points],
-            "kind": [point.kind for point in points],
-            "is_detection": [point.is_detection for point in points],
-            "model_key": [point.model_key for point in points],
-            "model_expression": [point.model_expression for point in points],
-        }
-    )
-    for name in ("start", "stop", "time", "time_error"):
-        table[name].unit = u.s
-    for name in ("flux", "error_low", "error_high"):
-        table[name].unit = u.erg / (u.cm**2 * u.s)
-    table["energy_min_keV"].unit = u.keV
-    table["energy_max_keV"].unit = u.keV
-    ecsv = base.with_suffix(".ecsv")
-    csv = base.with_suffix(".csv")
-    manifest = base.with_suffix(".json")
-    table.write(ecsv, format="ascii.ecsv", overwrite=True)
-    table.write(csv, format="ascii.csv", overwrite=True)
-    write_json(manifest, result)
-    outputs = {"ecsv": ecsv, "csv": csv, "manifest": manifest}
-    if not formats:
-        return outputs
-
-    from jinwu.plotting.plotstyle import (
-        apply_style, fit_panel_aspect, get_style, resolve_layout, save_figure, set_plot_title,
-    )
-
-    apply_style()
-    palette = get_style()["palette"]
-    quick = result.quicklook_points
-    stacked = bool(quick) or not single_panel_without_quicklook
-    layout = resolve_layout(
-        "stack" if stacked else "single", nrows=2 if stacked else 1,
-        figsize=figsize, fallback=(10, 8),
-    )
-    if stacked:
-        fig, (science_ax, quicklook_ax) = plt.subplots(
-            2, 1, sharex=True, **layout["figure_kwargs"], gridspec_kw=layout["gridspec_kw"],
-        )
-    else:
-        fig, science_ax = plt.subplots(**layout["figure_kwargs"])
-        quicklook_ax = None
-    science = result.science_points or result.aggregate_points
-    detections = [point for point in science if point.is_detection] if upper_limits else science
-    plot_flux_points(detections, ax=science_ax)
-    if upper_limits:
-        limits = [point for point in science if not point.is_detection]
-        plot_flux_points(limits, ax=science_ax, fmt="v", upper_limits=True, color=palette["data"])
-    if science:
-        science_ax.set_yscale("log")
-        if xlog:
-            science_ax.set_xscale("log")
-    science_ax.set_ylabel(ylabel)
-    if quicklook_ax is not None:
-        if quick:
-            plot_flux_points(quick, ax=quicklook_ax, fmt=".", color=palette["background"])
-            quicklook_ax.axhline(0.0, color=palette["reference"], linestyle="--")
-        quicklook_ax.set_ylabel("Fixed-shape quicklook flux")
-        quicklook_ax.set_xlabel(xlabel)
-    else:
-        science_ax.set_xlabel(xlabel)
-    set_plot_title(fig, title)
-    fit_panel_aspect(science_ax, figsize=figsize)
-    plot_outputs = save_figure(fig, base, formats=formats, dpi=dpi, **layout["savefig_kwargs"])
-    outputs.update({f"plot_{extension}": path for extension, path in plot_outputs.items()})
-    plt.close(fig)
-    return outputs

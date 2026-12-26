@@ -97,7 +97,8 @@ def test_matching_type_ii_rows_and_response(tmp_path, monkeypatch):
     monkeypatch.setattr(analysis, "prepare_ogip_spectrum", lambda source, **kwargs: SimpleNamespace(diagnostics=[], **kwargs))
     args = {17: source}, {17: background}, {17: rsp}
     options = dict(outdir=tmp_path / "prepared", energy_range=[40, 70] * u.keV, target_id="test", gain="high")
-    observation, = prepare_gecam_spectra(*args, **options)
+    observation, = prepare_gecam_spectra(*args, **options, channel_rule="contained")
+    assert observation.spectrum.channel_rule == "contained"
     assert observation.statistic == "pgstat"
     assert observation.spectrum.source_poisson is True and observation.spectrum.background_poisson is False
     assert observation.spectrum.source_row == observation.spectrum.background_row == 1

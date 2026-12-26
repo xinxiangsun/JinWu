@@ -10,7 +10,8 @@ import numpy as np
 from jinwu.workflows.pipeline import InstrumentPipeline, PipelineStage, StageResult, PipelineStatus, register_pipeline, _fingerprint
 from jinwu.utils.provenance import write_json
 from jinwu.time import Time
-from ..pipeline import _sha256, _utc_hours, fetch_gbm_products_for_interval
+from jinwu.utils.provenance import sha256_file as _sha256
+from ..archive import _utc_hours, fetch_gbm_products_for_interval
 from ..tte import latest_products
 from .models import GBMMVTConfig, GBMMVTInput, GBMMVTResult, NAI_DETECTORS
 from .data import prepare_detector, bin_events, peak_snr, select_detectors
@@ -44,8 +45,11 @@ class GBMMVTPipeline(InstrumentPipeline):
     def stage_code_dependencies(self, stage):
         root = Path(__file__).parent
         import jinwu.time as time_module
-        return tuple(sorted(root.rglob("*.py"))) + (root / "_vendor/mvt_snr_fit_model.npz",
-                    root.parent / "tte.py", root.parent / "pipeline.py", Path(time_module.__file__))
+        return tuple(sorted(root.rglob("*.py"))) + (
+            root / "_vendor/mvt_snr_fit_model.npz", Path(time_module.__file__),
+            root.parent / "tte.py", root.parent / "archive.py",
+            root.parent / "intervals.py", root.parent / "products.py",
+        )
 
     def _files(self):
         if self.input.tte_paths:

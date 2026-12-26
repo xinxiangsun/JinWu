@@ -14,6 +14,7 @@ Example:
 from __future__ import annotations
 
 from .urls import generate_download_url
+from .lags import gbm_spectral_lags
 from .pipeline import (
     GBMBackgroundSummary,
     GBMCoverageResult,
@@ -55,6 +56,7 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 __all__ = [
+    'gbm_spectral_lags',
     'GBMObservation',
     'generate_download_url',
     'GBMBackgroundSummary',

@@ -83,7 +83,7 @@ def test_prepared_response_review_when_time_coverage_has_a_gap(products, monkeyp
     def unexpected(*args, **kwargs):
         pytest.fail("A response gap must stop before response interpolation")
 
-    monkeypatch.setattr(spectra._continuous, "single_response", unexpected)
+    monkeypatch.setattr(spectra.response_selection, "single_response", unexpected)
     result = _job(products).run()
     assert result.science_status == "needs_review"
     assert result.stages["prepare"] == "completed"
@@ -104,7 +104,7 @@ def test_prepared_invalid_product_does_not_reach_fit(products, monkeypatch, case
         _pha(bundle.source_pha.path, TIMESYS="UTC")
     else:
         catalog.manifests[0].bundles.append(bundle)
-    monkeypatch.setattr(spectra._continuous, "_fit_gbm_spectra", lambda **kwargs: pytest.fail())
+    monkeypatch.setattr(spectra.fitting, "_fit_gbm_spectra", lambda **kwargs: pytest.fail())
     result = _job(products).run()
     assert result.science_status == "needs_review"
     assert result.stages["prepare"] == "needs_review"
@@ -122,6 +122,7 @@ def test_prepared_uses_computed_rsp2_and_keeps_selected_windows(products, monkey
         assert raw == rsp2 and detector == "n9"
         assert midpoint == _START + 5
         assert kwargs["time_intervals"] == ((_START, _START + 10),)
+        assert kwargs["channel_rule"] == "contained"
         output.mkdir(parents=True)
         rsp = output / "n9.rsp"
         _response(rsp)
@@ -129,12 +130,15 @@ def test_prepared_uses_computed_rsp2_and_keeps_selected_windows(products, monkey
 
     def _fit(**data):
         assert data["rsp_paths"]["n9"].endswith("/responses/n9.rsp")
+        assert data["spectra"]["n9"]["channel_rule"] == "contained"
         assert data["require_all"] and data["seg"] == (_START, _START + 10)
         return StageResult(data={"science_result": "conditional"})
 
-    monkeypatch.setattr(spectra._continuous, "single_response", _collapse)
-    monkeypatch.setattr(spectra._continuous, "_fit_gbm_spectra", _fit)
-    result = _job(products).run()
+    monkeypatch.setattr(spectra.response_selection, "single_response", _collapse)
+    monkeypatch.setattr(spectra.fitting, "_fit_gbm_spectra", _fit)
+    job = _job(products)
+    job.config.spectrum = replace(job.config.spectrum, channel_rule="contained")
+    result = job.run()
     assert result.science_status == "complete"
     report = json.loads(open(result.products["fit"]).read())
     assert report["response_selection"]["n9"]["time_weighting"] == "exposure_weighted"
@@ -151,7 +155,7 @@ def test_fit_options_and_replaced_inputs_have_separate_cache_dependencies(produc
         return run_stage(stage, context)
 
     monkeypatch.setattr(job, "execute_stage", record)
-    monkeypatch.setattr(spectra._continuous, "_fit_gbm_spectra", lambda **kwargs: StageResult())
+    monkeypatch.setattr(spectra.fitting, "_fit_gbm_spectra", lambda **kwargs: StageResult())
     job.run()
     assert stages == ["prepare", "response", "fit"]
     stages.clear()
@@ -168,3 +172,31 @@ def test_fit_options_and_replaced_inputs_have_separate_cache_dependencies(produc
         hdus[1].data["COUNTS"][0] += 1
     job.run()
     assert stages == ["prepare", "response", "fit"]
+
+
+def test_official_responses_retry_edges_but_reject_gaps(tmp_path, monkeypatch):
+    from jinwu.fermi.gbm import response_generation as generation
+
+    analysis = GBMContinuous().gbm_analysis
+    source = (_START, _START + 10)
+    attempts = []
+    windows = [((_START + 1, _START + 11),), ((_START - 1, _START + 12),)]
+
+    def generate(data, inputs, interval, detectors, directory, config):
+        attempts.append(interval)
+        response = directory / "n9.rsp2"
+        _response(response, windows=windows.pop(0))
+        return {"n9": response}
+
+    monkeypatch.setattr(generation, "_run_official", generate)
+    args = ({}, None, source, ("n9",), tmp_path, analysis)
+    _, coverage = generation._generate_responses_official(*args)
+    assert attempts[0] == source and len(attempts) == 2
+    assert attempts[1][0] < _START - 1 and attempts[1][1] > _START + 10
+    assert coverage["n9"]["generator_interval_met"] == attempts[1]
+    assert coverage["n9"]["initial_response_windows_met"] == ((_START + 1, _START + 11),)
+    attempts.clear()
+    windows.append(((_START, _START + 3), (_START + 4, _START + 10)))
+    with pytest.raises(ValueError, match="n9: .*1 s uncovered"):
+        generation._generate_responses_official(*args)
+    assert attempts == [source]

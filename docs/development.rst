@@ -38,8 +38,41 @@ EP 日常应用层
 ``jinwu-ep`` 命令的解析、输出和退出状态。``daily_observation`` 负责观测定位和
 eptools 产品接入。旧 ``daily_service.run_config`` 配置继续由同一套提取、拟合和绘图实现处理。
 
-EP 和共享 JinWu 的开发 wheel 应成对安装。EP 的最低依赖版本覆盖共享 PHA/GTI 写出、
-XSPEC 绘图和星表查询接口。用已安装的 wheel 验证脚本入口和可选依赖。
+本次变更涉及核心、EP 和 Fermi。开发时从同一份源码安装这三个 wheel。
+下一次发布时需同步更新插件依赖下限，并验证安装后的公共入口。
+
+按阶段维护依赖
+--------------
+
+``jinwu.ep.wxt.pipeline`` 和 ``jinwu.fermi.gbm.pipeline`` 保留原有导入入口，
+编排阶段和处理复核。独立计算应当可以直接从其所属模块调用。
+
+* WXT 由 ``observation`` 解析产品，``regions`` 核对区域与响应，``geometry``
+  构建掩膜，``exposure`` 计算背景比例，``extraction`` 管理成对的 XSELECT
+  调用。时标与光变在 ``timing`` 和 ``lightcurves``，谱校验、拟合、通量和报告
+  分别在 ``spectra``、``fitting``、``flux`` 和 ``report``。
+* GBM 连续数据和成品谱复用 ``product_times`` 的时间检查、``response_selection``
+  的响应选择、``ogip`` 的计数谱读取和 ``fitting`` 的似然计算。连续流程另有
+  ``archive``、``coverage``、``intervals``、``background``、``extraction``
+  和 ``response_generation``。阶段源码依赖集中在 ``gbm.dependencies``。
+* ``jinwu.timing.timescale`` 保留两种时标入口，输入和分位计算由
+  ``duration_inputs``、``duration_quantiles`` 共用，迭代背景在 ``iterative``。
+  ``jinwu.spectral.upperlimit`` 保留上限接口，计数轮廓似然在
+  ``jinwu.statistics.count_profile``，预测、灵敏度和结果表示在
+  ``count_models``、``sensitivity`` 和 ``limit_results``。
+  通量行复用 ``jinwu.workflows.flux``，旧的 ``workflows.products`` 导入仍可用。
+
+默认缓存身份包含具体流水线的整个实现文件。WXT 和 GBM 采用
+``stage_local_code = True``，分别跟踪直接定义的 ``_stage_<name>`` 函数字节，
+其余共享代码仍影响全部阶段。无法明确匹配时退回整文件校验。仅改报告函数或
+报告模块时，上游科学结果仍可复用。首次切换实现会更新旧清单。
+
+修改阶段时，在 ``PipelineStage`` 声明读取的上游结果，在
+``stage_config_dependencies`` 声明配置，在 ``stage_code_dependencies``
+登记直接使用的外部模块，在 ``stage_input_dependencies`` 声明外部文件。
+核心模块的传递依赖在 ``jinwu.workflows.dependencies`` 维护。
+EPTA 分别为 WXT 数据准备、拟合、通量曲线和报告保留版本，避免仅修改报告时
+重建拟合或覆盖既有报告。
 
 构建本手册
 ------------

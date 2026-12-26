@@ -14,6 +14,8 @@ from jinwu.integrations.heasoft_grouping import (
 )
 
 from .base import PhaBase
+from .binning import _load_min_groups
+from .channels import channel_mask_for_band as channel_mask_for_band
 
 _PhaT = TypeVar("_PhaT", bound=PhaBase)
 
@@ -95,31 +97,6 @@ def group_spectrum(
         if (source_path := getattr(pha, "_extraction_source", None)) is not None:
             setattr(grouped, "_extraction_source", source_path)
         return grouped
-
-
-# 方法：min-counts 分组——从左到右贪心累计，组内和一旦 >= min_counts 立即封组；
-#       末尾累计不足 min_counts 的"尾组"通道各自单列一组（GROUPING=1）并标
-#       QUALITY=2（坏数据），而不是并成一个正常组（HEASoft grouping::loadMin：
-#       `for i in istart..Last: m_groupingFlag[i]=1; m_qualityFlag[i]=2`）。
-# 参考：HEASoft 6.37 heacore/heasp/grouping.cxx grouping::loadMin；
-#       heasptools/ftgrouppha/ftgrouppha.cxx（getMinCountsGrouping 调用路径）；
-#       heacore/heasp/pha.cxx pha::setGrouping（坏通道强制自成组、质量取最坏）。
-def _load_min_groups(counts: np.ndarray, min_counts: float) -> tuple[list[list[int]], int]:
-    """Return greedy loadMin groups and the start of the incomplete tail."""
-    counts = np.asarray(counts, dtype=float)
-    groups: list[list[int]] = []
-    current: list[int] = []
-    accumulated = 0.0
-    for index, value in enumerate(counts):
-        current.append(index)
-        accumulated += float(value)
-        if accumulated >= float(min_counts):
-            groups.append(current)
-            current = []
-            accumulated = 0.0
-    tail_start = int(counts.size) - len(current) if current else int(counts.size)
-    groups.extend([index] for index in current)
-    return groups, tail_start
 
 
 def _min_counts_grouping(counts: np.ndarray, min_counts: float) -> tuple[np.ndarray, int]:

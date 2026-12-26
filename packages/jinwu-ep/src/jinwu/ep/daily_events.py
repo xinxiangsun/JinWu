@@ -14,7 +14,10 @@ from jinwu.gti import exposure_per_bins, merge_gti
 from jinwu.instruments import DataFile, Manifest, SpectrumBundle
 from jinwu.io.fits import inherit_time_header, mjdref_components
 from jinwu.io.spectrum import write_pha
+from jinwu.ogip.channels import channel_mask_for_band
 from jinwu.ogip.spectrum import PhaData
+from jinwu.spectral.parameters import _validate_energy_band
+from jinwu.settings import SpectrumConfig
 from jinwu.workflows.products import (
     NetLightcurve, collect_runtime_environment, plot_net_lightcurve, save_net_lightcurve,
 )
@@ -169,8 +172,8 @@ def _run_events(config, target, base, output):
     file_keys = EVENT_INPUT_PATHS
     required = {*file_keys, "intervals", "response_compatible"}
     optional = {
-        "time_basis", "energy_band_keV", "bin_seconds", "group_min", "nh_1e22",
-        "models", "reference_model", "selection_metric",
+        "time_basis", "energy_band_keV", "flux_band_keV", "channel_rule", "bin_seconds", "group_min", "nh_1e22",
+        "models", "reference_model", "selection_metric", "group_target_bins",
     }
     if unknown := config.keys() - required - optional:
         raise ValueError(f"Unknown [events] fields: {', '.join(sorted(unknown))}")
@@ -190,11 +193,15 @@ def _run_events(config, target, base, output):
     if kind not in {"WXT", "FXT"}:
         raise ValueError(f"Unsupported EP instrument: {actual_instrument}")
     defaults = instrument(kind).spectrum
+    rule = config.get("channel_rule", defaults.channel_rule)
     band = tuple(map(float, config.get("energy_band_keV", defaults.fit_energy_range_keV)))
     if len(band) != 2 or not np.isfinite(band).all() or not 0 < band[0] < band[1]:
         raise ValueError("energy_band_keV must contain positive increasing limits")
+    flux_band = _validate_energy_band(config.get("flux_band_keV", band))
     binsize = float(config.get("bin_seconds", 10))
     group_min = config.get("group_min", defaults.group_min_counts)
+    target_bins = config.get("group_target_bins", None if "group_min" in config else defaults.group_target_bins)
+    SpectrumConfig(group_min_counts=group_min, group_target_bins=target_bins)
     if not np.isfinite(binsize) or binsize <= 0 or type(group_min) is not int or group_min < 1:
         raise ValueError("Use positive bin_seconds and integer group_min")
     nh = config.get("nh_1e22")
@@ -226,16 +233,9 @@ def _run_events(config, target, base, output):
         raise ValueError("Declare at least one interval")
     with fits.open(paths["rmf"]) as hdus:
         ebounds = hdus["EBOUNDS"]
-        if any(ebounds.columns[name].unit.lower() != "kev" for name in ("E_MIN", "E_MAX")):
-            raise ValueError("Expected RMF EBOUNDS in keV")
         channels = np.asarray(ebounds.data["CHANNEL"], dtype=int)
-        energy_min, energy_max = ebounds.data["E_MIN"], ebounds.data["E_MAX"]
-        # Compare bounds at RMF precision so channels touching the edge from
-        # outside are excluded and a matching FITS float edge is retained.
-        in_band = ((energy_min >= np.asarray(band[0], dtype=energy_min.dtype))
-                   & (energy_max <= np.asarray(band[1], dtype=energy_max.dtype)))
-    if not len(channels) or not (np.diff(channels) > 0).all() or not in_band.any():
-        raise ValueError("Invalid RMF channel grid or empty energy band")
+        in_band = channel_mask_for_band(ebounds, band, rule=rule)
+        channel_range = tuple(map(int, channels[in_band][[0, -1]]))
     scaling = [_reference_pha(paths[f"{role}_pha"], region, channels) for role, region in zip(roles, events)]
     for region in events:
         if not np.isin(region.pi, channels).all():
@@ -248,16 +248,19 @@ def _run_events(config, target, base, output):
     alpha = scaling[0][0] / scaling[1][0]
 
     output.mkdir(parents=True, exist_ok=False)
-    rmf = Path(shutil.copy2(paths["rmf"], output / "response.rmf"))
-    arf = Path(shutil.copy2(paths["arf"], output / "effective_area.arf"))
+    shutil.copy2(paths["rmf"], output / "response.rmf")
+    shutil.copy2(paths["arf"], output / "effective_area.arf")
     report_path = output / "event_result.json"
     report = {
         "target": target.get("name"), "status": "partial", "instrument": actual_instrument,
         "obsid": header.get("OBS_ID"), "detector": header.get("DETNAM"), "paths": paths,
         "trigger_time_utc": trigger.utc.isot if trigger is not None else None,
         "time_basis": basis, "output_time_scale": "TT", "trigger_met_s": trigger_met,
-        "energy_band_keV": band, "group_min": group_min, "nh_1e22": nh,
-        "energy_channel_rule": "RMF EBOUNDS fully contained in band at stored precision",
+        "energy_band_keV": band, "flux_band_keV": flux_band, "group_min": group_min, "nh_1e22": nh,
+        "group_target_bins": target_bins,
+        "channel_rule": rule, "group_channel_range": channel_range,
+        "energy_channel_rule": ("RMF EBOUNDS fully contained in band at stored precision" if rule == "contained"
+                                else "RMF EBOUNDS with positive overlap at stored precision"),
         "fit_grouping_order": "mask band before minimum-count grouping",
         "grouping_tool": "ftgrouppha" if nh is not None else None,
         "redshift": target.get("redshift"), "alpha": alpha, "backscal_source": "matching region reference PHA",
@@ -325,19 +328,25 @@ def _run_events(config, target, base, output):
 
 def _fit_event_segments(report, output, product_root, cache_root=None):
     from .daily_fit import fit_daily_models
+    from jinwu.integrations.heasoft_grouping import mask_grouping_input
     from jinwu.spectral.spectrum_prep import prepare_spectra
 
     band = tuple(report["energy_band_keV"])
     rmf, arf = product_root / "response.rmf", product_root / "effective_area.arf"
-    with fits.open(rmf) as hdus:
-        ebounds = hdus["EBOUNDS"].data
-        energy_min, energy_max = ebounds["E_MIN"], ebounds["E_MAX"]
-        in_band = ((energy_min >= np.asarray(band[0], dtype=energy_min.dtype))
-                   & (energy_max <= np.asarray(band[1], dtype=energy_max.dtype)))
-        channels = np.asarray(ebounds["CHANNEL"], dtype=int)
+    rule = report.get("channel_rule", "contained")
+    if "group_channel_range" in report:
+        channel_range = tuple(report["group_channel_range"])
+    else:
+        # Older event products recorded the energy band alone.
+        with fits.open(rmf) as hdus:
+            ebounds = hdus["EBOUNDS"]
+            channels = ebounds.data["CHANNEL"][channel_mask_for_band(ebounds, band, rule=rule)]
+            channel_range = (int(channels[0]), int(channels[-1]))
     actual_instrument = report["instrument"]
     kind = "FXT" if actual_instrument in {"FXT", "FXTA", "FXTB"} else actual_instrument
     group_min, nh = report["group_min"], report["nh_1e22"]
+    policy = SpectrumConfig(group_min_counts=group_min, group_target_bins=report.get("group_target_bins"),
+                            group_channel_range=channel_range, channel_rule=rule, fit_energy_range_keV=band)
     redshift = report["absorption"]["additional_absorber_redshift"]
     models, reference_model, selection_metric = (
         report["fit_candidates"], report["fit_reference_model"], report["fit_selection_metric"],
@@ -355,23 +364,19 @@ def _fit_event_segments(report, output, product_root, cache_root=None):
         def group(prepared_dir):
             prepared_dir.mkdir(parents=True, exist_ok=True)
             fit_source = prepared_dir / "fit_source.pha"
-            with fits.open(row["source_pha"]) as hdus:
-                quality = hdus["SPECTRUM"].data["QUALITY"]
-                quality[~in_band & (quality == 0)] = 5
-                hdus.writeto(fit_source, checksum=True)
+            mask_grouping_input(row["source_pha"], fit_source, channel_range, background=row["background_pha"])
             bundle = SpectrumBundle(
                 product(fit_source, "source_pha"), product(Path(row["background_pha"]), "background_pha"),
                 product(arf, "arf"), product(rmf, "rmf"), None, report["obsid"],
-                source_id=name,
+                source_id=name, spectrum_config=policy,
             )
             manifest = Manifest(prepared_dir, "EP", kind, "explicit", bundles=[bundle])
-            prepared = prepare_spectra(
-                manifest, outdir=prepared_dir / "prepared", group_min=group_min,
-                group_channel_range=tuple(map(int, channels[in_band][[0, -1]])), fit_energy_range_keV=band,
-            )
+            prepared = prepare_spectra(manifest, outdir=prepared_dir / "prepared")
             if not prepared.ready:
                 raise RuntimeError("; ".join(prepared.diagnostics))
-            return prepared.spectra[0]
+            spectrum = prepared.spectra[0]
+            spectrum.channel_rule = rule
+            return spectrum
 
         try:
             fit_options = {}
@@ -391,16 +396,18 @@ def _fit_event_segments(report, output, product_root, cache_root=None):
                 grouped = run_product_stage(
                     grouping_directory, inputs=[Path(row["source_pha"]), Path(row["background_pha"]), arf, rmf],
                     code=(Path(__file__), module_source_path(prepare_spectra)),
-                    settings={"band": band, "group_min": group_min}, report_name="spectrum.json", operation=operation,
+                    settings={"spectrum": policy},
+                    report_name="spectrum.json", operation=operation,
                 )
                 spectrum = prepared_spectrum(json.loads(grouped.read_text()))
                 fit_options["candidate_fitter"] = candidate_fitter(cache_root / "wxt_event_candidates")
             row["fit_source_pha"] = spectrum.source_pha
+            row.update(group_min=spectrum.group_min, grouped_bins=spectrum.grouped_bins)
             comparison = fit_daily_models(
                 spectrum, outdir=directory / "fit",
                 galactic_nh_1e22=nh, redshift=redshift, models=models,
                 reference_model=reference_model, selection_metric=selection_metric,
-                flux_band_keV=band, plot_required=True,
+                flux_band_keV=tuple(report["flux_band_keV"]), plot_required=True,
                 srcname=report["target"], instname=f"{actual_instrument} {name}", **fit_options,
             )
         except (ImportError, KeyError, OSError, RuntimeError, ValueError) as exc:
@@ -440,6 +447,9 @@ def refit_event_products(extracted_report, output, config, target, *, cache_root
     )
     report.update(
         status="partial", grouping_tool="ftgrouppha", redshift=target.get("redshift"), nh_1e22=nh,
+        group_min=config.get("group_min", report["group_min"]),
+        group_target_bins=config.get("group_target_bins", None if "group_min" in config else report.get("group_target_bins")),
+        flux_band_keV=_validate_energy_band(config.get("flux_band_keV", report["energy_band_keV"])),
         fit_candidates=models, fit_reference_model=reference_model, fit_selection_metric=selection_metric,
         fit_statistic="W-stat (XSPEC cstat with Poisson background)", extraction_report=str(original),
         absorption={

@@ -61,6 +61,87 @@ which case it freezes the model's initial column rather than estimating one.
     print(comparison.adopted_key, comparison.adopted_reason)
     print(comparison.to_dict()["ranking"])
 
+.. _spectral-channel-selection:
+
+按仪器选道
+~~~~~~~~~~
+
+先配置仪器，再执行 ``scan(..., config=cfg)``。每份谱都保存扫描时的谱设置。
+联合拟合时分别扫描各仪器，直接把多个 Catalog 交给 ``fit``。单台仪器可以在
+``prepare_spectra``、``fit`` 或 ``run_bxa_pipeline`` 传入 ``config`` 覆盖扫描设置。
+
+.. code-block:: python
+
+    from dataclasses import replace
+    from jinwu.instruments import instrument, scan
+    from jinwu.spectral.fit import fit
+
+    wxt = instrument("WXT")
+    fxt = instrument("FXT")
+    fxt.spectrum = replace(fxt.spectrum, group_channel_range="fit", channel_rule="overlap")
+    w = scan("data/wxt", config=wxt).select_source("s1")
+    f = scan("data/fxt", config=fxt)
+    result = fit(w, f, prepare_outdir="work/pha", outdir="work/fit",
+                 shared_absorption_only=True, flux_band_keV=(0.5, 4.0))
+
+``cfg.spectrum.group_channel_range`` 决定如何准备待分组的 Type I 谱。
+
+* ``"fit"`` 根据当前响应的 ``EBOUNDS`` 在分组前选道。
+  ``channel_rule="contained"`` 要求两端都落在拟合范围内。
+  ``"overlap"`` 接受有正长度交集的道，仅在端点相接的道不入选。
+  要求响应能量列标明 keV，读入时按各列的存储精度比较。
+* ``(lo, hi)`` 指定含两端的原始 ``CHANNEL`` 号，只适用于已核对过的通道网格。
+* 配置中的 ``None`` 保留全道分组、由 XSPEC 按能量筛选的流程。
+  调用 ``prepare_spectra`` 时省略此参数会继承仪器设置。
+
+WXT、FXT 和 GRM 默认先按 ``"fit"`` 和 ``"contained"`` 限道，再分组。
+WXT 在 0.5–4.0 keV 以每份谱 20 组为目标。FXT 在 0.3–10 keV
+以每模块 50–100 组为目标。GRM 在 30–5000 keV 仍采用每组至少 5 个计数。
+上例显式选择了 FXT 的部分交叠规则。复现旧版全道分组时，在扫描前设置
+``cfg.spectrum = replace(cfg.spectrum, group_channel_range=None)``。
+
+分组前在临时谱中保留源和背景的原始坏道，把带外好道标为 ``QUALITY=5``，
+再对连续好道逐段分组。动态模式用带内原始 ON 计数搜索整数门槛，
+取实际组数最接近目标区间中点的方案。每段尾部并回本段的最后一组，
+孤立的短段单独保留。实际可分组数受计数、能道和原生坏道限制。
+固定模式保留 ``ftgrouppha`` 给不足门槛尾道的 ``QUALITY=2``。
+切勿跨不同数据分组直接比较 W、AIC 或 BIC 来决定模型优劣。
+
+.. code-block:: python
+
+    # 在扫描前替换仪器预设。固定模式也可在 prepare_spectra 时传 group_min。
+    wxt.spectrum = replace(wxt.spectrum, group_target_bins=(20, 20))
+    fxt.spectrum = replace(fxt.spectrum, group_target_bins=(50, 100))
+    fixed = replace(fxt.spectrum, group_target_bins=None, group_min_counts=3)
+
+动态模式以 ``group_target_bins`` 为准。``group_min_counts`` 是固定模式的门槛。
+每份动态谱的 ``group_min`` 是最终选定的整数，``grouped_bins`` 是预计进入
+XSPEC 的实际组数。分组时核实 HEASoft 输出，装谱后再核实 ``ignore bad`` 后的组数。
+若使用全道旧模式，目标组数自动停用。
+
+PHA 的 ``CHANNEL`` 对应 RMF 的 ``EBOUNDS.CHANNEL``。ARF 逐行对应
+RMF 的 ``MATRIX.ENERG_LO/HI`` 入射能量网格，两个网格长度可以不同。
+只在测量通道上筛选，保留完整响应参与前向折叠。
+参见 `OGIP CAL/GEN/92-002 <https://heasarc.gsfc.nasa.gov/docs/heasarc/caldb/docs/memos/cal_gen_92_002/cal_gen_92_002.html>`_。
+GRM 转换谱若缺少 ``EBOUNDS`` 能量单位，请先与原始响应核对道号和能量边界，
+确认后在副本中补全单位。程序不会静默退回全道分组。
+GBM 原生流程见 :doc:`fermi_gbm`，保留上游分组的成品谱见 :doc:`gecam`。
+
+``fit`` 的 ``emin`` 和 ``emax``、逐谱 ``energy_ranges``，以及
+``run_bxa_pipeline`` 的同名 ``backend_kwargs`` 都在分组前解析。
+逐谱映射与全局上下限互斥，键与拟合输出一致，例如 ``"06800001128:FXTA"``。
+``flux_band_keV`` 单独指定观测者系通量积分范围。
+对 JinWu 已按能段分组的谱，MLE 和 BXA 修改拟合能段后会从原始 PHA
+重新准备独立的 ``regrouped-*`` 目录，保留显式指定的原始道限制。
+外部自行分组的成品只能按整个谱组筛选，改变能段边界时应从原生谱重新制备。
+XSPEC 的 `ignore <https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/XSignore.html>`_
+与 `notice <https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/node101.html>`_
+用整数指定当前数据的通道索引，用实数指定能量或波长。原始 PI、分组后
+的索引和能量边界不能互换。
+``input_files`` 记录选道范围与规则，``noticed_energy_ranges`` 和
+``noticed_group_counts`` 记录 XSPEC 实际采用的范围和组数。
+坏道和不满足最小计数要求的尾组可能让实际范围变窄。
+
 结果文字与模型比较
 ~~~~~~~~~~~~~~~~~~
 

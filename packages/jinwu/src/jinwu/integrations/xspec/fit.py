@@ -30,6 +30,7 @@ from .results import (
     _prepared_error_parameters,
     _prepared_poisson_flags,
     _profile_error_metadata,
+    _record_energy_coverage,
     _record_spectrum_statistics,
     _xspec_fit_dof,
     _xspec_fit_value,
@@ -360,6 +361,9 @@ def fit_prepared(
     xspec = _require_xspec()
     output = Path(outdir).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
+    from jinwu.spectral.spectrum_prep import regroup_for_fit
+
+    prepared_spectra = regroup_for_fit(prepared_spectra, fit_ranges, output)
     warnings_list: list[str] = []
     xspec.AllChains.clear()
     xspec.AllData.clear()
@@ -581,17 +585,7 @@ def fit_prepared(
             {"emin_keV": grid_lo, "emax_keV": grid_hi, "nbins": grid_bins, "spacing": "log"}
             if model_energy_grid is not None else None
         )
-        noticed_ranges = {}
-        for key, spectrum in zip(spectrum_keys, xspec_spectra):
-            channels = getattr(spectrum, "energies", ())
-            if len(channels):
-                noticed_ranges[key] = {"emin": min(lo for lo, _ in channels), "emax": max(hi for _, hi in channels)}
-        results["noticed_energy_ranges"] = noticed_ranges
-        if has_cflux and flux_band_keV is not None:
-            results["cflux_extrapolated_spectra"] = [
-                key for key, limits in noticed_ranges.items()
-                if flux_band_keV[0] < limits["emin"] or flux_band_keV[1] > limits["emax"]
-            ]
+        _record_energy_coverage(results, xspec_spectra, spectrum_keys, flux_band_keV if has_cflux else None)
         if joint_normalization == "cross_calibration":
             results["calibration_reference_spectrum"] = first_key
             results["flux_abs"]["definition"] = "absorption and reference calibration factor included"

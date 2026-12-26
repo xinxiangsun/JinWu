@@ -128,7 +128,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 
 | `snr` / `li_ma_snr` | `jinwu.statistics.significance` | 明确单位与背景统计的五种计数显著性；冻结 gv_significance 源码、PP 系统误差与 PG 背景拟合误差；已泛化到 jinwu：是 |
 
-| `_duration_fixed_edges` / `_duration_event_blocks` / `_duration_plateau` / `_duration_koshut` | `packages/jinwu/src/jinwu/timing/timescale.py` | 严格定界分箱、已知观测区间事件 BB、累计平台散布、Koshut Eq8–16 与 ON/OFF 方差扩展（内部秒/计数接口） | 是 |
+| `_duration_fixed_edges` / `_duration_event_blocks` / `_duration_plateau` / `_duration_koshut` | `jinwu.timing.duration_inputs` / `jinwu.timing.timescale` / `jinwu.timing.duration_quantiles` | 严格定界分箱、已知观测区间事件 BB、累计平台散布、Koshut Eq8–16 与 ON/OFF 方差扩展（内部秒/计数接口） | 是 |
 | `_duration_reference_boundary_options` / `_duration_reference_edges` | `packages/jinwu/src/jinwu/timing/timescale.py` | 显式秒参数复用参考WXT移边、孤立事件补边和最终snap规则；不读隐式配置文件，供名义及每次MC定窗使用 | 是 |
 | `generate_api_pages` | `docs/_ext/jinwu_docs.py` | 从五包源码 AST 生成规范模块 API、导航与排除清单；供本地和 RTD 构建复用 | 否（文档构建工具） |
 | `normalize_docstrings` / `separate_docstring_blocks` | `docs/_ext/jinwu_docs.py` | 构建时统一中英文 NumPy/RST 文档格式、保留代码块并修复块边界；不改分析源码 | 否（Sphinx 文档工具） |
@@ -144,7 +144,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `screen_cosmic_ray_frames` | `packages/jinwu-ep/src/jinwu/ep/wxt/cosmic_rays.py` | CMOSFRAM 唯一匹配、逐帧诊断，以及人工确认后整帧排除并同步 GTI/有效曝光 | 是 |
 | `rapid_xmm_upper_limit` / `estimate_upper_limit(observed_method via config)` | `packages/jinwu/src/jinwu/spectral/upperlimit.py` | 固定背景、非负源计数均匀先验的 RapidXMM 后验上限；可选汇总孔径计数并复用响应模板换算流量 | 是 |
 | `_cflux_source_components` | `packages/jinwu/src/jinwu/integrations/xspec/prepare.py` | 共用于模型初始化与通量导出，校验吸收在外且cflux包住完整加性源谱，并定位包括自定义模型在内的norm分量 | 是 |
-| `_tte_gti_coverage` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/pipeline.py` | 复用 GTI 读取并按现有 GDT 事件拼接规则检查实际源/背景窗，返回绝对 MET 秒覆盖与缺口；供下载与窗口门禁共用 | 是 |
+| `_tte_gti_coverage` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/intervals.py` | 复用 GTI 读取并按现有 GDT 事件拼接规则检查实际源/背景窗，返回绝对 MET 秒覆盖与缺口；供下载与窗口门禁共用 | 是 |
 | `open_event` / `extract_lightcurve` / `extract_spectra` | `packages/jinwu-gecam/src/jinwu/gecam/backend.py` | GECAMTools 原生事件、带单位选择的光变与谱接口 | 是 |
 | `GECAMPipeline` | `packages/jinwu-gecam/src/jinwu/gecam/pipeline.py` | 事件检查、原生光变与谱提取、成品分析、报告和阶段恢复。提供完整响应时运行共享谱拟合 | 是 |
 | `SourceAnalysisPipeline` / `SourceAnalysisInput` / `SourceAnalysisConfig` / `SpectralObservation` / `LightcurveProduct` | `packages/jinwu/src/jinwu/workflows/source_analysis.py` | 按显式同源时窗编排逐历元或同历元联合谱拟合、统一 UTC 光变与可选 Gaussian 时域拟合、共同观测者系通量及恢复指纹 | 是 |
@@ -270,4 +270,39 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `render_duration_summary` / `render_lightcurve_fit` | `jinwu.reporting.timing` | 汇报时标边界与未解误差、光变拟合参数与统计量 | 是 |
 | `query_desi_dr11` / `match_desi_dr11` / `HostGalaxyFinder.query_desi_dr11` | `jinwu.localization.catalogs` / `jinwu.localization.host` | 在线或本地做 DR11 光学交叉匹配，保留形态、质量标记、测光及红移来源 | 是 |
 | `dr11_cutout_request` / `dr11_rgb` | `jinwu.localization.catalogs` | 生成 Legacy Viewer 切图参数并读取带天球 WCS 和覆盖掩码的 DR11 grz 彩图 | 是 |
-| `_write_gbm_spectrum`（内部） | `jinwu.fermi.gbm.pipeline` | 为 `extract_gbm_spectral_products` 统一写出 GDT 2.1 和 2.2 的源谱、背景谱和候选背景谱，保留计数误差和 GTI | 是 |
+| `_write_gbm_spectrum`（内部） | `jinwu.fermi.gbm.extraction` | 为 `extract_gbm_spectral_products` 统一写出 GDT 2.1 和 2.2 的源谱、背景谱和候选背景谱，保留计数误差和 GTI | 是 |
+| `flux_point_from_fit` / `passes_detection_threshold` | `packages/jinwu/src/jinwu/workflows/flux.py` | 从 MLE 或 BXA 最大似然点构造带能段校验的通量测量，按单独的有符号局部显著性判断是否超过阈值 | 是 |
+| `WXTPointingInput.external_regions` / `discover_wxt_files` | `packages/jinwu-ep/src/jinwu/ep/wxt/observation.py` | 统一用户区域文件解析及 WXT 指向观测产品选择，供流水线与 EPTA 缓存使用 | 是 |
+| `measure_region_exposure` / `prepare_regions` / `exposure_diagnostics` | `jinwu.ep.wxt.exposure` / `jinwu.ep.wxt.regions` | 核对源区与响应、ARM 排除及有效曝光，计算源背景曝光图积分比 | 是 |
+| `build_wxt_spectrum_manifest` / `merge_bayesian_blocks_for_spectra` / `native_spectrum` | `packages/jinwu-ep/src/jinwu/ep/wxt/spectra.py` | 组织 WXT 谱产品、按 GTI 合并时段并校验原生谱计数与响应 | 是 |
+| `_record_energy_coverage`（内部） | `packages/jinwu/src/jinwu/integrations/xspec/results.py` | 在 MLE 和 BXA 中按 XSPEC 实际使用的谱组能量边界标记 cflux 外推 | 是 |
+| `channel_mask_for_band` | `packages/jinwu/src/jinwu/ogip/channels.py` | 校验 RMF/RSP EBOUNDS 并按完整包含或正交叠选择探测器道 | 是 |
+| `mask_grouping_input` | `packages/jinwu/src/jinwu/integrations/heasoft_grouping.py` | 合并源谱和背景谱坏道，在临时 PHA 标记带外道并返回连续好道段 | 是 |
+| `fit_count_audit` | `packages/jinwu-ep/src/jinwu/ep/wxt/fitting.py` | 核对 WXT 逐段原始与实际拟合 ON/OFF，区分质量标记和能段筛选 | 是 |
+| `measure_duration` / `write_lightcurves` / `finalize_intervals` | `jinwu.ep.wxt.timing` / `lightcurves` / `spectra` | 处理 WXT 时标、光变时间轴和 T100、T90 谱与事件的计数一致性 | 是 |
+| `stage_source_hashes` / `InstrumentPipeline.implementation_hashes` | `jinwu.workflows.dependencies` / `jinwu.workflows.pipeline` | 分开跟踪共享代码与阶段函数，缺少明确分界时使用全文件指纹 | 是 |
+| `gbm_stage_sources` / `require_response_coverage` | `jinwu.fermi.gbm.dependencies` / `jinwu.fermi.gbm.product_times` | 共用 GBM 连续与成品谱的缓存依赖声明、绝对 MET 响应覆盖验证 | 是 |
+| `write_spectra` / `write_lightcurves` / `write_report` | `jinwu.fermi.gbm.extraction` / `lightcurves` / `report` | 按职责生成 GBM 探测器谱、光变及带复核标记的汇总 | 是 |
+| `energy_channel_mask` | `packages/jinwu/src/jinwu/ogip/channels.py` | 按存储精度比较能道或原生谱组的两端与目标能段 | 是 |
+| `InstrumentConfig.spectrum_for_detector` | `packages/jinwu/src/jinwu/instruments/config.py` | 按仪器和探测器确定拟合能段与选道设置 | 是 |
+| `tte_channel_range` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/tte.py` | 取得 GBM 光变与谱共用的连续 GDT 道号范围 | 是 |
+| `observation_spectrum` | `packages/jinwu-ep/src/jinwu/ep/daily_common.py` | 在各 EP 仪器预设上合并观测配置和分组要求 | 是 |
+| `check_larry_spectrum` | `packages/jinwu-ep/src/jinwu/ep/daily_products.py` | 核对 Larry 归档光变定标的固定能段和分组方式 | 是 |
+| `minimum_for_target_bins` | `packages/jinwu/src/jinwu/ogip/binning.py` | 在带内连续好道上按目标组数选择整数 ON 计数门槛 | 是 |
+| `validate_arf_grid` | `packages/jinwu/src/jinwu/ogip/validation.py` | 核对 ARF 与 RMF 入射网格及有效面积 | 是 |
+| `regroup_for_fit` | `packages/jinwu/src/jinwu/spectral/spectrum_prep.py` | MLE 和 BXA 改变拟合能段时，从原始 PHA 选择能道并重新分组 | 是 |
+| `event_pi_ranges` | `packages/jinwu-ep/src/jinwu/ep/wxt/spectra.py` | 依据 EBOUNDS 解析和检查 WXT 事件 PI 范围及软硬段分割 | 是 |
+| `PreparedOnOffMarginalLikelihood.source_mixture` | `packages/jinwu/src/jinwu/statistics/model_comparison.py` | 在平坦源先验下得到源期望计数的 Gamma 混合后验 | 是 |
+| `hardness_ratio` / `hardness_curve` | `packages/jinwu/src/jinwu/timing/hardness.py` | 两个互斥能段的低计数贝叶斯硬度比和等尾可信区间 | 是 |
+| `write_hardness` | `packages/jinwu-ep/src/jinwu/ep/wxt/hardness.py` | 核对 WXT 分段计数，输出固定箱、时间块和 T90/T100 硬度 | 是 |
+| `read_gti` / `read_gti_with_header` | `packages/jinwu/src/jinwu/io/gti.py` | 读取带绝对历元的 FITS GTI 和继承的时间头，保留 coordination 入口 | 是 |
+| `intersect_gti` | `packages/jinwu/src/jinwu/gti.py` | 在同一秒制时间轴求多份 GTI 交集 | 是 |
+| `common_gti_coverage` / `SourceAnalysisPipeline.common_exposure` | `jinwu.workflows.joint_gti` / `jinwu.workflows.source_analysis` | 检查共同 GTI、空洞与各成员覆盖比例 | 是 |
+| `posterior_predictive_counts` / `bxa_predictive` | `jinwu.spectral.predictive` / `jinwu.integrations.xspec.predictive` | 在各响应折叠后模拟计数和诊断条件预测偏差 | 是 |
+| `plot_count_predictions` | `packages/jinwu/src/jinwu/plotting/predictive.py` | 绘制逐组模拟区间、标准化残差和累计 Q–Q 图 | 是 |
+| `InstrumentPipeline.plan` | `packages/jinwu/src/jinwu/workflows/pipeline.py` | 按实际缓存校验规则预览阶段动作与原因 | 是 |
+| `spectral_lags` / `SpectralLagResult` | `packages/jinwu/src/jinwu/timing/lags.py` | 根据多能段原始 ON/OFF 计数求观测者系互相关时滞，保留峰位模拟与质量诊断 | 是 |
+| `event_windows` / `resolve_bands` / `count_windows` | `packages/jinwu/src/jinwu/timing/lag_events.py` | 统一时滞分析的半开时间窗、GTI 核验及完整带内道计数 | 是 |
+| `wxt_spectral_lags` | `packages/jinwu-ep/src/jinwu/ep/wxt/lags.py` | 复用 WXT 指向流水线源区和背景区事件测量能段间时滞 | 是 |
+| `gbm_spectral_lags` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/lags.py` | 按 GBM 触发 TTE 的各道死时间和控制时间窗测量多能段时滞 | 是 |
+| `plot_spectral_lags` / `plot_lag_energy` | `packages/jinwu/src/jinwu/plotting/lags.py` | 绘制净光变、互相关与模拟峰分布以及时滞和能量的关系 | 是 |

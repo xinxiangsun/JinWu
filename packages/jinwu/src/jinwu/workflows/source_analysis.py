@@ -22,6 +22,7 @@ from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, Pipeline
 from jinwu.utils.provenance import jsonable, write_json
 from jinwu.spectral.spectrum_prep import PreparedSpectrum
 from jinwu.time import Time
+from .joint_gti import common_gti_coverage
 
 __all__ = [
     "SpectralObservation", "LightcurveProduct", "SourceAnalysisInput",
@@ -46,6 +47,8 @@ class SpectralObservation:
     statistic: str
     epoch: str
     target_id: str | None = None
+    gti_path: str | Path | None = field(default=None, kw_only=True)
+    gti_time_format: str | None = field(default=None, kw_only=True)
 
 
 @dataclass(frozen=True)
@@ -93,6 +96,7 @@ class SourceAnalysisConfig:
     flux_band_keV: tuple[float, float] = (0.5, 4.0)
     joint_normalization: str = "tied"
     simultaneity_tolerance_s: float = 0.001
+    min_common_fraction: float | None = field(default=None, kw_only=True)
     fit_options: dict = field(default_factory=dict)
     lightcurve_model: str | None = None
     lightcurve_fit_options: dict = field(default_factory=dict)
@@ -121,6 +125,8 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
     def stage_input_dependencies(self, stage):
         paths = [self._path(item.path) for item in self.input.lightcurves]
         for item in self.input.spectra:
+            if item.gti_path is not None:
+                paths.append(self._path(item.gti_path))
             paths.extend(self._path(getattr(item.spectrum, name))
                          for name in _SPECTRUM_PATHS if getattr(item.spectrum, name) is not None)
         if self.input.spectra and self.config.fit.enabled and "apec" in self.config.fit.model_name.lower():
@@ -134,7 +140,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
 
         root = Path(time.__file__).parent
         return tuple(root / name for name in (
-            "workflows/source_analysis.py", "workflows/pipeline.py", "workflows/products.py",
+            "workflows/source_analysis.py", "workflows/pipeline.py", "workflows/flux.py",
             "spectral/fit.py", "spectral/spectrum_prep.py", "integrations/xspec/session.py",
             "timing/temporal_fit.py", "plotting/plot.py", "plotting/plotstyle.py",
             "plotting/plotpanel.py", "settings.py", "instruments/config.py", "time.py",
@@ -172,13 +178,16 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
         return Time(value, scale="utc")
 
     def validate_input(self):
-        from jinwu.integrations.xspec.prepare import _prepared_spectrum_key
+        from jinwu.spectral.parameters import _prepared_spectrum_key
         if not self.input.target_id.strip():
             raise ValueError("target_id must identify one source")
         if not self.input.spectra and not self.input.lightcurves:
             raise ValueError("Supply spectra or lightcurves for this source")
         self._utc(self.input.reference_utc, "reference_utc")
         c = self.config
+        fraction = c.min_common_fraction
+        if fraction is not None and (isinstance(fraction, bool) or not 0 <= fraction <= 1):
+            raise ValueError("min_common_fraction must be in [0, 1] or None")
         if self.input.spectra and c.fit.enabled and (c.fit.method != "mle" or c.fit.backend != "xspec"):
             raise ValueError("SourceAnalysis currently supports the XSPEC MLE backend")
         if c.joint_normalization not in {"independent", "tied", "cross_calibration"}:
@@ -280,9 +289,54 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                 raise ValueError("Lightcurve exposure must be finite and between zero and the bin width")
         return start, stop, values, errors, unit, offset, metadata, exposure
 
+    def common_exposure(self) -> dict:
+        """Return joint GTI windows, durations and fractions without fitting.
+
+        Times are elapsed seconds from input.reference_utc. Fractions refer
+        to good time, before dead time or effective-area corrections. A
+        missing GTI leaves the comparison unverified. Supply min_common_fraction
+        to require known overlap for every joint member before fitting.
+        """
+        from jinwu.spectral.parameters import _prepared_spectrum_key
+
+        epochs = {}
+        origin = Time(self.input.reference_utc, scale="utc")
+        for item in self.input.spectra:
+            members = epochs.setdefault(item.epoch, {})
+            key = _prepared_spectrum_key(item.spectrum)
+            if key in members:
+                raise ValueError(f"Duplicate spectrum {key} in {item.epoch}")
+            members[key] = item
+        reports = {}
+        for epoch, members in epochs.items():
+            if len(members) < 2:
+                continue
+            report = common_gti_coverage(
+                {k: self._path(s.gti_path or s.spectrum.grouped_pha) for k, s in members.items()},
+                reference_utc=self.input.reference_utc,
+                windows_s={k: ((Time(s.start_utc, scale="utc") - origin).sec,
+                               (Time(s.stop_utc, scale="utc") - origin).sec) for k, s in members.items()},
+                time_formats={k: s.gti_time_format for k, s in members.items() if s.gti_time_format},
+                tolerance_s=max(1e-7, self.config.simultaneity_tolerance_s),
+            )
+            for key, item in members.items():
+                if item.gti_path is not None and report["members"][key]["status"] == "missing":
+                    raise ValueError(f"No GTI table in {item.gti_path}")
+            reports[epoch] = report
+        return reports
+
     def execute_stage(self, stage, context):
         if stage.name == "validate":
+            overlap = self.common_exposure()
+            minimum = self.config.min_common_fraction
+            if minimum is not None:
+                for epoch, report in overlap.items():
+                    for key, member in report["members"].items():
+                        fraction = member["coverage"]
+                        if fraction is None or fraction + 1e-7 / member["gti_s"] < minimum:
+                            raise ValueError(f"{epoch}/{key}: common GTI fraction {fraction} fails minimum {minimum}")
             return StageResult(data={"target_id": self.input.target_id, "reference_utc": self.input.reference_utc,
+                                     "joint_gti": overlap,
                                      "spectra": len(self.input.spectra), "lightcurves": len(self.input.lightcurves),
                                      "runtime_versions": self._runtime})
         if stage.name == "report":
@@ -297,7 +351,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
 
     def _fit(self, output):
         from jinwu.spectral.fit import fit_spectral
-        from jinwu.integrations.xspec.prepare import _prepared_spectrum_key
+        from jinwu.spectral.parameters import _prepared_spectrum_key
         if not self.config.fit.enabled or not self.input.spectra:
             reason = "disabled" if not self.config.fit.enabled else "no_spectra"
             return StageResult(data={"status": reason, "fit_performed": False, "epochs": []})
@@ -345,7 +399,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
             apply_style, fit_panel_aspect, get_style, place_legend, resolve_layout, save_figure,
             series_style, set_log_axis, set_plot_title,
         )
-        from jinwu.workflows.products import FluxPoint, plot_flux_points
+        from jinwu.workflows.flux import FluxPoint, plot_flux_points
         from jinwu.timing.temporal_fit import fit_binned_lightcurve, save_binned_lightcurve_fit
 
         apply_style()
@@ -442,7 +496,7 @@ class SourceAnalysisPipeline(InstrumentPipeline[SourceAnalysisInput, dict]):
                         error_low=row["error_lo"] if has_interval else None,
                         error_high=row["error_hi"] if has_interval else None,
                         energy_min_keV=row["band_keV"][0], energy_max_keV=row["band_keV"][1],
-                        kind="spectral_fit", is_detection=True,
+                        kind="spectral_fit", is_detection=False, is_upper_limit=False,
                     )
                     plot_flux_points(
                         [point], ax=ax, fmt=style["marker"], color=style["color"],

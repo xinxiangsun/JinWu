@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-import math
+from dataclasses import dataclass, field, replace
 from numbers import Integral
 from pathlib import Path
 import shutil
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, mkdtemp
+from typing import Literal, Mapping
 
-from jinwu.instruments.config import InstrumentConfig, instrument
+from jinwu.instruments.config import InstrumentConfig, _instrument_class, instrument
 from jinwu.instruments import Catalog, Manifest, SpectrumBundle
 from jinwu.integrations.heasoft_grouping import ftgrouppha
+from jinwu.ogip.channels import CHANNEL_RULES, ChannelRule, channel_mask_for_band
+from jinwu.settings import SpectrumConfig
+from jinwu.spectral.parameters import _prepared_spectrum_key, _validate_energy_band
 
 __all__ = [
     "PreparedSpectrum",
@@ -46,6 +49,11 @@ class PreparedSpectrum:
     status: str = "ready"
     spectrum_key: str | None = None
     rsp: Path | None = field(default=None, kw_only=True)
+    group_channel_range: tuple[int, int] | None = field(default=None, kw_only=True)
+    channel_rule: ChannelRule | None = field(default=None, kw_only=True)
+    group_target_bins: tuple[int, int] | None = field(default=None, kw_only=True)
+    grouped_bins: int | None = field(default=None, kw_only=True)
+    manual_channel_range: tuple[int, int] | None = field(default=None, kw_only=True)
 
     @property
     def ready(self) -> bool:
@@ -237,41 +245,59 @@ def _fit_response_kind(path: Path, *, has_arf: bool) -> str:
     return kind
 
 
+def _grouping_settings(
+    bundle: SpectrumBundle,
+    instrument_name: str,
+    config: InstrumentConfig | None,
+    *,
+    group_min: int | None,
+    group_channel_range: tuple[int, int] | Literal["fit"] | None,
+    fit_band: tuple[float | None, float | None] | None,
+) -> SpectrumConfig:
+    """Resolve scan defaults and fit overrides before touching a PHA."""
+    if config is not None:
+        policy = config.spectrum_for_detector(bundle.detector)
+    elif bundle.spectrum_config is not None:
+        policy = bundle.spectrum_config
+    elif group_min is not None and fit_band is not None and None not in fit_band:
+        # An explicitly calibrated detector may have no zero-argument preset.
+        factory = _instrument_class(instrument_name)
+        policy = factory.default_spectrum if factory else SpectrumConfig()
+    else:
+        policy = instrument(instrument_name).spectrum_for_detector(bundle.detector)
+
+    lo, hi = policy.fit_energy_range_keV or (None, None)
+    if fit_band is not None:
+        lo = lo if fit_band[0] is None else fit_band[0]
+        hi = hi if fit_band[1] is None else fit_band[1]
+    if lo is None or hi is None:
+        raise ValueError(f"{instrument_name} requires a calibrated fit band")
+    return replace(
+        policy, fit_energy_range_keV=(lo, hi),
+        group_min_counts=policy.group_min_counts if group_min is None else group_min,
+        group_target_bins=policy.group_target_bins if group_min is None else None,
+        group_channel_range=policy.group_channel_range if group_channel_range is None else group_channel_range,
+    )
+
+
 def _prepared_from_bundle(
     bundle: SpectrumBundle,
     *,
     instrument_name: str,
+    policy: SpectrumConfig,
     outdir: Path,
-    group_min: int | None,
-    group_channel_range: tuple[int, int] | None,
-    fit_energy_range_keV: tuple[float, float] | None,
     overwrite: bool,
-    config: InstrumentConfig | None = None,
+    timeout: float | None,
 ) -> PreparedSpectrum:
-    """Group one scanned PHA with its applicable instrument defaults."""
-    from astropy.io import fits
-    import numpy as np
-    from jinwu.io import read_arf, read_pha, read_rmf, read_rsp
-    from jinwu.ogip.validation import check_response_compatibility
-
+    """Group a single PHA using the already resolved instrument settings."""
     source = bundle.source_pha.path if bundle.source_pha else None
     background = bundle.background_pha.path if bundle.background_pha else None
     arf = bundle.arf.path if bundle.arf else None
     rmf = bundle.rmf.path if bundle.rmf else None
     rsp = bundle.rsp.path if bundle.rsp else None
     response = rsp or rmf
-    if bundle.source_pha is not None:
-        instrument_name = bundle.source_pha.instrument
-    cfg = config
-    if cfg is None and (group_min is None or fit_energy_range_keV is None):
-        cfg = instrument(instrument_name)
-    if group_min is None:
-        assert cfg is not None
-        group_min = cfg.spectrum.group_min_counts or cfg.group_min_counts or 1
-    if fit_energy_range_keV is None:
-        assert cfg is not None
-        fit_energy_range_keV = cfg.spectrum.fit_energy_range_keV or cfg.energy_range_keV
-    resolved_group_min = int(group_min)
+    group_channel_range = policy.group_channel_range
+    resolved_group_min = policy.group_min_counts
     diagnostics = list(bundle.diagnostics)
     prepared = PreparedSpectrum(
         instrument=instrument_name,
@@ -286,7 +312,9 @@ def _prepared_from_bundle(
         rmf=response,
         rsp=rsp,
         group_min=resolved_group_min,
-        energy_range_keV=fit_energy_range_keV,
+        group_target_bins=policy.group_target_bins if group_channel_range is not None else None,
+        manual_channel_range=group_channel_range if isinstance(group_channel_range, tuple) else None,
+        energy_range_keV=policy.fit_energy_range_keV,
         diagnostics=diagnostics,
     )
 
@@ -302,9 +330,47 @@ def _prepared_from_bundle(
         prepared.status = "partial"
         return prepared
 
+    if rsp is not None and rmf is not None:
+        diagnostics.append("A full RSP must be the sole response")
+        prepared.status = "failed"
+        return prepared
+    directory = _group_directory(outdir, bundle, instrument_name=instrument_name)
+    return _group_selected_pha(prepared, policy, directory, overwrite=overwrite, timeout=timeout)
+
+
+def _group_selected_pha(prepared, policy, grouped_dir, *, overwrite, timeout):
+    """Write a fresh grouped product from the native source and associated files."""
+    from astropy.io import fits
+    import numpy as np
+    from jinwu.io import read_arf, read_pha, read_rmf, read_rsp
+    from jinwu.ogip.validation import check_response_compatibility
+
+    source, background = prepared.source_pha, prepared.background_pha
+    response, arf, rsp = prepared.rmf, prepared.arf, prepared.rsp
+    diagnostics = prepared.diagnostics
+    group_channel_range = policy.group_channel_range
+    resolved_group_min = policy.group_min_counts
+    target = prepared.group_target_bins
     try:
         response_kind = _fit_response_kind(response, has_arf=arf is not None)
-        if rsp is not None and (rmf is not None or response_kind != "rsp"):
+        if group_channel_range is not None:
+            with fits.open(response, memmap=False) as hdus:
+                ebounds = hdus["EBOUNDS"]
+                selected = channel_mask_for_band(ebounds, prepared.energy_range_keV, rule=policy.channel_rule)
+                prepared.channel_rule = policy.channel_rule
+                grid = ebounds.data["CHANNEL"]
+                if group_channel_range != "fit":
+                    lo, hi = group_channel_range
+                    selected &= (grid >= lo) & (grid <= hi)
+                channels = grid[selected]
+                if not len(channels):
+                    raise ValueError("No selected channels inside the requested fit band")
+                with fits.open(source, memmap=False) as pha:
+                    if not np.array_equal(pha["SPECTRUM"].data["CHANNEL"], grid):
+                        raise ValueError("PHA CHANNEL grid does not match response EBOUNDS")
+                group_channel_range = (int(channels[0]), int(channels[-1]))
+        prepared.group_channel_range = group_channel_range
+        if rsp is not None and response_kind != "rsp":
             raise ValueError("A full RSP must supply effective area and be the sole response")
         if background is None:
             header = fits.getheader(source, "SPECTRUM")
@@ -317,19 +383,19 @@ def _prepared_from_bundle(
         prepared.status = "failed"
         return prepared
 
-    grouped_dir = _group_directory(outdir, bundle, instrument_name=instrument_name)
-    grouped_pha = grouped_dir / f"grouped_g{resolved_group_min}.pha"
+    tag = f"auto{target[0]}-{target[1]}" if target else f"g{resolved_group_min}"
+    grouped_pha = grouped_dir / f"grouped_{tag}.pha"
     if grouped_pha.exists() and not overwrite:
         raise FileExistsError(f"Prepared grouped PHA already exists: {grouped_pha}")
     grouped_dir.mkdir(parents=True, exist_ok=True)
     staged_files = _stage_ancillary_files(
         grouped_dir, background=background, arf=arf, response=response,
     )
-    timeout = config.execution.command_timeout_s if config is not None else None
     result = ftgrouppha(
         infile=source,
         outfile=grouped_pha,
         min_counts=resolved_group_min,
+        target_bins=target,
         channel_range=group_channel_range,
         rmf=staged_files["RESPFILE"],
         arf=staged_files.get("ANCRFILE", Path("NONE")),
@@ -343,6 +409,11 @@ def _prepared_from_bundle(
         prepared.status = "failed"
         return prepared
 
+    if target is not None:
+        prepared.group_min = int(result["group_min"])
+        prepared.grouped_bins = int(result["groups"])
+        if not target[0] <= prepared.grouped_bins <= target[1]:
+            diagnostics.append(f"Closest attainable bin count {prepared.grouped_bins} outside target {target}")
     output = Path(str(result.get("outfile", grouped_pha))).expanduser().resolve()
     prepared.grouped_pha = output
     try:
@@ -374,14 +445,44 @@ def _prepared_from_bundle(
     return prepared
 
 
+def regroup_for_fit(spectra, fit_ranges, output: Path) -> list[PreparedSpectrum]:
+    """Rebuild JinWu band-limited groups if a fit changes the requested keV band.
+
+    Preserve manual PI bounds, never regroup a previously grouped PHA and
+    leave externally supplied native grouping and full-grid legacy mode alone.
+    """
+    result = []
+    for spectrum in spectra:
+        band = fit_ranges[_prepared_spectrum_key(spectrum)]
+        if (getattr(spectrum, "group_channel_range", None) is None or spectrum.channel_rule is None
+                or band == tuple(spectrum.energy_range_keV)):
+            result.append(spectrum)
+            continue
+        if spectrum.source_pha is None or Path(spectrum.source_pha).resolve() == Path(spectrum.grouped_pha).resolve():
+            raise ValueError("Changing the energy band requires the original ungrouped source PHA")
+        policy = SpectrumConfig(
+            group_min_counts=spectrum.group_min, group_target_bins=spectrum.group_target_bins,
+            group_channel_range=spectrum.manual_channel_range or "fit",
+            fit_energy_range_keV=band, channel_rule=spectrum.channel_rule,
+        )
+        fresh = replace(spectrum, energy_range_keV=band, grouped_pha=None, grouped_bins=None, diagnostics=[])
+        directory = Path(mkdtemp(prefix="regrouped-", dir=output))
+        _group_selected_pha(fresh, policy, directory, overwrite=False, timeout=60)
+        if not fresh.ready:
+            raise ValueError(f"Cannot regroup {spectrum.source_pha}: {fresh.diagnostics}")
+        result.append(fresh)
+    return result
+
+
 def prepare_spectra(
     data: Catalog | Manifest,
     *,
     config: InstrumentConfig | None = None,
     outdir: str | Path | None = None,
     group_min: int | None = None,
-    group_channel_range: tuple[int, int] | None = None,
-    fit_energy_range_keV: tuple[float, float] | None = None,
+    group_channel_range: tuple[int, int] | Literal["fit"] | None = None,
+    fit_energy_range_keV: tuple[float | None, float | None] | None = None,
+    energy_ranges: Mapping[str, tuple[float, float]] | None = None,
     overwrite: bool = False,
 ) -> PreparedCatalog:
     """准备已扫描的能谱供拟合 / Group scanned spectra into prepared inputs.
@@ -394,18 +495,24 @@ def prepare_spectra(
     config : InstrumentConfig or None
         当前运行的仪器配置。显式分组和拟合能段参数优先。缺省按仪器名取默认配置。
         Active instrument configuration. Explicit grouping and fit-band options win.
-        If omitted, defaults can be looked up by instrument name.
+        If omitted, use each bundle's frozen scan settings, then its instrument preset.
     outdir : str or Path or None
         独立输出目录；默认扫描根目录的同级 <name>_jinwu_fit。
         Output root; defaults to sibling <scan-root-name>_jinwu_fit.
     group_min : int or None
-        最小分组计数；None 使用仪器配置，最终回退到 1。
-        Minimum grouping counts; None uses instrument configuration, then 1.
-    group_channel_range : tuple of int or None
-        可选限定分组的原生道范围，包含两端。Optional inclusive native grouping channels.
+        显式指定每组最低计数时关闭动态分组。None 使用仪器配置。
+        Fixed minimum overriding adaptive grouping. None follows the instrument preset.
+    group_channel_range : tuple of int, "fit" or None
+        限定分组的原生道范围，包含两端。None uses the instrument policy.
+        "fit" applies the instrument's EBOUNDS channel rule before grouping.
+        A numeric pair specifies inclusive native channels. To group the full
+        grid, set the instrument's spectrum.group_channel_range to None.
     fit_energy_range_keV : tuple of float or None
         记录供下游拟合使用的能段。None 使用仪器配置。
-        Record the fit range for downstream use. None uses instrument configuration.
+        Resolve the fit range before grouping. None limits use the instrument defaults.
+    energy_ranges : mapping or None
+        Per-spectrum fit bands in keV, keyed as in fit_prepared. May not be
+        combined with fit_energy_range_keV.
     overwrite : bool
         默认 False，已有分组谱会报 FileExistsError；True 允许工具覆盖。
         Default False rejects existing grouped PHA; True permits tool overwrite.
@@ -419,13 +526,10 @@ def prepare_spectra(
         all-ready spectra; any failed gives failed, otherwise partial. Inspect
         individual statuses. This function writes products but does not fit them.
     """
-    if fit_energy_range_keV is None and config is not None:
-        fit_energy_range_keV = config.spectrum.fit_energy_range_keV or config.energy_range_keV
-    if fit_energy_range_keV is not None:
-        limits = tuple(map(float, fit_energy_range_keV))
-        if len(limits) != 2 or not all(map(math.isfinite, limits)) or not 0 < limits[0] < limits[1]:
-            raise ValueError("fit_energy_range_keV must contain finite, positive, increasing limits")
-        fit_energy_range_keV = limits
+    if fit_energy_range_keV is not None and energy_ranges:
+        raise ValueError("energy_ranges cannot be combined with global fit_energy_range_keV")
+    if fit_energy_range_keV is not None and len(fit_energy_range_keV) != 2:
+        raise ValueError("fit_energy_range_keV must contain two limits")
     target_root = Path(outdir).expanduser().resolve() if outdir is not None else _default_outdir(data)
     catalog = data if isinstance(data, Catalog) else Catalog(data.root, [data])
     joint_bundles = catalog.joint_bundles
@@ -434,22 +538,46 @@ def prepare_spectra(
     warnings = list(catalog.warnings)
     diagnostics: list[str] = []
 
+    # Validate all overrides before writing products, including overwrite=True.
+    pending = set(energy_ranges or ())
+    requests = []
     for manifest in catalog.manifests:
         warnings.extend(manifest.warnings)
         diagnostics.extend(manifest.diagnostics)
         for bundle in manifest.bundles:
-            spectrum = _prepared_from_bundle(
-                bundle,
-                instrument_name=manifest.instrument,
-                config=config,
-                outdir=target_root,
-                group_min=group_min,
-                group_channel_range=group_channel_range,
-                fit_energy_range_keV=fit_energy_range_keV,
-                overwrite=overwrite,
+            name = bundle.source_pha.instrument if bundle.source_pha else manifest.instrument
+            band = fit_energy_range_keV
+            if energy_ranges:
+                key = _prepared_spectrum_key(bundle, instrument_name=name)
+                if key in energy_ranges:
+                    if key not in pending:
+                        raise ValueError(f"Ambiguous prepared energy range key: {key}")
+                    pending.remove(key)
+                    band = _validate_energy_band(energy_ranges[key])
+            policy = _grouping_settings(
+                bundle, name, config, group_min=group_min,
+                group_channel_range=group_channel_range, fit_band=band,
             )
-            spectra.append(spectrum)
-            by_bundle[id(bundle)] = spectrum
+            requests.append((bundle, name, policy))
+    if pending:
+        raise ValueError(f"Unknown prepared energy range keys: {sorted(pending)}")
+    names = {name for _, name, _ in requests}
+    if len(names) > 1 and (config is not None or isinstance(group_channel_range, (list, tuple))):
+        raise ValueError("For mixed instruments, set config and native channel limits separately at scan time")
+    if config is not None and names:
+        name, = names
+        preset = _instrument_class(name)
+        if (preset and not isinstance(config, preset) and name != config.name
+                and name.casefold() != (config.scanner or "").casefold()):
+            raise ValueError(f"{config.name} configuration does not match {name} spectra")
+
+    for bundle, name, policy in requests:
+        spectrum = _prepared_from_bundle(
+            bundle, instrument_name=name, policy=policy, outdir=target_root, overwrite=overwrite,
+            timeout=config.execution.command_timeout_s if config is not None else None,
+        )
+        spectra.append(spectrum)
+        by_bundle[id(bundle)] = spectrum
 
     joint_spectra = []
     for joint in joint_bundles:
@@ -566,6 +694,7 @@ def prepare_ogip_spectrum(
     background_poisson: bool | None = None, obsid: str | None = None,
     detector: str | None = None, source_id: str | None = None,
     spectrum_key: str | None = None,
+    channel_rule: ChannelRule | None = None,
 ) -> PreparedSpectrum:
     """Prepare existing OGIP products, including one explicitly selected type-II row.
 
@@ -582,13 +711,16 @@ def prepare_ogip_spectrum(
     Poisson flags may be explicitly supplied when an upstream producer omits
     them, but count data are checked before accepting ``True``.
     Set ``spectrum_key`` when observation and detector metadata would identify
-    more than one spectrum with the same key.
+    more than one spectrum with the same key. ``channel_rule`` selects entire
+    existing groups after ignoring bad channels. None uses XSPEC's energy cut.
     """
     import astropy.units as u
     import numpy as np
     from jinwu.io import read_arf, read_pha, read_rmf, read_rsp
     from jinwu.ogip.validation import check_response_compatibility
 
+    if channel_rule not in (None, *CHANNEL_RULES):
+        raise ValueError("channel_rule must be 'contained', 'overlap' or None")
     if not isinstance(energy_range, u.Quantity):
         raise TypeError("energy_range must be a Quantity")
     band = np.asarray(energy_range.to_value(u.keV))
@@ -690,6 +822,6 @@ def prepare_ogip_spectrum(
         arf=output / "effective_area.arf" if arf is not None else None,
         rmf=output / "response.rsp", group_min=0, energy_range_keV=tuple(map(float, band)),
         diagnostics=["Existing grouping preserved; no regrouping", f"Selected source row: {source_row}; background row: {background_row}"],
-        spectrum_key=spectrum_key,
+        spectrum_key=spectrum_key, channel_rule=channel_rule,
         rsp=output / "response.rsp" if response_kind == "rsp" else None,
     )

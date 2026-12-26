@@ -69,6 +69,7 @@ def test_register_config_once_for_all_scan_entry_points(tmp_path, instrument_con
         assert manifest.obsid == "01234"
         assert [bundle.detector for bundle in manifest.bundles] == ["D1", "D2"]
         assert all(bundle.ready and bundle.rsp and not bundle.rmf for bundle in catalog.bundles)
+        assert all(bundle.spectrum_config.fit_energy_range_keV == (1.0, 10.0) for bundle in catalog.bundles)
 
     pinned = scan(tmp_path, mode="fixture-layout", config=instrument_config(detector="D2"))
     bundle, = pinned.bundles
@@ -77,6 +78,32 @@ def test_register_config_once_for_all_scan_entry_points(tmp_path, instrument_con
     assert len(scan(tmp_path, mode="fixture-layout").bundles) == 2
     with pytest.raises(ValueError, match="Conflicting scan mode"):
         scan(tmp_path, mode="wxt", config=instrument_config())
+
+
+def test_scanned_spectral_settings_are_local_to_each_bundle(tmp_path, instrument_config):
+    from jinwu.spectral.spectrum_prep import prepare_spectra
+
+    _sample(tmp_path, "D1")
+    cfg = instrument_config()
+    cfg.spectrum = replace(cfg.spectrum, group_channel_range="fit", channel_rule="overlap")
+    first = scan(tmp_path, config=cfg)
+    cfg.spectrum = replace(cfg.spectrum, channel_rule="contained")
+    assert first.bundles[0].spectrum_config.channel_rule == "overlap"
+
+    source = DataFile(tmp_path / "other.pha", "source_pha", "test", "EP", "WXT")
+    bundle = SpectrumBundle(source, None, None, None, None, "02")
+    first.manifests.append(Manifest(tmp_path, "EP", "WXT", "test", bundles=[bundle]))
+    out = tmp_path / "prepared"
+    with pytest.raises(ValueError, match="mixed instruments"):
+        prepare_spectra(first, config=cfg, outdir=out)
+    with pytest.raises(ValueError, match="Unknown prepared energy range keys"):
+        prepare_spectra(first, outdir=out, energy_ranges={"typo": (0.5, 4)})
+    assert not out.exists()
+
+    # Partial inputs exercise policy resolution without running ftgrouppha.
+    first.bundles[0].status = "partial"
+    prepared = prepare_spectra(first, outdir=out, energy_ranges={"02:WXT": (0.6, 3.9)})
+    assert [s.energy_range_keV for s in prepared.spectra] == [(1.0, 10.0), (0.6, 3.9)]
 
 
 def test_auto_scan_requires_science_identity_and_groups_child_layouts(tmp_path, instrument_config):
@@ -167,6 +194,9 @@ def test_gbm_spectra_preset_separates_analysis_mode_from_fits_identity(tmp_path)
     cfg = instrument("GBMSpectra")
     assert cfg.pipeline == "fermi.gbm.spectra"
     assert cfg.scanner == "gbm"
+    assert instrument("GBM").spectrum_for_detector("b1").fit_energy_range_keV == (200.0, 40000.0)
+    assert cfg.spectrum_for_detector("b1").fit_energy_range_keV == cfg.gbm_analysis.bgo_band_keV
+    assert cfg.spectrum_for_detector("na").fit_energy_range_keV == cfg.gbm_analysis.nai_band_keV
     assert base._named_scan("gbm-spectra")[0] == cfg.scan_rules.mode == "gbm-spectra"
     assert "gbm-spectra" not in config._SCAN_MODE_CONFIGS
 
@@ -179,3 +209,5 @@ def test_gbm_spectra_preset_separates_analysis_mode_from_fits_identity(tmp_path)
     assert result.spectra[0].status == "partial"
     assert any("select a single response" in item for item in result.diagnostics)
     assert not (tmp_path / "prepared").exists()
+    with pytest.raises(ValueError, match="does not match GBM"):
+        prepare_spectra(manifest, config=instrument("WXT"), outdir=tmp_path / "prepared")

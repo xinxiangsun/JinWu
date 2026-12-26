@@ -91,10 +91,10 @@ def offline_finder(monkeypatch):
             return list(day_files.get(offset, []))
 
         monkeypatch.setattr(
-            "jinwu.fermi.gbm.pipeline._poshist_paths_for_day", fake_paths_for_day
+            "jinwu.fermi.gbm.coverage._poshist_paths_for_day", fake_paths_for_day
         )
         monkeypatch.setattr(
-            "jinwu.fermi.gbm.pipeline._download_poshist_for_day",
+            "jinwu.fermi.gbm.coverage._download_poshist_for_day",
             lambda *args, **kwargs: [],
         )
 
@@ -102,7 +102,7 @@ def offline_finder(monkeypatch):
             return time_ranges[path]
 
         monkeypatch.setattr(
-            "jinwu.fermi.gbm.pipeline._poshist_time_range", fake_time_range
+            "jinwu.fermi.gbm.coverage._poshist_time_range", fake_time_range
         )
 
     return install

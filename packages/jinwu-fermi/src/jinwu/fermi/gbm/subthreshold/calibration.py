@@ -10,7 +10,7 @@ from scipy.stats import chi2
 
 from jinwu.time import Time
 from jinwu.utils.provenance import write_json
-from ..pipeline import _merge_intervals
+from ..intervals import _merge_intervals
 from .models import seconds, fingerprint
 
 

@@ -52,6 +52,10 @@ WXT 输入与最小运行
 ``auto_approve_regions=True`` 会跳过人工区域批准，使用者仍承担区域和曝光校验。
 不应通过自动批准隐藏缺失曝光、错误源区或异常背景。
 
+恢复运行时，``regions`` 会校验用户指定的源区、背景区原文件内容。即使路径不变，
+修改区域后也会重新生成区域副本和掩模。原批准只对当时的区域清单有效。
+重新检查曝光和 ARF 匹配后再批准。源区与响应不匹配时，自动批准也会停在复核阶段。
+
 ``result.summary_text()`` 和 ``report/summary_zh.txt`` 给出一份中文简报。
 按 T100、T90、整次观测的顺序取首个有采用模型的积分谱。T0 为外部触发时，
 简报只在有实际起点的情况下报告 T100 开始时间。``report/summary_detail_zh.txt``
@@ -89,6 +93,125 @@ fit 参数 ``error_status``、背景/曝光来源、flux 来源与未完成阶�
 后续校验不会回写这些文件；未改动的产物可直接恢复运行。修改 PHA 或响应内容
 仍会使对应缓存失效。升级前由旧实现生成的缓存会因代码变化重建一次。
 
+WXT 通量能段与探测标记
+-----------------------
+
+MLE 和 BXA 都用 ``config.flux_curve.energy_range_keV`` 固定观测者系
+``cflux.Emin/Emax``，默认 0.5–4 keV。更改积分能段会重做拟合和通量产品，
+保留可复用的提取结果。拟合选道仍由 ``config.spectrum.fit_energy_range_keV``
+控制。保存的拟合能段与请求的通量能段可以不同，保存的 cflux 积分范围必须与通量表一致。
+
+.. code-block:: python
+
+   from dataclasses import replace
+   from jinwu.instruments.config import WXT
+
+   cfg = WXT()
+   cfg.fitting = replace(cfg.fitting, method="bxa", candidate_keys=("powerlaw_nh0",))
+   cfg.flux_curve = replace(cfg.flux_curve, energy_range_keV=(0.8, 3.0))
+
+BXA 曲线使用采样结果中的最大似然点。后验区间需从样本另行统计。
+只有一个合格分段时可直接运行 BXA。多个分段共享吸收的联合拟合目前使用 MLE。
+改变能段时可用 ``pipeline.run(resume=True)`` 复用上游产品。保留
+``config.bxa.resume=False`` 的默认设置，让失效的拟合从头采样。
+``config.bxa.resume=True`` 只用于继续同一似然和先验下的中断采样。
+
+WXT 分组和计数核对
+~~~~~~~~~~~~~~~~~~~~~~
+
+WXT 默认采用 ``cfg.spectrum.group_channel_range="fit"``。程序在 RMF 的
+``EBOUNDS`` 中只选择完整落入拟合能段的原生道。在临时 PHA 上清除旧分组，
+保留源谱和背景谱的坏道，将带外好道标为 ``QUALITY=5``，再对每段连续好道
+分别向 ``ftgrouppha`` 传入 ``minchannel`` 和 ``maxchannel``。
+原始 PHA 保持不变。动态模式的 ``group_target_bins=(20, 20)``
+让每份 WXT 谱尽量接近 20 组。连续好道的尾部并回本段末组。
+
+例如，当 PI 50 对应 0.50–0.51 keV，PI 399 对应 3.99–4.00 keV，
+而 PI 400 对应 4.00–4.01 keV 时，0.5–4 keV 的拟合从 PI 50 开始，
+到 PI 399 结束。若边界原生道本身为坏道，第一组从后面的好道开始。
+切换响应时重新读取道边界。保留 ``E_MAX == 4.0``，剔除
+``E_MAX > 4.0``。若事件表只提供 PI，无法从跨界道中挑出
+能量恰好等于 4.000 keV 的单独事件。上述限制描述测量道的边界。
+
+.. code-block:: python
+
+   from dataclasses import replace
+   from jinwu.instruments.config import WXT
+
+   cfg = WXT()
+   # 改拟合能段时，分组边界随当前 RMF 自动更新
+   cfg.spectrum = replace(cfg.spectrum, fit_energy_range_keV=(0.6, 3.0))
+
+这里的 ``channel_rule="contained"`` 由 WXT 预设给出。
+若有意保留与能段部分重叠的边界道，设置 ``channel_rule="overlap"``。
+定点事件、光变和时标使用 ``cfg.extraction.bands`` 与
+``cfg.extraction.channel_rule``。PI 范围由响应解析，显式配置时必须
+与响应一致。默认全段 PI 50–399，软段 50–139，硬段 140–399。
+相邻子段必须无重叠且不漏道。通量积分范围独立配置。
+详见 :ref:`spectral-channel-selection`。
+
+手工限制可指定 ``group_channel_range=(50, 399)``，包含两端。复现旧版全道
+分组时，显式设置 ``cfg.spectrum = replace(cfg.spectrum, group_channel_range=None)``。
+此时边缘组可能跨越拟合边界，XSPEC 按能量排除整组。
+
+分组后 XSPEC 首先执行 ``ignore bad``。若预选道已经在拟合能段内，
+保留端点组。更改拟合能段时，从未分组的源谱重新分组。
+``fit/fit_summary.json`` 和 ``report/summary_detail_zh.txt`` 按时段列出
+``fit_counts`` 中的带内原始 ON/OFF、拟合实际使用的 ON/OFF、组数，以及
+按质量标记和后续能段筛选排除的计数。OFF 是背景区的原始计数，未乘背景比例。
+``noticed_energy_ranges`` 给出实际拟合组的外边界。MLE 与 BXA 用
+``cflux_extrapolated_spectra`` 标记超出这些边界的通量积分。
+在固定门槛模式下，即使所有 ON 都进入了拟合，高能空尾仍可能含有未使用的 OFF。
+
+多能段时滞
+~~~~~~~~~~
+
+运行至 ``duration`` 后，可把结果交给 ``wxt_spectral_lags``。
+它复用已选区的源和背景事件、响应道界及曝光图比例，默认取软段和硬段。
+时窗、能段、分箱与质量检查的约定见 :doc:`spectral_lags`。
+
+低计数硬度比
+~~~~~~~~~~~~
+
+有事件和软硬能段时，``hardness`` 阶段分别核对每个时间箱的
+ON、OFF 是否满足软段加硬段等于全段。输出 ``hardness/fixed.ecsv``、
+``hardness/blocks.ecsv`` 和可选的 ``hardness.png``。表中时间相对 T0，
+相邻时间块共用的边界事件归入后一块，最后一块含终点。阶段结果的
+``intervals`` 另外使用 T90、T100 各自包含终点的 PHA。
+
+.. code-block:: python
+
+   from jinwu.timing import hardness_ratio
+
+   median, low, high = hardness_ratio(
+       soft_on=19, soft_off=8, hard_on=3, hard_off=7, alpha=0.10806,
+   )
+
+令 H、S 为相同曝光时间下的硬、软段源期望计数，硬度比为
+``(H-S)/(H+S)``。输入两组独立 Poisson ON/OFF 和 OFF 到 ON 的比例。
+源均值采用非负平坦先验，OFF 均值采用 Gamma 先验，形状 0.5、率 1e−6。
+解析积分背景并求中位数和等尾 68% 可信区间。无曝光或没有 ON 事件的时间箱
+保留状态，不画估计值。结果依赖所选时间箱、能段、先验和仪器响应。
+方法背景见 `Park et al. 2006 <https://doi.org/10.1086/507406>`_。
+
+探测与通量
+~~~~~~~~~~~~~~
+
+源谱和背景谱使用相同的 ``full`` PI 选择。原生整段谱由两份 PHA 的
+``EXPOSURE`` 与 ``BACKSCAL`` 给出背景比例，重提取谱用曝光图积分比。
+在通量 CSV/ECSV 中，``count_energy_min_keV`` 和 ``count_energy_max_keV``
+对应计数能段，``energy_min_keV`` 和 ``energy_max_keV`` 对应通量积分能段。
+
+* 谱拟合点的 ``significance`` 为有符号的局部 Li & Ma 显著性
+  （`Li & Ma 1983，式 17 <https://doi.org/10.1086/161295>`_）。
+  仅当它大于 ``config.flux_curve.detection_sigma`` （默认 3）时标记
+  ``is_detection=True``。这是未校正搜索试验次数的局部筛选，独立于分段能否拟合。
+* 缺少可用计数时，显著性在 JSON 中为 ``null``，在表中为 ``NaN``。
+  未评估或未超过阈值的通量估计保留为普通测量并用空心符号表示，
+  ``is_detection`` 和 ``is_upper_limit`` 均为假。上限需要单独计算。
+* ``fixed_shape_quicklook`` 采用固定谱形。其 ``rate_over_error`` 仅是快速诊断，
+  不应当作 ON/OFF 检验。
+
 WXT 报告选项
 ------------
 
@@ -121,7 +244,7 @@ A、B。同一观测和模块有多个 ready 候选时沿用清单顺序中的�
 FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
 ``FXT().energy_range_keV`` 是 0.3–10 keV 仪器名义能段，
 ``FXT().spectrum.fit_energy_range_keV`` 也默认采用 0.3–10 keV。
-如需复现采用 0.5–10 keV 默认值的旧拟合，请显式设置该能段。
+如需采用 0.5–10 keV 的拟合范围，请显式设置该能段。
 
 .. code-block:: python
 
@@ -134,6 +257,15 @@ FXT 时间仍使用 EP 格式，通道能量优先从 RMF 读取。
    catalog = scan("/data/fxt_observation", config=cfg)
    job = pipeline(cfg, catalog, target_name="my_transient",
                   ra_deg=158.08, dec_deg=65.50)
+
+FXT 默认按各模块 RMF 选择完整落入拟合能段的道，每份 PHA 独立选择计数门槛，
+目标为 50–100 组。每次双模块观测的 ``joint_gti`` 列出有效时间交集与覆盖率，
+保留各模块自己的曝光、响应和本底。缺失 GTI 时标记为未核实。
+若 0.3 keV 落在一个道内，分组从下一个完整道开始。ON/OFF 计数和通量上限
+使用原生带内好道，保留分组时因未达到最小计数阈值而舍弃的尾部。
+改动分组设置后需重新准备标准产品。旧报告未记录选道设置时按全道分组处理。
+复现旧分组时，请在扫描前设置
+``cfg.spectrum = replace(cfg.spectrum, group_channel_range=None)``。
 
 若传入 ``fit_energy_range``，该次运行使用显式参数。若谱配置的拟合能段为 ``None``，
 使用仪器名义能段。有效能段传给谱准备、计数、XSPEC 和通量上限。

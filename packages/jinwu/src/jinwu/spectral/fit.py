@@ -34,6 +34,7 @@ from .model_comparison import (
 
 if TYPE_CHECKING:
     from jinwu.instruments import Catalog
+    from jinwu.instruments.config import InstrumentConfig
 
 __all__ = [
     "XspecChainParameter",
@@ -421,26 +422,38 @@ def _fit_catalog_input(catalogs, *, prepare_outdir: Path | None):
     )
 
 
+def _requested_fit_band(options: Mapping[str, Any]):
+    """Forward a partial or full XSPEC energy cut to spectrum preparation."""
+    limits = (options.get("emin"), options.get("emax"))
+    return None if limits == (None, None) else limits
+
+
 @xspec_session()
 def fit(
     *catalogs: Catalog,
+    config: InstrumentConfig | None = None,
     outdir: str | Path | None = None,
     prepare_outdir: str | Path | None = None,
     overwrite: bool = True,
     energy_ranges: Mapping[str, tuple[float, float]] | None = None,
     **fit_kwargs,
 ) -> dict:
-    """Prepare scanned spectrum catalogs and run one XSPEC fit."""
+    """Group with each catalog's spectral settings and run one XSPEC fit.
+
+    A supplied config overrides the scan settings for a single instrument.
+    Explicit emin/emax or per-spectrum energy_ranges (keV) apply before grouping.
+    """
     from .spectrum_prep import prepare_spectra
 
     if "group_min" in fit_kwargs:
-        raise TypeError("fit() uses InstrumentConfig.group_min_counts and has no group_min override")
+        raise TypeError("fit() uses config.spectrum.group_min_counts and has no group_min override")
 
     _validate_fit_catalogs(catalogs)
     resolved_prepare_outdir = _fit_prepare_outdir(catalogs, prepare_outdir)
     prepared = prepare_spectra(
         _fit_catalog_input(catalogs, prepare_outdir=resolved_prepare_outdir),
-        outdir=resolved_prepare_outdir,
+        config=config, outdir=resolved_prepare_outdir, energy_ranges=energy_ranges,
+        fit_energy_range_keV=_requested_fit_band(fit_kwargs),
         overwrite=overwrite,
     )
     if not prepared.spectra or any(not spectrum.ready for spectrum in prepared.spectra):

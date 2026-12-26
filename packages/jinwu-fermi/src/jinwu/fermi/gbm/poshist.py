@@ -4,7 +4,7 @@ The download interface deliberately takes only a time and a cache directory:
 attitude files are mission products, and inventing source coordinates just to
 reuse an interval-based downloader would couple geometry to unrelated science
 inputs.  The 30-orbit reference selection itself lives in
-:func:`jinwu.fermi.gbm.pipeline.find_gbm_poshist` (RapidGBM, Wang et al. 2025);
+:func:`jinwu.fermi.gbm.coverage.find_gbm_poshist` (RapidGBM, Wang et al. 2025);
 this module exposes the shared time-keyed primitives and the one-instant
 geometry snapshot used by both the legacy GBM entry points and ``jinwu.gw``.
 
@@ -29,11 +29,8 @@ from astropy.coordinates import CartesianRepresentation, SkyCoord
 
 from jinwu.time import Time
 
-from .pipeline import (
-    _as_scalar_time,
-    _download_poshist_for_day,
-    _poshist_paths_for_day,
-)
+from .archive import _download_poshist_for_day, _poshist_paths_for_day
+from .products import _as_scalar_time
 
 __all__ = [
     "GBMGeometryState",

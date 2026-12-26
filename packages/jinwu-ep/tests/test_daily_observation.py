@@ -245,13 +245,34 @@ def test_tapipeline_accepts_named_target_settings(tmp_path):
     pipeline = TApipeline.for_target(
         name="EPexample", ra_deg=1.0, dec_deg=2.0, output=tmp_path / "analysis",
         wxt_obsids=obsid, fxt_obsids=(obsid,), wxt_cmos=1, data_root=root,
-        lightcurve_model="powerlaw", joint_flux_fit=True,
+        lightcurve_model="powerlaw", joint_flux_fit=True, group_min=2,
+        wxt_spectrum={"group_min_counts": 1, "channel_rule": "contained"},
+        fxt_spectrum={"group_channel_range": "fit", "channel_rule": "overlap"},
     )
     result = pipeline.run(cloud=False)
     assert result["status"] == "waiting_for_input"
     assert result["request"]["observation"]["wxt_cmos"] == {obsid: "1"}
+    observation = result["request"]["observation"]
+    assert observation["wxt_spectrum"]["channel_rule"] == "contained"
+    assert observation["fxt_spectrum"]["channel_rule"] == "overlap"
     assert result["request"]["lightcurve"]["observable"] == "flux"
     assert {item["pipeline"] for item in result["pending"]} == {"wxt", "fxt"}
+
+
+def test_observation_spectra_apply_instrument_overrides_and_preserve_presets():
+    from jinwu.ep.daily_common import observation_spectrum
+    from jinwu.instruments.config import FXT, WXT
+
+    request = {"group_min": 5, "wxt_spectrum": {"group_min_counts": 2},
+               "fxt_spectrum": {"channel_rule": "overlap", "group_channel_range": [39, 924]}}
+    wxt, fxt = WXT(), FXT()
+    w = observation_spectrum(request, wxt)
+    f = observation_spectrum(request, fxt)
+    assert (w.group_min_counts, w.channel_rule, w.group_channel_range) == (2, "contained", "fit")
+    assert (f.group_min_counts, f.channel_rule, f.group_channel_range) == (5, "overlap", (39, 924))
+    assert wxt.spectrum == WXT.default_spectrum and fxt.spectrum == FXT.default_spectrum
+    with pytest.raises(ValueError, match="Unknown observation.wxt_spectrum"):
+        observation_spectrum({"wxt_spectrum": {"channel_rules": "typo"}}, wxt)
 
 
 def test_named_analysis_resumes_through_event_file_with_configured_output(tmp_path):

@@ -3,10 +3,12 @@
 from dataclasses import replace
 
 import astropy.units as u
+from astropy.io import fits
 from astropy.table import Table
 import numpy as np
 import pytest
 
+from jinwu.settings import FitConfig
 from jinwu.spectral import fit as fit_module
 from jinwu.workflows.source_analysis import (
     LightcurveProduct,
@@ -115,7 +117,7 @@ def test_joint_and_noncontemporaneous_routing(tmp_path, monkeypatch):
     inputs.mkdir()
     for name in ("a", "b", "c"):
         for ext in ("pha", "rmf"):
-            (inputs / f"{name}.{ext}").touch()
+            fits.PrimaryHDU().writeto(inputs / f"{name}.{ext}")
 
     spec = PreparedSpectrum("FXT", "1", "FXTA", None, "extraction", None, "a.pha", None, None,
                             "a.rmf", 1, (0.3, 10.0))
@@ -153,6 +155,7 @@ def test_joint_and_noncontemporaneous_routing(tmp_path, monkeypatch):
 
     monkeypatch.setattr(fit_module, "fit_spectral", mock_fit)
     result = SourceAnalysisPipeline(data).run()
+    assert result["stages"]["validate"]["data"]["joint_gti"]["prompt"]["status"] == "unverified"
     assert [len(spectra) for spectra, _ in calls] == [2, 1]
     assert calls[0][1]["statistics"] == {"1:FXTA": "cstat", "other:GRD17": "pgstat"}
     assert all(kwargs["explicit_bindings"] for _, kwargs in calls)
@@ -162,3 +165,35 @@ def test_joint_and_noncontemporaneous_routing(tmp_path, monkeypatch):
     assert rows[0]["time_s"] == pytest.approx(5)
     assert rows[0]["cflux_extrapolated_spectra"] == ["other:GRD17"]
     assert rows[1]["member_spectra"] == ["2:FXTA"]
+
+
+def test_common_exposure_uses_internal_gti_gaps_and_rejects_disjoint_coverage(tmp_path):
+    from jinwu.time import Time
+
+    t0 = Time(60000, format="mjd", scale="tt")
+    start, stop = t0.utc.isot, (t0 + 10*u.s).utc.isot
+
+    def member(label, starts, stops):
+        path = tmp_path / f"{label}.pha"
+        gti = fits.BinTableHDU.from_columns([
+            fits.Column(name="START", format="D", unit="s", array=starts),
+            fits.Column(name="STOP", format="D", unit="s", array=stops),
+        ], name="GTI")
+        gti.header.update(MJDREF=60000, TIMESYS="TT", TIMEREF="LOCAL")
+        gti.writeto(path)
+        spec = PreparedSpectrum("FXT", "1", label, None, None, None, path, None, None,
+                                path, 1, (0.3, 10.0))
+        return SpectralObservation(spec, start, stop, "cstat", "joint")
+
+    a = member("A", [0, 2, 7], [3, 4, 10])
+    b = member("B", [1, 5], [2, 8])
+    data = SourceAnalysisInput("source", tmp_path, tmp_path/"out", (a, b), (), start)
+    coverage = SourceAnalysisPipeline(data).common_exposure()["joint"]
+    np.testing.assert_allclose(coverage["intervals_s"], [(1, 2), (7, 8)], atol=1e-7)
+    assert coverage["common_gti_s"] == pytest.approx(2)
+    assert coverage["members"]["1:A"]["coverage"] == pytest.approx(2/7)
+    cfg = SourceAnalysisConfig(fit=FitConfig(enabled=False), min_common_fraction=0.5)
+    with pytest.raises(ValueError, match="common GTI fraction"):
+        SourceAnalysisPipeline(data, config=cfg).run(until="validate")
+    with pytest.raises(ValueError, match="no common good time"):
+        SourceAnalysisPipeline(replace(data, spectra=(a, member("C", [5], [6])))).common_exposure()

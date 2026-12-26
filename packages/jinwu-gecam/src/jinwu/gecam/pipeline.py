@@ -12,6 +12,7 @@ import astropy.units as u
 from astropy.io import fits
 import numpy as np
 
+from jinwu.ogip.channels import CHANNEL_RULES, ChannelRule
 from jinwu.settings import ExecutionConfig, FitConfig
 from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, PipelineStatus, StageResult, register_pipeline
 from jinwu.utils.provenance import write_json
@@ -48,6 +49,8 @@ class GECAMConfig:
     independently of the display lightcurve energy bins. ``responses`` maps GRD
     numbers to existing response paths for the selected gain; calibration and
     validity for the observation remain the caller's responsibility.
+    ``channel_rule`` applies to existing groups after the native QUALITY cut.
+    None keeps the XSPEC cut. "contained" and "overlap" compare group edges.
     ``analysis`` controls the shared fit and flux band. The default is
     cflux*powerlaw across the outer energy edges, with one PG-stat per detector.
     """
@@ -67,6 +70,7 @@ class GECAMConfig:
     responses: dict[int, str | Path] = field(default_factory=dict)
     analysis: SourceAnalysisConfig | None = None
     execution: ExecutionConfig = field(default_factory=ExecutionConfig)
+    channel_rule: ChannelRule | None = None
     name: str = field(default="GECAM", init=False)
     pipeline: str = field(default="gecam", init=False)
 
@@ -98,6 +102,8 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
 
     def stage_config_dependencies(self, stage):
         values = asdict(self.config)
+        if stage.name in {"inspect", "lightcurve", "spectra"}:
+            values.pop("channel_rule")
         for key, value in values.items():
             if isinstance(value, u.Quantity):
                 unit = u.keV if key == "energy_edges" else u.s
@@ -169,6 +175,8 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
             not isinstance(d, int) or isinstance(d, bool) or not 1 <= d <= 25 for d in c.detectors
         ):
             raise ValueError("detectors must contain unique GRD integers from 1 to 25")
+        if c.channel_rule not in (None, *CHANNEL_RULES):
+            raise ValueError("channel_rule must be 'contained', 'overlap' or None")
         if c.gain not in {"high", "low"}:
             raise ValueError("gain must be high or low; run gains separately")
         bounds, step, edges = backend.validate_selection(
@@ -326,6 +334,7 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
             observations = prepare_gecam_spectra(
                 spectra, backgrounds, {d: self.config.responses[d] for d in spectra},
                 outdir=output / "prepared", energy_range=self.config.energy_edges[[0, -1]],
+                channel_rule=self.config.channel_rule,
                 target_id=self.input.target_id, gain=self.config.gain, met_reference_utc=met_reference,
             )
             if reference_utc is None:
@@ -364,5 +373,5 @@ class GECAMPipeline(InstrumentPipeline[GECAMInput, dict]):
         return {"target_id": self.input.target_id, "workspace": str(self.workspace),
                 "pipeline_status": self.status().status.value,
                 "stages": {name: {"outputs": r.outputs, "data": r.data, "status": r.status.value, "message": r.message} for name, r in context.items()},
-                "config": self.stage_config_dependencies(self.stages[0]),
+                "config": self.stage_config_dependencies(self.stages[-1]),
                 "science_status": "requires_review", "fit_performed": context.get("analysis", StageResult()).data.get("fit_performed", False)}

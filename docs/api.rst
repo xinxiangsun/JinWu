@@ -27,6 +27,8 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
      - :mod:`jinwu.ogip.datasets`
    * - txx、txx_iterbkg
      - :mod:`jinwu.timing.timescale`
+   * - spectral_lags、SpectralLagResult
+     - :mod:`jinwu.timing.lags`，见 :doc:`usage/spectral_lags`
    * - snr
      - :mod:`jinwu.statistics.significance`
    * - LightcurveFitter、fit_binned_lightcurve

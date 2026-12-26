@@ -671,6 +671,15 @@ def extract_products_with_xselect(
     # fdump can consume XSELECT's remaining stdin as interactive answers.
     with tempfile.TemporaryDirectory(prefix='jinwu_xselect_') as workdir_text:
         workdir = Path(workdir_text)
+        # HEASoft 6.36 can abort on exit with a long local PFILES directory.
+        # Keep the original parameter files and system search path, using
+        # a short process-local alias only for a single absolute directory.
+        local, separator, system = run_env.get('PFILES', '').partition(';')
+        alias = workdir / 'pfiles'
+        if (os.name == 'posix' and os.pathsep not in local and os.path.isabs(local)
+                and len(os.fsencode(local)) > len(os.fsencode(alias)) and Path(local).is_dir()):
+            alias.symlink_to(local, target_is_directory=True)
+            run_env['PFILES'] = f'{alias}{separator}{system}'
         try:
             proc = subprocess.run(
                 [executable],

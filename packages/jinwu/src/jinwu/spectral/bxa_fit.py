@@ -33,6 +33,7 @@ import numpy as np
 from jinwu.reporting.spectral import render_model_comparison
 from jinwu.reporting.xspec import render_xspec_report, render_xspec_summary
 from jinwu.settings import get_fit_settings
+from jinwu.spectral.parameters import _validate_energy_band
 from jinwu.utils.provenance import jsonable
 from jinwu.integrations.xspec.prepare import (
     _prepare_xspec_fit,
@@ -47,6 +48,7 @@ from jinwu.integrations.xspec.results import (
     _count_free_xspec_parameters,
     _generate_xspec_result,
     _prepared_poisson_flags,
+    _record_energy_coverage,
     _record_spectrum_statistics,
     _xspec_show_text,
     _xspec_spectrum_counts,
@@ -375,6 +377,7 @@ def fit_prepared_bxa(
     emin: float | None = None,
     emax: float | None = None,
     energy_ranges: Mapping[str, tuple[float, float]] | None = None,
+    flux_band_keV: tuple[float, float] | None = None,
     model_name: str = "tbabs*ztbabs*cflux*powerlaw",
     frozen_parameters: Mapping[str, float] | None = None,
     redshift: float = 0.0,
@@ -394,7 +397,10 @@ def fit_prepared_bxa(
     Lepsilon: float = 0.1,
     frac_remain: float | None = None,
     calculate_flux_chain: bool = True,
-    flux_erange: str = "2.0 10.0",
+    flux_erange: str | None = None,
+    predictive_draws: int = 0,
+    predictive_seed: int = 0,
+    plot_predictive: bool = True,
     # --- diagnostic plots (best-effort; degrade to a warning on failure) ---
     plot_fit: bool = False,
     plot_posterior: bool = False,
@@ -408,12 +414,27 @@ def fit_prepared_bxa(
     point within those bounds, and sample
     the posterior with ``vectorized=False``.
 
+    ``flux_band_keV`` fixes the observer-frame cflux integration limits
+    independently of the fitted channels. Without it, use each group's fit
+    band. ``flux_erange`` overrides only the optional full-model calcFlux
+    chain, which defaults to the explicit flux band or otherwise 2–10 keV.
+
     ``stat_method`` must be a Poisson statistic (``cstat``/``cash``/``pstat``).
     The output directory and its ``chains`` sub-directory are created up front
     (BXA's ``outputfiles_basename`` must already exist).  The XSPEC global
     session is cleared on entry *and* exit.
     """
+    if any(type(x) is not int or x < 0 for x in (predictive_draws, predictive_seed)):
+        raise ValueError("predictive_draws and predictive_seed must be nonnegative integers")
     prepared_spectra = _resolve_prepared_spectra(prepared, caller="fit_prepared_bxa")
+    if flux_band_keV is not None:
+        flux_band_keV = _validate_energy_band(flux_band_keV)
+        if not re.search(r"\bcflux\b", model_name, re.IGNORECASE):
+            raise ValueError("flux_band_keV requires a cflux model")
+        if any(key.strip().lower() in {"cflux.emin", "cflux.emax"} for key in frozen_parameters or ()):
+            raise ValueError("Specify cflux limits only through flux_band_keV")
+    if flux_erange is None:
+        flux_erange = " ".join(map(str, flux_band_keV or (2.0, 10.0)))
     if "apec" in model_name.lower():
         redshift = 0.0
         if redshift_absorbers is not None:
@@ -438,6 +459,9 @@ def fit_prepared_bxa(
     fit_ranges = _prepared_energy_ranges(
         prepared_spectra, emin=emin, emax=emax, energy_ranges=energy_ranges
     )
+    from .spectrum_prep import regroup_for_fit
+
+    prepared_spectra = regroup_for_fit(prepared_spectra, fit_ranges, output)
     first_key = _prepared_spectrum_key(prepared_spectra[0])
     fit_emin, fit_emax = fit_ranges[first_key]
 
@@ -454,8 +478,9 @@ def fit_prepared_bxa(
             model_name=model_name, redshift=redshift, redshift_absorbers=redshift_absorbers,
             galactic_nh_1e22=galactic_nh_1e22, freeze_galactic_nh=freeze_galactic_nh,
             intrinsic_nh_mode=intrinsic_nh_mode, frozen_parameters=frozen_parameters,
+            flux_band_keV=flux_band_keV,
             # BXA historically starts from XSPEC's implicit links in later groups.
-            clear_implicit_links=False, require_noticed=False,
+            clear_implicit_links=False, require_noticed=True,
         )
 
         transformations = resolve_priors(xspec, model, group_models, prior_specs)
@@ -488,14 +513,14 @@ def fit_prepared_bxa(
             "Lepsilon": float(Lepsilon),
             "frac_remain": resolved_frac_remain,
         }
-        solver.run(
-            speed=resolved_speed,
-            resume=bool(resume),
-            n_live_points=n_live_points,
-            evidence_tolerance=float(evidence_tolerance),
-            Lepsilon=float(Lepsilon),
-            frac_remain=resolved_frac_remain,
-        )
+        try:
+            solver.run(**run_settings)
+        finally:
+            # UltraNest keeps the HDF5 store open beyond run(). Closing it
+            # finalizes the file header before a pipeline hashes the outputs.
+            store = getattr(getattr(solver, "sampler", None), "pointstore", None)
+            if store is not None:
+                store.close()
         # ``BXASolver.run`` already calls ``set_best_fit`` internally; repeat it
         # so the exported session reflects the maximum-likelihood point.
         solver.set_best_fit()
@@ -513,6 +538,10 @@ def fit_prepared_bxa(
             warnings_list=warnings_list,
             errors_computed=False,
         )
+        if flux_band_keV is not None:
+            best_fit["flux_band_keV"] = list(flux_band_keV)
+        spectrum_keys = [_prepared_spectrum_key(s) for s in prepared_spectra]
+        _record_energy_coverage(best_fit, xspec_spectra, spectrum_keys, flux_band_keV)
 
         flux_chain = None
         if calculate_flux_chain:
@@ -552,7 +581,7 @@ def fit_prepared_bxa(
         ]
         show_text = _xspec_show_text(xspec, output, label, warnings_list)
         _record_spectrum_statistics(
-            best_fit, xspec_spectra, [_prepared_spectrum_key(s) for s in prepared_spectra],
+            best_fit, xspec_spectra, spectrum_keys,
             [resolved_stat] * len(xspec_spectra), [_prepared_poisson_flags(s) for s in xspec_spectra], warnings_list,
         )
         best_fit.update(
@@ -562,6 +591,16 @@ def fit_prepared_bxa(
             xspec_settings={"calculate_errors": False, "requested_statistic": resolved_stat,
                             "abundance": abundance, "cross_section": cross_section},
         )
+        predictive_files, predictive_plots = {}, []
+        if predictive_draws:
+            from jinwu.integrations.xspec.predictive import bxa_predictive
+
+            summary, predictive_files, predictive_plots = bxa_predictive(
+                solver, posterior, xspec_spectra, group_models, spectrum_keys,
+                statistic=resolved_stat, draws=predictive_draws, seed=predictive_seed,
+                output=output, plot=plot_predictive,
+            )
+            best_fit["posterior_predictive"] = summary
         best_fit["text"] = render_xspec_summary(best_fit)
         report = output / f"{label}_bxa_fit.txt"
         report.write_text(render_xspec_report(best_fit, show_text=show_text), encoding="utf-8")
@@ -595,7 +634,7 @@ def fit_prepared_bxa(
                 for part in (perform_text.strip(), show_text.strip())
                 if part
             ),
-            plots=plot_paths,
+            plots=[*plot_paths, *predictive_plots],
             input_paths=[
                 value
                 for item in prepared_inputs
@@ -604,6 +643,7 @@ def fit_prepared_bxa(
             ],
         )
         fit_products = {
+            **predictive_files,
             "result_json": str(products.result_json),
             "report_txt": str(products.report_txt),
             "xspec_log": str(products.xspec_log),
@@ -614,6 +654,7 @@ def fit_prepared_bxa(
 
         summary_path = output / "bxa_summary.json"
         summary_payload = {
+            "posterior_predictive": best_fit.get("posterior_predictive"),
             "model_name": model_name,
             "paramnames": paramnames,
             "logz": logz,
@@ -630,7 +671,10 @@ def fit_prepared_bxa(
             "resume": bool(resume),
             "chain_path": str(chain_path) if chain_path.exists() else None,
             "flux_erange": str(flux_erange) if calculate_flux_chain else None,
+            "flux_band_keV": best_fit.get("flux_unabs", {}).get("energy_range_keV"),
             "energy_range": {"emin": fit_emin, "emax": fit_emax},
+            "noticed_energy_ranges": best_fit["noticed_energy_ranges"],
+            "cflux_extrapolated_spectra": best_fit.get("cflux_extrapolated_spectra"),
             "run_settings": run_settings,
             "fit_products": fit_products,
             "warnings": warnings_list,
@@ -816,7 +860,6 @@ def fit_xray_models_bxa(
         absorption_mode=absorption_mode,
         candidate_keys=candidate_keys,
     )
-    specs = {spec.key: spec for spec in specs_tuple}
     output = Path(outdir).expanduser().resolve()
     output.mkdir(parents=True, exist_ok=True)
 
@@ -991,6 +1034,7 @@ def run_bxa_pipeline(
     data,
     *,
     outdir: str | Path,
+    config=None,
     group_min: int | None = None,
     prepare_outdir: str | Path | None = None,
     model_name: str = "tbabs*ztbabs*cflux*powerlaw",
@@ -1003,8 +1047,10 @@ def run_bxa_pipeline(
     ``Manifest``.  Each ready prepared spectrum is fitted with
     :func:`fit_prepared_bxa`; the returned ``dict`` collects per-spectrum
     ``logz`` / ``logzerr`` and product paths plus any failures.  ``backend_kwargs``
-    are forwarded to :func:`fit_prepared_bxa` (including ``BXAConfig`` fields).
+    supply the per-fit settings. Pass config to override a single instrument's
+    scan settings. Fit limits are resolved before grouping each spectrum.
     """
+    from .fit import _requested_fit_band
     from .spectrum_prep import prepare_spectra
 
     output = Path(outdir).expanduser().resolve()
@@ -1014,11 +1060,16 @@ def run_bxa_pipeline(
         if prepare_outdir is not None
         else output / "prepared"
     )
+    kwargs = dict(backend_kwargs or {})
+    if config is not None:
+        kwargs.setdefault("predictive_draws", config.bxa.predictive_draws)
+        kwargs.setdefault("predictive_seed", config.bxa.predictive_seed)
+        kwargs.setdefault("plot_predictive", config.plotting.enabled)
     catalog = prepare_spectra(
-        data, outdir=prep_root, group_min=group_min, overwrite=overwrite
+        data, config=config, outdir=prep_root, group_min=group_min, overwrite=overwrite,
+        fit_energy_range_keV=_requested_fit_band(kwargs), energy_ranges=kwargs.pop("energy_ranges", None),
     )
 
-    kwargs = dict(backend_kwargs or {})
     fits: list[dict[str, Any]] = []
     failures: dict[str, str] = {}
     for spectrum in catalog.spectra:

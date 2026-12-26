@@ -23,7 +23,7 @@ from jinwu.ogip.base import EnergyBand
 from jinwu.instruments.config import FXT, InstrumentConfig
 from jinwu.spectral.fit import fit_xray_models
 from jinwu.spectral.galactic import resolve_galactic_absorption
-from jinwu.gti import exposure_per_bins, merge_gti
+from jinwu.gti import intersect_gti
 from jinwu.instruments import Catalog, DataFile, FXTScanner, Manifest, SpectrumBundle, scan
 from jinwu.io import channel_mask_from_ebounds, read_pha, read_rmf
 from jinwu.io.fits import inherit_time_header, mjdref_components
@@ -33,7 +33,9 @@ from jinwu.workflows.products import (
     load_net_lightcurve, plot_net_lightcurve, save_flux_curve, save_net_lightcurve,
 )
 from jinwu.statistics.significance import li_ma_snr
-from jinwu.spectral.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum, prepare_spectra
+from jinwu.spectral.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum, prepare_spectra, regroup_for_fit
+from jinwu.spectral.parameters import _prepared_spectrum_key
+from jinwu.workflows.joint_gti import common_gti_coverage
 from jinwu.time import Time
 from jinwu.spectral.upperlimit import (
     CountTemplateModel, UpperLimitObservation, XspecCountPredictor, estimate_upper_limit,
@@ -146,12 +148,23 @@ def _count_observation(spectrum: PreparedSpectrum, band: tuple[float, float]):
     if any(value is not None and float(value) != 1.0 for value in
            (source.areascal, background.areascal)):
         raise ValueError("Non-unit AREASCAL requires explicit FXT counting treatment")
-    mask = channel_mask_from_ebounds(
-        (response.channel, response.e_min, response.e_max),
-        EnergyBand(emin=band[0], emax=band[1], emin_unit="keV", emax_unit="keV"), None,
-    )
+    if spectrum.channel_rule is not None and spectrum.group_channel_range is not None:
+        # Reuse the exact EBOUNDS selection, before the minimum-count tail cut.
+        lo, hi = spectrum.group_channel_range
+        mask = (source.channels >= lo) & (source.channels <= hi)
+    else:
+        mask = channel_mask_from_ebounds(
+            (response.channel, response.e_min, response.e_max),
+            EnergyBand(emin=band[0], emax=band[1], emin_unit="keV", emax_unit="keV"),
+            rule=spectrum.channel_rule or "overlap",
+        )
+        if spectrum.group_channel_range is not None:
+            lo, hi = spectrum.group_channel_range
+            mask &= (source.channels >= lo) & (source.channels <= hi)
     if source.quality is not None:
         mask &= np.asarray(source.quality) == 0
+    if spectrum.group_channel_range is not None and background.quality is not None:
+        mask &= np.asarray(background.quality) == 0
     on, off = np.asarray(source.counts)[mask], np.asarray(background.counts)[mask]
     if any(np.any(values < 0) or not np.allclose(values, np.rint(values))
            for values in (on, off)):
@@ -173,7 +186,10 @@ def _count_observation(spectrum: PreparedSpectrum, band: tuple[float, float]):
         "net_rate": float((on.sum() - alpha * off.sum()) / source.exposure),
         "net_rate_error": float(np.sqrt(on.sum() + alpha**2 * off.sum()) / source.exposure),
         "significance": float(li_ma_snr(n_on=float(on.sum()), n_off=float(off.sum()), alpha=alpha)),
-        "count_band_keV": band,
+        "count_band_keV": band, "channel_rule": spectrum.channel_rule or "overlap",
+        "group_channel_range": spectrum.group_channel_range,
+        "group_min": spectrum.group_min, "grouped_bins": spectrum.grouped_bins,
+        "group_target_bins": spectrum.group_target_bins,
     }
     return observation, row
 
@@ -383,7 +399,9 @@ class FXTPipeline:
             missing = obsids - {item.obsid for item in self.input.spectra}
             if missing:
                 raise ValueError(f"No FXT spectrum for requested observations: {sorted(missing)}")
-            return [item for item in self.input.spectra if not obsids or item.obsid in obsids], []
+            spectra = [item for item in self.input.spectra if not obsids or item.obsid in obsids]
+            bands = {_prepared_spectrum_key(s): self.fit_band for s in spectra}
+            return regroup_for_fit(spectra, bands, outdir), []
         if catalog is None:
             catalog = self._catalog_for_run()
         prepared = prepare_spectra(
@@ -434,14 +452,8 @@ class FXTPipeline:
                 stops = np.asarray(gti.data["STOP"], dtype=float) + offset
             if not starts.size or not np.isfinite([starts, stops]).all() or np.any(stops <= starts):
                 raise ValueError(f"Invalid region-event GTIs: {path}")
-            gtis.append(merge_gti(starts, stops, tol=0.0))
-        edges = np.unique(np.concatenate([bounds for gti in gtis for bounds in gti]))
-        widths = np.diff(edges)
-        covered = np.logical_and.reduce([
-            np.isclose(exposure_per_bins(*gti, edges), widths, rtol=0, atol=1e-7) for gti in gtis
-        ]) & (widths > 1e-7)
-        starts, stops = merge_gti(edges[:-1][covered], edges[1:][covered], tol=0.0)
-        common = [] if starts is None else list(zip(starts, stops, strict=True))
+            gtis.append((starts, stops))
+        common = intersect_gti(gtis)
         segments = []
         for start, stop in common:
             if self.input.segment_window_s is not None:
@@ -543,6 +555,12 @@ class FXTPipeline:
             raise ValueError("FXT standard products require a readable fxt_products.json report") from exc
         if report.get("stage") != "standard_products":
             raise ValueError("Expected FXT standard products rather than an analysis result")
+        # Reports predating spectral settings used full-grid grouping.
+        saved_spectrum = report.get("spectrum")
+        if saved_spectrum is None:
+            saved_spectrum = jsonable(replace(FXT.default_spectrum, group_channel_range=None))
+        if saved_spectrum != jsonable(self.config.spectrum):
+            raise ValueError("FXT spectral settings changed; regenerate the standard products")
         if standard.count_band_keV != self.fit_band:
             raise ValueError("FXT fit band differs from the standard products; use matching fit_energy_range")
         requested = set(self.input.obsids)
@@ -657,6 +675,15 @@ class FXTPipeline:
                     start, stop = min(a for a, b in bounds), max(b for a, b in bounds)
                     if len(selected) == 1:
                         epoch["warnings"].append("Only one FXT module is available")
+                    else:
+                        coverage = common_gti_coverage(
+                            {s.module: s.grouped_pha for s in selected},
+                            reference_utc=self.input.trigger_time_utc or Time(0, format="ep").utc.isot,
+                            windows_s={s.module: (a - t0, b - t0) for s, (a, b) in zip(selected, bounds)},
+                            tolerance_s=1e-6,
+                        )
+                        epoch["joint_gti"] = coverage
+                        epoch["warnings"].extend(coverage["warnings"])
                     counts = [_count_observation(item, self.fit_band)[1] for item in selected]
                     for row in counts:
                         row.update(segment=segment, t_start=start - t0, t_stop=stop - t0,
@@ -690,7 +717,7 @@ class FXTPipeline:
         write_json(report, {"result": result, "input": replace(self.input, root=self.input.resolved_root()),
                             "catalog_spectra": self._catalog_spectra(catalog), "environment": collect_runtime_environment(),
                             "fit_band_keV": self.fit_band, "flux_band_keV": self.flux_band,
-                            "stage": "standard_products"})
+                            "spectrum": self.config.spectrum, "stage": "standard_products"})
         return result
 
     def run(self, *, overwrite: bool = False, standard: FXTResult | None = None) -> FXTResult:

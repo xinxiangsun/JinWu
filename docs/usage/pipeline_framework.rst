@@ -15,7 +15,14 @@
    from jinwu.workflows.pipeline import pipeline
    # inp 必须是与配置匹配的仪器 Input 对象
    job = pipeline(instrument('WXT'), inp)
+   print(job.plan(until='exposure_arm_qc', resume=True))
    result = job.run(until='exposure_arm_qc', resume=True)
+
+继承 ``InstrumentPipeline`` 的流水线可用 ``plan()`` 返回 Astropy 表格，
+列出 ``stage``、``action`` 和 ``reason``。预览读取输入、清单和产物，
+不执行阶段、不写清单。已通过校验的阶段为 ``REUSE``，已知需要重跑
+的为 ``RERUN``。若上游尚未完成，标为 ``PENDING``，实际运行后再按
+上游产物指纹判断。新清单保存各配置段的摘要值用于解释变化。
 
 检查实际结果与阶段状态，包括 ``needs_review``、失败和完成。
 改变输入文件、配置、代码依赖或已缓存输出会影响指纹。
@@ -45,7 +52,7 @@ FXT 和 WXT 可直接使用 ``scan()`` 返回的 ``Catalog``。同一份配置�
    from jinwu.workflows.pipeline import pipeline
 
    cfg = instrument("WXT")
-   cfg.spectrum = replace(cfg.spectrum, group_min_counts=5)
+   cfg.spectrum = replace(cfg.spectrum, group_target_bins=None, group_min_counts=5)
 
    catalog = scan(data_dir, config=cfg)
    result = pipeline(
