@@ -306,3 +306,4 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `wxt_spectral_lags` | `packages/jinwu-ep/src/jinwu/ep/wxt/lags.py` | 复用 WXT 指向流水线源区和背景区事件测量能段间时滞 | 是 |
 | `gbm_spectral_lags` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/lags.py` | 按 GBM 触发 TTE 的各道死时间和控制时间窗测量多能段时滞 | 是 |
 | `plot_spectral_lags` / `plot_lag_energy` | `packages/jinwu/src/jinwu/plotting/lags.py` | 绘制净光变、互相关与模拟峰分布以及时滞和能量的关系 | 是 |
+| `infer_spectral_lags` / `LagInference` | `packages/jinwu/src/jinwu/timing/lag_inference.py` | 从已测时滞反演互相关峰的置信集合，双侧检验零时滞，保留多峰分段和跨能段对校正 | 是 |

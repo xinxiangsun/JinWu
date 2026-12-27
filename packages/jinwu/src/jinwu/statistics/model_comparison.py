@@ -13,9 +13,8 @@ from statistics import NormalDist
 from typing import Any
 
 import numpy as np
+from scipy.special import gammaln, logsumexp, ndtri_exp
 from scipy.stats import beta
-from scipy.special import gammaln, logsumexp
-
 
 _NORMAL = NormalDist()
 
@@ -41,10 +40,9 @@ def p_to_sigma(p: float, *, sided: str = "one") -> float:
     One-sided endpoints give +inf/-inf; two-sided p=1 gives 0. Negative one-sided
     z is valid for p>0.5. No trials calibration or Bayes-factor reinterpretation.
 
-    极小非零 p 的 1-p 可能舍入到 1，引发底层 StatisticsError；输入或
-    sided 无效抛 ValueError。返回 float，不保证极端尾概率的数值精度。
-    Very small nonzero p can round 1-p to 1 and raise StatisticsError. Invalid p
-    or sided raises ValueError. Return float; extreme-tail precision is limited.
+    利用正态分布的对称性避免小尾概率做 1-p 时被舍入。输入或 sided 无效抛 ValueError。
+    Use symmetry to avoid losing a small tail in 1-p. Invalid p or sided raises
+    ValueError. Return float.
     参考 / Reference: https://docs.python.org/3/library/statistics.html#statistics.NormalDist.inv_cdf"""
 
     p = _probability(p)
@@ -55,30 +53,31 @@ def p_to_sigma(p: float, *, sided: str = "one") -> float:
             return float("inf")
         if p == 1.0:
             return float("-inf")
-        return float(_NORMAL.inv_cdf(1.0 - p))
+        return float(-_NORMAL.inv_cdf(p)) if p != 0.5 else 0.0
     if p == 0.0:
         return float("inf")
     if p == 1.0:
         return 0.0
-    return float(_NORMAL.inv_cdf(1.0 - p / 2.0))
+    if p < np.finfo(float).tiny:
+        return float(-ndtri_exp(math.log(p) - math.log(2)))
+    return float(-_NORMAL.inv_cdf(p / 2.0))
 
 
 def sigma_to_p(sigma: float, *, sided: str = "one") -> float:
     """高斯 z 转尾概率 / Convert finite Gaussian z to a tail probability.
 
     单侧为 1-Phi(sigma)，双侧为 2*(1-Phi(abs(sigma)))；返回无量纲 float。
-    非有限 sigma 或非法 sided 抛 ValueError；大 sigma 可能因相减消失为 0。
-    Use 1-Phi(sigma) for one side, 2*(1-Phi(abs(sigma))) for two sides. Return
-    float probability. Nonfinite sigma/unknown sided raises ValueError. CDF
-    subtraction may round extreme tails to zero; no detection-trials correction."""
+    非有限 sigma 或非法 sided 抛 ValueError。使用互补误差函数保留较小尾概率。
+    Use the complementary error function to retain small tails. Return a float
+    probability. Nonfinite sigma/unknown sided raises ValueError. No trials correction."""
 
     sigma = float(sigma)
     if not np.isfinite(sigma):
         raise ValueError("sigma must be finite")
     if sided not in {"one", "two"}:
         raise ValueError("sided must be 'one' or 'two'")
-    one_sided = 1.0 - _NORMAL.cdf(sigma)
-    return float(one_sided if sided == "one" else 2.0 * (1.0 - _NORMAL.cdf(abs(sigma))))
+    z = sigma / math.sqrt(2.0)
+    return math.erfc(z) / 2 if sided == "one" else math.erfc(abs(z))
 
 
 @dataclass(frozen=True)

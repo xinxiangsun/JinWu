@@ -135,6 +135,79 @@ T90 或 T100 谱对照时，注意 XSELECT 终点事件及实际窗口的差别�
 ``near_fraction``，后者为模拟离散峰位于原最高点或左右各一箱的比例。
 多峰时建议改变时间箱宽度、源窗和背景窗做对照，避免将不同脉冲的相对权重解释成单一延迟。
 
+置信区间与非零时滞检验
+----------------------
+
+用已经测好的结果独立计算，直接传入内存对象或从原来的五张表恢复。
+无需重抽事件、重跑流水线或重新模拟峰位。
+
+.. code-block:: python
+
+   from jinwu.timing import infer_spectral_lags
+
+   inferred = infer_spectral_lags(result, confidence=0.95)
+   print(inferred.pairs["reference", "band", "status", "lag",
+                        "p_zero", "p_family", "reject_zero"])
+   print(inferred.intervals)
+
+目标是给定时间窗、分箱和搜索范围内，**期望净计数率曲线** 的互相关最高峰，
+沿用整数位移和三点二次插值。单位为观测者系秒，正值表示参考带晚到。
+分箱过粗、脉冲形状随能量改变、峰在窗外或有多个脉冲时，峰位可能偏离物理平移量。
+
+* ``p_zero`` 为单对能段的近似双侧 p 值，检验该峰是否位于零时滞。
+  ``p_family`` 在所有预先计划的能段对上做 Bonferroni 校正。
+  ``reject_zero`` 使用校正后的 p 值和 ``1 - confidence``。
+  ``sigma`` 和 ``sigma_family`` 为对应双侧高斯等效值。极小的 p 值有数值下限
+  ``pairs.meta["p_floor"]``。普通规模的模拟无法验证极端尾概率。
+* 默认比较数为本次请求的全部能段对，含未通过质量筛选者。
+  如果预先计划同时分析三台探测器，每台五对，请为三个结果分别传
+  ``family_size=15``。该校正允许共享参考带。事后选择时间窗、箱宽或背景模型
+  带来的试验次数仍需另外考虑。
+* ``intervals`` 逐段保存 ``low``、``high``，``scope`` 为 ``pair`` 或
+  ``family``，分别表示单对区间与整组同时区间。``ci_parts``、``family_parts``
+  是各自的分段数。``ci_low`` 至 ``ci_high`` 及 ``family_low`` 至
+  ``family_high`` 只给出最外侧端点。**判断是否包含零要查各段** 。
+  例如负、正两个独立峰都可能成立，零仍可被排除，此时不能确定时滞的方向。
+* ``ci_limited`` 或 ``family_limited`` 表示集合触及实际搜索边缘，端点受限。
+  测量未通过质量筛选时保留原状态。最高点相邻位移没有可估计的斜率噪声时
+  标记 ``zero_variance``，保留峰位。两种情况下均不给区间和 p 值，
+  ``reject_zero`` 为缺失，无法判断时滞是否为零。
+
+统计假设与算法
+^^^^^^^^^^^^^^
+
+假设不相交能段的原始 ON、OFF 是独立泊松计数，活时间已知，背景投影无偏。
+空间背景逐箱传播 ON 和按比例缩放的 OFF 方差。时间背景将同一控制窗的
+泊松方差投影到所有箱，保留非对角协方差。未包括背景模型偏差、死时间模型误差、
+跨仪器时钟误差或系统误差。小计数时正态近似和筛选后的覆盖率均需用注入另行检验。
+
+设 X、Y 是参考带与比较带的净率，P 为零填充平移矩阵。各位移的归一化因子相同，
+可直接比较未归一化得分 :math:`S_k=X^T P_k Y`。对任意得分差对应的矩阵
+:math:`A=P_j-P_k`，用两带的协方差估计 :math:`V_X,V_Y` 计算
+
+.. math::
+
+   T = \mathrm{tr}(A^T V_X A V_Y), \qquad
+   \widehat V = Y^T A^T V_X A Y + X^T A V_Y A^T X - T .
+
+两个二次型各含一份乘积噪声，因此减去一份 T。噪声估计波动时用 T 作为方差下限。
+独立随机变量乘积的标量情形见
+`Goodman (1960) <https://doi.org/10.1080/01621459.1960.10483369>`_。
+
+对每个候选格点 k，检验它能否是期望最高点。实测最高点从 K 个格点中选出，
+故得分差的单侧正态尾概率按 K−1 个可能的竞争格点校正。格内偏移
+:math:`q\in[-1/2,1/2]` 再检验抛物线斜率是否为零，
+
+.. math::
+
+   D_k(q) = (S_{k+1}-S_{k-1})/2 + q(S_{k+1}+S_{k-1}-2S_k).
+
+按 `von Luxburg 与 Franz (2009) <https://arxiv.org/abs/0711.0198>`_
+介绍的 Fieller 思路反演线性组合检验，直接求解二次不等式，避免除以不确定的曲率。
+JinWu 将单对错误预算的 10% 给格点检验、90% 给双侧斜率检验，保留两者都接受的
+全部候选时滞。零时滞的组合 p 值取两个 p 值分别除以预算比例后的较小值，上限为 1。
+预算划分与格点检验是本实现的选择。区间与检验都采用近似分布，不能保证任意光变的覆盖率。
+
 保存与绘图
 ----------
 
@@ -149,9 +222,16 @@ T90 或 T100 谱对照时，注意 XSELECT 终点事件及实际窗口的差别�
    fig.savefig("lag_run/diagnostic.png", dpi=180)
    ax = plot_lag_energy(saved)
    ax.figure.savefig("lag_run/lag_energy.png", dpi=180)
+   inferred = infer_spectral_lags(saved)
+   inferred.pairs.write("lag_run/inference.ecsv")
+   inferred.intervals.write("lag_run/intervals.ecsv")
+   ax = plot_lag_energy(inferred)
+   ax.figure.savefig("lag_run/lag_confidence.png", dpi=180)
 
 五份 ECSV 分别保存能段、光变、能段对、相关曲线和联合模拟。
 默认禁止覆盖。相关曲线的实心点和空心点标记最高峰和次峰。
 时滞–能量图的阴影是参考带，横线表示真实能道覆盖，竖线表示模拟分位区间。
 选择全部能段对时，可通过 ``plot_lag_energy(saved, reference=1)``
 改用另一个参考带，并相应反转时滞符号。
+传入 ``LagInference`` 时竖线改画整组同时置信集合，各段分别显示，
+三角形标出触及搜索边界的端点。

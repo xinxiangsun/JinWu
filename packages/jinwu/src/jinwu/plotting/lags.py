@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 if TYPE_CHECKING:
-    from jinwu.timing import SpectralLagResult
+    from jinwu.timing import LagInference, SpectralLagResult
 
 
 def plot_spectral_lags(result: SpectralLagResult, *, title: str | None = None, figsize=None):
@@ -98,12 +98,14 @@ def plot_spectral_lags(result: SpectralLagResult, *, title: str | None = None, f
     return fig
 
 
-def plot_lag_energy(result: SpectralLagResult, *, reference=None, ax=None, color=None):
+def plot_lag_energy(result: SpectralLagResult | LagInference, *, reference=None, ax=None, color=None):
     """Plot delays relative to one band on a log energy axis and return the axes.
 
-    Horizontal bars give the actual energy range. Vertical lines mark the
-    16th to 84th percentiles of the trials, independently of the observed
-    peak (dot). The shaded region is the reference. An unmeasurable band
+    Horizontal bars give the actual energy range. For SpectralLagResult,
+    vertical lines show the 16th to 84th percentiles of the peak trials.
+    For LagInference, they show the simultaneous confidence set, retaining
+    gaps between components. Triangles indicate bounds limited by the lag
+    search. The shaded region is the reference. An unmeasurable band
     is labelled at the top and contributes no point. For all-pair results
     any reference may be chosen without recomputing the correlations.
     """
@@ -112,6 +114,7 @@ def plot_lag_energy(result: SpectralLagResult, *, reference=None, ax=None, color
     from .plotstyle import series_style, style_context
 
     bands, pairs = result.bands, result.pairs
+    intervals = getattr(result, "intervals", None)
     if reference is None:
         reference = int(pairs["reference"][0])
     if (not isinstance(reference, Integral) or isinstance(reference, bool)
@@ -126,6 +129,10 @@ def plot_lag_energy(result: SpectralLagResult, *, reference=None, ax=None, color
         if color is None:
             color = series_style(0)["color"]
         ax.set(xscale="log", xlabel="Observed energy (keV)", ylabel="Lag (s)")
+        if intervals is not None:
+            intervals = intervals[intervals["scope"] == "family"]
+            level = pairs.meta["confidence"]
+            ax.set_ylabel(f"Lag (s) · {100 * level:g}% simultaneous CI")
         ax.axvspan(bands["emin"][reference], bands["emax"][reference], color=color, alpha=.1)
         ax.axhline(0, color="0.55", ls="--", lw=.9)
         for row in rows:
@@ -139,7 +146,16 @@ def plot_lag_energy(result: SpectralLagResult, *, reference=None, ax=None, color
             sign = 1 if forward else -1
             y = sign * row["lag"]
             ax.hlines(y, lo, hi, color=color, lw=1)
-            ax.vlines(x, sign * row["mc_q16"], sign * row["mc_q84"], color=color, lw=2)
+            if intervals is None:
+                ax.vlines(x, sign * row["mc_q16"], sign * row["mc_q84"], color=color, lw=2)
+            else:
+                parts = intervals[(intervals["reference"] == row["reference"])
+                                  & (intervals["band"] == row["band"])]
+                ax.vlines(np.full(len(parts), x), sign * parts["low"], sign * parts["high"], color=color, lw=2)
+                if row["family_limited"]:
+                    for end in (row["family_low"], row["family_high"]):
+                        if abs(end) == pairs.meta["grid_limit_s"]:
+                            ax.scatter(x, sign * end, marker="^" if sign * end > 0 else "v", color=color)
             ax.scatter(x, y, s=30, color=color, edgecolor=ax.get_facecolor(), zorder=3)
         ax.set_xlim(bands["emin"].min() / 1.08, bands["emax"].max() * 1.08)
         ax.margins(y=.16)

@@ -5,6 +5,8 @@ from importlib import import_module
 _EXPORTS = {
     "spectral_lags": "lags",
     "SpectralLagResult": "lags",
+    "infer_spectral_lags": "lag_inference",
+    "LagInference": "lag_inference",
     "hardness_ratio": "hardness",
     "hardness_curve": "hardness",
     "FitResult": "fit",
