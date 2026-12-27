@@ -5,7 +5,7 @@ from dataclasses import dataclass
 import numpy as np
 from astropy import units as u
 
-from .lags import _counts
+from ._lag_counts import NativeCounts
 
 
 @dataclass(frozen=True)
@@ -23,26 +23,15 @@ class RateBand:
 
 def rate_bands(result):
     """Recover per-band rates and noise from the raw ON and OFF measurements."""
-    curves, bands = result.lightcurves, result.bands
-    live = curves["exposure"].quantity.to_value(u.s)
-    if not np.isfinite(live).all() or np.any(live <= 0):
-        raise ValueError("Expected positive finite exposure in every time bin")
-    on = _counts(curves["on"], "on").T
-    rates = curves["net_rate"].quantity.to_value(u.ct / u.s).T
-    if "off" in curves.colnames:
-        off = _counts(curves["off"], "off").T
-        alpha = bands["alpha"].value[:, None]
-        background = off * alpha
-        diagonal = (on + off * alpha**2) / live**2
-        factors = np.empty((len(bands), 0, len(live)))
+    data = NativeCounts.from_result(result)
+    live = data.live
+    rates = result.lightcurves["net_rate"].quantity.to_value(u.ct / u.s).T
+    if data.alpha is not None:
+        diagonal = (data.on + data.off * data.alpha[:, None]**2) / live**2
+        factors = np.empty((len(data.on), 0, len(live)))
     else:
-        off = _counts(bands["off_by_window"], "off_by_window")
-        weights = curves["off_weights"].value.T
-        background = off @ weights
-        diagonal = on / live**2
-        factors = np.sqrt(off[:, :, None]) * (weights / live)
-    if not np.allclose((on - background) / live, rates, rtol=1e-10, atol=1e-12):
-        raise ValueError("Inconsistent ON/OFF counts, exposure or net rates")
+        diagonal = data.on / live**2
+        factors = np.sqrt(data.off[:, :, None]) * (data.weights / live)
     return [RateBand(x, v, f) for x, v, f in zip(rates, diagonal, factors, strict=True)]
 
 

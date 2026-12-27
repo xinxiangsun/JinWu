@@ -307,3 +307,6 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `gbm_spectral_lags` | `packages/jinwu-fermi/src/jinwu/fermi/gbm/lags.py` | 按 GBM 触发 TTE 的各道死时间和控制时间窗测量多能段时滞 | 是 |
 | `plot_spectral_lags` / `plot_lag_energy` | `packages/jinwu/src/jinwu/plotting/lags.py` | 绘制净光变、互相关与模拟峰分布以及时滞和能量的关系 | 是 |
 | `infer_spectral_lags` / `LagInference` | `packages/jinwu/src/jinwu/timing/lag_inference.py` | 从已测时滞反演互相关峰的置信集合，双侧检验零时滞，保留多峰分段和跨能段对校正 | 是 |
+| `mccf` / `MCCFResult` | `packages/jinwu/src/jinwu/timing/lag_mccf.py` | 从原始能段计数测量多尺度相位平均互相关，分开积分宽度和时滞步长，报告自动选窗和各尺度峰位 | 是 |
+| `calibrate_lags` / `LagCalibration` | `packages/jinwu/src/jinwu/timing/lag_calibration.py` | 联合模拟原始 ON/OFF 计数，校准宽度选择、非零时滞检验与跨尺度置信集合 | 是 |
+| `plot_lag_stability` | `packages/jinwu/src/jinwu/plotting/lags.py` | 绘制峰位随积分窗宽的变化、所选窗宽与各段同时置信集合 | 是 |

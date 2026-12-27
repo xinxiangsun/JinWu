@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from numbers import Integral, Real
 
 import numpy as np
 from astropy import units as u
@@ -12,7 +11,7 @@ from jinwu.statistics.model_comparison import p_to_sigma
 from scipy.special import ndtr
 
 from ._lag_variance import peak_moments, rate_bands
-from .lags import SpectralLagResult, _ccf, _peaks
+from .lags import SpectralLagResult, _ccf, _family_size, _peaks
 
 # Reserve part of each test's error budget for choosing the discrete peak.
 _GRID_SHARE = 0.10
@@ -160,12 +159,8 @@ def infer_spectral_lags(
         bounds are flagged. No inference is made for a failed quality gate
         or zero estimated slope variance at the peak (status zero_variance).
     """
-    if not isinstance(confidence, Real) or not 0 < float(confidence) < 1:
-        raise ValueError("confidence must be between zero and one")
     pairs = result.pairs
-    size = len(pairs) if family_size is None else family_size
-    if not isinstance(size, Integral) or isinstance(size, bool) or size < len(pairs):
-        raise ValueError("family_size must include all requested pairs")
+    size = _family_size(pairs, confidence, family_size)
     alpha = 1. - float(confidence)
     dt = pairs.meta["dt_s"]
     shifts = np.arange(len(result.ccf)) - len(result.ccf) // 2

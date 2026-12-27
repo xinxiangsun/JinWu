@@ -31,6 +31,12 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
      - :mod:`jinwu.timing.lags`，见 :doc:`usage/spectral_lags`
    * - infer_spectral_lags、LagInference
      - :mod:`jinwu.timing.lag_inference`，见 :doc:`usage/spectral_lags`
+   * - mccf、MCCFResult
+     - :mod:`jinwu.timing.lag_mccf`，见 :doc:`usage/spectral_lags`
+   * - calibrate_lags、LagCalibration
+     - :mod:`jinwu.timing.lag_calibration`，见 :doc:`usage/spectral_lags`
+   * - plot_lag_stability、plot_lag_energy
+     - :mod:`jinwu.plotting.lags`
    * - snr
      - :mod:`jinwu.statistics.significance`
    * - LightcurveFitter、fit_binned_lightcurve

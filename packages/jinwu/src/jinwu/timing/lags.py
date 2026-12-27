@@ -4,18 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields
 from itertools import combinations
-from numbers import Integral
+from numbers import Integral, Real
 from pathlib import Path
 
 import numpy as np
 from astropy import units as u
 from astropy.table import Table
-from jinwu.statistics.model_comparison import (
-    _as_count_array,
-    empirical_tail_probability,
-)
+from jinwu.statistics.model_comparison import empirical_tail_probability
 from scipy.fft import irfft, next_fast_len, rfft
 from scipy.signal import find_peaks
+
+from ._lag_counts import NativeCounts
 
 _MIN_NET_SNR = 3.0
 _MAX_CONSTANT_TAIL = 0.01
@@ -79,46 +78,13 @@ def _bands_keV(bands):
     return limits
 
 
-def _counts(values, name):
-    if np.any(getattr(values, "mask", False)):
-        raise ValueError(f"Masked {name} are not observed counts")
-    if getattr(values, "unit", None) is not None:
-        values = u.Quantity(values).to_value(u.ct)
-    return _as_count_array(values, name).reshape(np.shape(values))
-
-
 def _lightcurves(counts, off_counts, alpha, off_weights, edges, energy, live):
     """Align raw inputs and preserve the OFF-to-ON projection for resampling."""
-    nb, nt = len(energy), len(live)
-    if np.shape(counts) != (nb, nt) or np.ndim(off_counts) != 2 or np.shape(off_counts)[0] != nb:
-        raise ValueError("Expected raw ON and OFF arrays with one row per band")
-    on = _counts(counts, "counts")
-    off = _counts(off_counts, "off_counts")
-    if (alpha is None) == (off_weights is None):
-        raise ValueError("Supply either spatial alpha or temporal off_weights")
-    if alpha is not None:
-        scale = np.broadcast_to(u.Quantity(alpha).to_value(u.one), (nb,))
-        if off.shape != on.shape or not np.isfinite(scale).all() or np.any(scale <= 0):
-            raise ValueError("Expected aligned OFF counts with positive, finite ON/OFF scaling")
-
-        def project(values):
-            return values * scale[:, None]
-
-        variance = off.sum(axis=1) * scale**2
-    else:
-        weights = u.Quantity(off_weights).to_value(u.one)
-        if (weights.shape != (off.shape[1], nt) or not np.isfinite(weights).all()
-                or np.any(weights < 0) or np.any(weights.sum(axis=0) <= 0)):
-            raise ValueError("Expected nonnegative OFF weights mapping control windows to every bin")
-
-        def project(values):
-            return values @ weights
-
-        # A temporal OFF observation is shared. Sum its coefficients before
-        # squaring to include the covariance of the predicted background.
-        variance = off @ weights.sum(axis=1)**2
-
-    background = project(off)
+    nb = len(energy)
+    data = NativeCounts.prepare(counts, off_counts, alpha, off_weights, live, nb)
+    on, off = data.on, data.off
+    background = data.project(off)
+    variance = data.total_background_variance()
     rates = (on - background) / live
     on_sum = on.sum(axis=1)
     net = on_sum - background.sum(axis=1)
@@ -130,11 +96,11 @@ def _lightcurves(counts, off_counts, alpha, off_weights, edges, energy, live):
                         on=on.T, expected_background=background.T, net_rate=rates.T * u.ct / u.s))
     if alpha is not None:
         curves["off"] = off.T
-        info["alpha"] = scale
+        info["alpha"] = data.alpha
     else:
-        curves["off_weights"] = weights.T
+        curves["off_weights"] = data.weights.T
         info["off_by_window"] = off
-    return on, off, project, info, curves
+    return on, off, data.project, info, curves
 
 
 def _ccf(rates, ref, band, shifts):
@@ -170,7 +136,7 @@ def _peaks(ccf, shifts, step):
     return lag, peak, unique & boundary, tied
 
 
-def _peak_diagnostics(ccf, grid, draws):
+def _peak_diagnostics(ccf, grid, draws=None):
     """Compare distinct local maxima and count trials within one grid step."""
     second = np.full(len(ccf), np.nan)
     height = np.full(len(ccf), np.nan)
@@ -184,11 +150,41 @@ def _peak_diagnostics(ccf, grid, draws):
         if others:
             second[i] = grid[others[0]]
             height[i] = row[others[0]]
-        if np.count_nonzero(np.isclose(row, row[best], rtol=1e-12, atol=1e-14)) == 1:
+        if draws is not None and np.count_nonzero(np.isclose(row, row[best], rtol=1e-12, atol=1e-14)) == 1:
             # Rounding the interpolated peak to its nearest bin recovers
             # the winning discrete sample. Invalid trials do not count.
             near[i] = np.mean(np.abs(draws[:, i] - grid[best]) < 1.5 * (grid[1] - grid[0]))
     return second, height, near
+
+
+def _lag_status(bands, ref, band, height, edge, tied, valid=1., *, tail=None):
+    """Apply band quality to peaks on the current correlation grid."""
+    weak = np.minimum(bands["net_snr"][ref], bands["net_snr"][band]) < _MIN_NET_SNR
+    if tail is None:
+        tail = bands["constant_tail"].value
+    steady = np.maximum(tail[ref], tail[band]) > _MAX_CONSTANT_TAIL
+    return np.select(
+        [weak, ~np.isfinite(height), height <= 0, tied, edge, steady, valid < _MIN_VALID],
+        ["weak_signal", "flat", "nonpositive", "tied_peak", "edge_peak", "no_variability", "unstable"],
+        default="ok",
+    )
+
+
+def _family_size(pairs, confidence, family_size):
+    """Count every planned pair, including failed measurements."""
+    if not isinstance(confidence, Real) or not 0 < float(confidence) < 1:
+        raise ValueError("confidence must be between zero and one")
+    size = len(pairs) if family_size is None else family_size
+    if not isinstance(size, Integral) or isinstance(size, bool) or size < len(pairs):
+        raise ValueError("family_size must include all requested pairs")
+    return int(size)
+
+
+def _constant_source(on, off, project, live):
+    """ON means under a time-independent source and the measured background."""
+    mean_off = project(off)
+    net = on - mean_off
+    return np.maximum(net.sum(axis=1, keepdims=True), 0) * (live / live.sum()) + mean_off
 
 
 def _simulate(on, off, project, live, ref, band, shifts, step, n, seed):
@@ -199,10 +195,8 @@ def _simulate(on, off, project, live, ref, band, shifts, step, n, seed):
     """
     # Separate streams keep ON draws identical across background choices.
     on_rng, off_rng, null_rng = map(np.random.default_rng, np.random.SeedSequence(seed).spawn(3))
-    mean_off = project(off)
-    net = on - mean_off
-    constant = np.maximum(net.sum(axis=1, keepdims=True), 0) * (live / live.sum()) + mean_off
-    observed = np.var(net / live, axis=1)
+    constant = _constant_source(on, off, project, live)
+    observed = np.var((on - project(off)) / live, axis=1)
     null_variance = np.empty((n, len(on)))
     samples = np.empty((n, len(ref)))
     hits = np.zeros(len(ref), dtype=int)
@@ -310,13 +304,7 @@ def spectral_lags(
     info["constant_tail"] = tail
     second, secondary_height, near = _peak_diagnostics(ccf, shifts * step, draws)
     valid = np.isfinite(draws).mean(axis=0)
-    weak = np.minimum(info["net_snr"][ref], info["net_snr"][band]) < _MIN_NET_SNR
-    steady = np.maximum(tail[ref], tail[band]) > _MAX_CONSTANT_TAIL
-    status = np.select(
-        [weak, ~np.isfinite(height), height <= 0, tied, edge, steady, valid < _MIN_VALID],
-        ["weak_signal", "flat", "nonpositive", "tied_peak", "edge_peak", "no_variability", "unstable"],
-        default="ok",
-    )
+    status = _lag_status(info, ref, band, height, edge, tied, valid)
     ok = status == "ok"
     quantiles = np.full((3, len(ref)), np.nan)
     if ok.any():

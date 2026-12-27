@@ -4,6 +4,9 @@ Changelog
 未发布
 ------
 
+* :doc:`usage/spectral_lags` 新增多尺度 MCCF、自动选窗和跨尺度峰位比较。
+  ``calibrate_lags`` 从原始 ON/OFF 计数联合模拟，校准搜索后的非零时滞检验与分段置信集合。
+  原有 CCF 和 ``infer_spectral_lags`` 仍可单独使用。
 * LF 红移外推、背景先验、模拟光变、模拟能谱和触发预测从公开 JinWu 源码与发行配置移出。
 
 v0.5.8 (2026-12-27)
