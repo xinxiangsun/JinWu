@@ -65,17 +65,17 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
 安装发布版
 ----------
 
-核心与仪器插件为独立发行包。以下以 0.5.8 为例，按需选择插件。
+核心与仪器插件为独立发行包。以下以 0.5.9 为例，按需选择插件。
 
 .. code-block:: bash
 
-   python -m pip install 'jinwu==0.5.8'
+   python -m pip install 'jinwu==0.5.9'
    # 按需选择仪器插件和 Rust 扩展
-   python -m pip install 'jinwu-ep==0.5.8'
-   python -m pip install 'jinwu-swift[ukssdc,survey]==0.5.8'
-   python -m pip install 'jinwu-fermi[search,rsp]==0.5.8'
-   python -m pip install 'jinwu-gw==0.5.8'
-   python -m pip install 'jinwurs==0.5.8'
+   python -m pip install 'jinwu-ep==0.5.9'
+   python -m pip install 'jinwu-swift[ukssdc,survey]==0.5.9'
+   python -m pip install 'jinwu-fermi[search,rsp]==0.5.9'
+   python -m pip install 'jinwu-gw==0.5.9'
+   python -m pip install 'jinwurs==0.5.9'
 
 PyPI 的实际文件决定可安装版本与平台。``jinwurs`` 的发布目标为 Linux x86_64 与
 macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展。
@@ -91,13 +91,13 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
    # 只装四个插件及其依赖
    conda install 'jinwu-gw>=0.5.7' jinwu-fermi jinwu-gecam jinwu-coordination
    # 安装日常分析、星表、聚类、BXA 和文档依赖
-   conda install 'jinwu=0.5.8[extras=conda]'
+   conda install 'jinwu=0.5.9[extras=conda]'
 
 新版本发布后，由于索引同步需要时间，若暂时找不到，请先检查频道中是否已有该版本。
 Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免 zsh 展开方括号。
 与 pip 的 ``jinwu[all]`` 相比，这个组只少了 ``jinwurs``。
 ``conda-pypi`` 只索引纯 Python wheel，无法直接提供 Rust 扩展。需要加速时，
-完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.5.8'``。
+完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.5.9'``。
 两个组都不自动安装 Swift。
 
 从 0.5.7 起，``jinwu-fermi`` 可使用 ``astro-gdt 2.1.0`` 和 ``astro-gdt-fermi 2.1.1``。
