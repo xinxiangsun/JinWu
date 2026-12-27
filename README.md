@@ -32,6 +32,8 @@ python -m pip install jinwu
 python -m pip install "jinwu[ep]"
 ```
 
+多能段时滞分析支持 GBM TTE、WXT 指向产品和已分箱的 ON/OFF 计数。测量与统计推断可以独立运行，见[时滞、置信区间与零时滞检验](docs/usage/spectral_lags.rst)。
+
 核心与仪器包共享 `jinwu` 命名空间。其他仪器插件和可选功能见下方的可选依赖。
 
 ### 通过 Conda 安装 JinWu
@@ -39,7 +41,7 @@ python -m pip install "jinwu[ep]"
 启用 Rattler、`conda-forge` 和 `conda-pypi` 后，可以在目标环境中安装日常分析依赖。
 
 ```bash
-conda install 'jinwu=0.5.7[extras=conda]'
+conda install 'jinwu=0.5.8[extras=conda]'
 ```
 
 与 pip 的 `jinwu[all]` 相比，这个组只少了 Rust 加速包 `jinwurs`。两者都不自动安装 Swift。

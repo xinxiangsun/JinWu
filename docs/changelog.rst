@@ -6,6 +6,22 @@ Changelog
 
 * LF 红移外推、背景先验、模拟光变、模拟能谱和触发预测从公开 JinWu 源码与发行配置移出。
 
+v0.5.8 (2026-12-27)
+-------------------
+
+* 新增 :doc:`usage/spectral_lags`。GBM 触发 TTE、WXT 指向和原始 ON/OFF 计数共用
+  互相关峰位测量。``infer_spectral_lags`` 独立给出近似置信区间、非零时滞双侧检验、
+  多重比较校正和分段结果。实测峰位的泊松重采样分位数仍单独保留。
+* EP、GBM 和 GECAM 使用仪器配置中的能道规则，核对 PHA、背景、RMF 及 ARF 的网格。
+  WXT、FXT 和 GRM 先排除带外道再分组。WXT 保留 0.5–4.0 keV 内的完整道，
+  默认以约 20 组为目标。FXT 目标为 50–100 组，稀疏谱按实际可用道数分组。
+* 修正 WXT 恢复缓存与探测判定、BXA 通量能段的一致性，新增硬度曲线、
+  共同 GTI 和响应折叠后的计数预测诊断。见 :doc:`usage/ep_wxt_fxt`、
+  :doc:`usage/source_analysis` 与 :doc:`usage/bxa_fitting`。
+* 拆分 GBM 和 WXT 工作流、时标与上限计算。``pipeline.plan()`` 可预览各阶段
+  的执行、复用及失效原因。见 :doc:`usage/pipeline_framework`。
+  EP、Fermi、GECAM 与 coordination 插件需要 0.5.8 或更高的 0.5 系列核心包。
+
 v0.5.7 (2026-12-20)
 -------------------
 

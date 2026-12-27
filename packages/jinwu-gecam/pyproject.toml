@@ -4,12 +4,12 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-gecam"
-version = "0.5.7"
+version = "0.5.8"
 description = "GECAMTools interfaces and resumable GECAM workflows for jinwu."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"
-dependencies = ["jinwu>=0.5.0,<0.6"]
+dependencies = ["jinwu>=0.5.8,<0.6"]
 
 [project.urls]
 Repository = "https://github.com/xinxiangsun/jinwu"
