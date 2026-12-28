@@ -81,7 +81,8 @@ def run_config(
                        wait=wait, ssh_password=ssh_password, remote_config=remote_config,
                        resume=resume, wxt_pipelines=wxt_pipelines, standard=standard, optical=optical,
                        correct_galactic_extinction=correct_galactic_extinction, duty=duty)
-    if source or "transient" in config or "wxt_events" in config:
+    sky_mode = (config.get("sky") or {}).get("mode")
+    if source or "transient" in config or "wxt_events" in config or sky_mode in ("counterpart", "both"):
         report = _run_source(config, target, base, output, **acquisition)
         return DailyRun(int(report["status"] != "completed"), observation=report)
     if "observation" in config:
@@ -568,14 +569,19 @@ def _execute_observation(config, target, base, output, *,
     write_json(report_path, report)
     if transient is not None:
         from .epta.sky import run_sky
-        from .epta.flux_density import save_flux_density
+        from .epta.flux_density import read_xray_rows, save_flux_density
 
+        evolution = report.get("evolution", {})
+        xray_rows = read_xray_rows(evolution)
         report["flux_density"] = save_flux_density(
-            output, analysis_target, report.get("evolution", {}), optical,
+            output, analysis_target, evolution, optical,
             correct_galactic_extinction=correct_galactic_extinction,
-            active_counterpart=config.get("_active_counterpart"),
+            active_counterpart=config.get("_active_counterpart"), xray_rows=xray_rows,
         )
-        report["sky"] = run_sky(config.get("sky"), output / "sky", base=base)
+        report["sky"] = run_sky(config.get("sky"), output / "sky", base=base, target=analysis_target,
+                                xray_rows=xray_rows, online=not local_only, cache=cache_root)
+        if not report["products"] and not pending and report["sky"].get("counterpart_search"):
+            report["status"] = report["sky"]["status"]
     if transient is not None or report["products"]:
         from .reporting import _save_briefing, _source_briefing
 

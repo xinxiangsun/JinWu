@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 import re
+from tempfile import TemporaryDirectory
 from typing import Any, Mapping
 import numpy as np
 
@@ -74,6 +75,17 @@ def jsonable(value: Any, *, stringify_unknown: bool = False) -> Any:
     if isinstance(value, (str, bool, int, float)) or value is None:
         return value
     return str(value) if stringify_unknown else value
+
+
+def write_ecsv(path: str | Path, table) -> Path:
+    """Publish an Astropy table atomically, including its units and metadata."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=path.parent) as temporary:
+        pending = Path(temporary) / path.name
+        table.write(pending, format="ascii.ecsv")
+        pending.replace(path)
+    return path
 
 
 def write_json(path: str | Path, payload: Any) -> Path:

@@ -143,6 +143,114 @@ AB 换算使用有出处的同滤镜转换值或零点。默认保留原报的�
 光学候选坐标可单独更新，与 X 射线提取坐标独立。
 更新对应体坐标后，尚未关联的测光仍在图表中标明。
 
+.. _epta-counterparts:
+
+值班时查对应体和历史光变
+------------------------
+
+只有定位时可以直接使用 ``run_sky``，无需先准备 WXT/FXT 数据。
+``mode="counterpart"`` 查任意类型的对应体，``"both"`` 还会生成宿主和恒星候选图。
+原有调用默认使用 ``"host"``。请同时使用本版 ``jinwu`` 和 ``jinwu-ep[epta]``。
+
+.. code-block:: python
+
+   from astropy.table import Table
+   from jinwu.ep.epta import run_sky
+
+   sky = {
+       "mode": "counterpart", "online": True, "lightcurves": True,
+       "localizations": [
+           dict(kind="wxt", ra_deg=17.789, dec_deg=1.794,
+                source="https://gcn.nasa.gov/circulars/46343"),
+           dict(kind="fxt", ra_deg=17.8019, dec_deg=1.8008,
+                source="https://gcn.nasa.gov/circulars/46356"),
+       ],
+       "counterparts": [dict(name="NOT optical candidate", ra_deg=17.80070833,
+                             dec_deg=1.80052778, source="https://gcn.nasa.gov/circulars/46335")],
+   }
+   field = run_sky(sky, "analysis/EP261122b/sky", target={"name": "EP261122b"})
+   print(field["status"], field["aladin"], field["report"])
+   candidates = Table.read(field["counterpart_search"]["table"])
+   print(candidates["rank", "source_id", "separation_arcsec", "simbad_Vmag",
+                    "gaia_Gmag", "rgeo_pc", "rosat_id"][:5])
+   print(field["lightcurves"].get("plot"), field["lightcurves"].get("services"))
+
+这里使用 `WXT <https://gcn.nasa.gov/circulars/46343>`_、
+`FXT <https://gcn.nasa.gov/circulars/46356>`_ 和
+`NOT <https://gcn.nasa.gov/circulars/46335>`_ 分别报告的位置。
+WXT 默认半径 3′，FXT 默认 10″，可分别覆盖 ``radius_arcsec``。
+程序按最小圈选取候选，保留其余误差圈作参照。``counterparts.ecsv`` 是核查顺序，
+``candidates.ecsv`` 是各星表原坐标的逐圈记录。排序、距离和交叉匹配限制见
+:ref:`counterpart-catalogs`。有触发时间时请提供 ``trigger_time_utc``，用于自行校正和光变标线。
+
+* 浏览器打开 ``aladin.html`` 即可切换光学、FXT 放大图与 ROSAT/RASS 计数图。
+  页面内嵌已取得的 FITS 影像和 WCS，可离线看图、选候选。启用 Aladin Lite 交互需要联网。
+  页面下方的光变图固定在本次查询坐标，切换天图中的候选不会重新发起测光。
+  ``figures`` 里的 ``counterparts`` 和 ``rosat`` 保存对应 PNG。按需设
+  ``aladin=False`` 或 ``rosat=False`` 关闭网页或 ROSAT 天图，后者不影响 2RXS 星表。
+* 默认逐圈检查中心、内部和边界的有效像素，并检查已报对应体位置。抽样通过不代表每个像素均有曝光。
+  对应体模式优先使用所选底图，失败或覆盖不全时依次尝试其他可用的 DR11、Pan-STARRS、
+  SDSS、DSS2 和 SkyView DSS2。``survey`` 记录实际采用的底图。
+  ``image_query.attempts`` 区分 ``no_coverage``、``partial_coverage`` 和服务错误 ``failed``。
+  锁定单个服务时同时指定 ``survey`` 和 ``fallback=False``。本地 ``image_fits``、
+  ``detail_image_fits``、``rosat_image_fits`` 应包含天球 WCS。
+* 天区、各目录及光变分别记录状态。``partial`` 可伴随可用的图和数据，
+  空表或查询失败不能推导出上限。``cloud=False`` 的值班流程默认只读本地数据和缓存，
+  显式设置 ``sky["online"]=True`` 可单独联网查巡天，不会提交 EP 数据处理任务。
+
+更新已有值班目录
+~~~~~~~~~~~~~~~~
+
+同一份 ``sky`` 可传给 ``TApipeline.for_target``，也可写在 ``jinwu-ep run`` 配置的
+``sky`` 节。只有天区信息时仍需提供 ``target`` 的名称、坐标和输出目录。
+在同一目标的既有值班目录上，``ta.update`` 合并 ``sky`` 的顶层选项，整项替换
+``lightcurves``。只更新天区会复用上一版的 X 射线测量。
+
+.. code-block:: python
+
+   from jinwu.ep.epta import TApipeline
+
+   ta = TApipeline.open("analysis/EP261122b")
+   revision = ta.update(sky={**sky, "enabled": True})
+   print(revision["summary_zh"])
+   if revision["sky"]["lightcurves"].get("plot"):
+       display(revision.plot_lightcurves())  # Jupyter
+
+   # 先核对候选表，再指定要查询的源。可换成表中其他名称或 C2 等序号。
+   revision = ta.update(sky={"lightcurves": {
+       "target": "NOT optical candidate", "ztf": True, "hiligt": ["RosatSurvey"],
+   }})
+
+``lightcurves=True`` 查询 HILIGT 的 ROSAT 巡天结果，并使用已有的 eRASS1 星表与 EP 流量。
+传字典时只增加明确指定的服务。默认使用唯一的已报对应体，没有已报坐标时取 C1。
+若有多个已报坐标或找不到唯一目标，返回 ``needs_target``。C1 随定位和目录更新可能改变，
+持续跟踪同一源时优先用有出处的名称和坐标。已知位置还可跳过天区搜索。
+
+.. code-block:: python
+
+   from astropy.coordinates import SkyCoord
+   from jinwu.ep.epta import run_lightcurves
+
+   pos = SkyCoord(29.86137, 30.72672, unit="deg")
+   curves = run_lightcurves(pos, "analysis/photometry", name="AT2020wol",
+                            atlas_file="job01088.txt", ztf=True,
+                            mjd_min=59101, mjd_max=59153, hiligt=["RosatSurvey"])
+   print(curves["services"], curves["report"])
+
+``atlas_file`` 可使用 `公开的 ATLAS 示例 <https://github.com/thespacedoctor/plot-results-from-atlas-force-photometry-service/blob/master/job01088.txt>`_。
+联网强制测光需显式设 ``atlas=True``，令牌只从环境变量 ``ATLAS_TOKEN`` 读取。
+给出光学 UTC MJD 起止值或 T0，在线 ATLAS 默认查询 T0 前 30 天至后 1 天。
+``wait_seconds`` 默认 60，超时返回 ``pending``。在原目录使用相同坐标和时间窗重试会接续已保存的任务。
+已完成的值班版本用 ``ta.update(sky=..., force_revision=True)`` 新建重试版本。
+离线可传 ``ztf_file`` 和 ``hiligt_files={"RosatSurvey": "rass.json"}``。
+如文件带查询标签 ``_label``，应与对应的任务名一致。单独调用 ``run_lightcurves``
+时也可传 ``erass1`` 原始表和有自行时的 ``erass_center``（2020 年的 ``SkyCoord``）。
+
+``lightcurves.png`` 对比观测者系的各自能段、误差和上限。光学起止时间不裁掉历史 X 射线。
+``xray.ecsv`` 保留原能段、模型、上限标记和返回的置信信息。箭头标出限值，空心符号提示形状需复核
+或误差缺失。拟合状态不可用的点留在表内并设为 ``usable=False``。外部点不参与 EP 拟合，
+不能直接用不同能段或不同吸收口径的流量推算增亮倍数。
+
 光学定位图与宿主候选
 --------------------
 
@@ -172,7 +280,7 @@ Legacy Imaging Surveys DR11。CDS 不可用时，把星表和底图都指定为 
    print(result["catalogs"]["ls-dr11"], result["candidates"])
 
 查询 DR11 时优先用 Legacy Viewer 的 grz 图，宽场降采样后另取 FXT 局部切图。
-未指定底图时还可使用 Pan-STARRS DR1、SDSS DR9 和 DSS2。显式指定 ``sky.survey``
+未指定底图时还可使用 Pan-STARRS DR1、SDSS DR9 和 DSS2。宿主模式显式指定 ``sky.survey`` 时默认
 只访问该底图服务。离线可传入 ``sky.image_fits`` 和 ``sky.catalog_files``，
 后者按目录名映射到本地表路径。DR11 支持原始 Tractor FITS 或已保存的 ECSV。
 形态、测光和红移字段见 :doc:`catalogs`。

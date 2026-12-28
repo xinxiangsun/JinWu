@@ -14,6 +14,7 @@ from jinwu.utils.provenance import jsonable, sha256_file, write_json
 from ..daily_common import EVENT_INPUT_PATHS, resolve_path
 from ..daily_observation import _obsids
 from ..daily_state import observation_lock
+from .sky import resolve_sky_inputs, reuse_sky_inputs, run_sky
 
 _UNSET = object()
 
@@ -27,21 +28,28 @@ class DutyResult(dict):
 
         return Image(filename=self["flux_density"]["plot"])
 
+    def plot_lightcurves(self):
+        """Display the selected counterpart's survey comparison in a notebook."""
+        from IPython.display import Image
+
+        curves = self.get("sky", {}).get("lightcurves", {})
+        if not curves.get("plot"):
+            raise ValueError("No survey plot available. Check sky.lightcurves and the selected candidate.")
+        return Image(filename=curves["plot"])
+
+
+def _absolute_paths(container, fields):
+    for key in fields:
+        if container.get(key) is not None:
+            container[key] = str(resolve_path(container[key], Path.cwd()))
+
 
 def _storage_config(config):
     config = deepcopy(config)
-    base = Path.cwd()
-
-    def absolute(container, fields):
-        for key in fields:
-            if container.get(key) is not None:
-                container[key] = str(resolve_path(container[key], base))
-
-    absolute(config.get("observation", {}), ("data_root", "wxt_data_root", "fxt_data_root"))
-    absolute(config.get("wxt_events", {}), EVENT_INPUT_PATHS)
-    sky = config.get("sky", {})
-    absolute(sky, ("image_fits", "detail_image_fits"))
-    absolute(sky.get("catalog_files", {}), tuple(sky.get("catalog_files", ())))
+    _absolute_paths(config.get("observation", {}), ("data_root", "wxt_data_root", "fxt_data_root"))
+    _absolute_paths(config.get("wxt_events", {}), EVENT_INPUT_PATHS)
+    if "sky" in config:
+        config["sky"] = resolve_sky_inputs(config["sky"], Path.cwd())
     config["target"].pop("output", None)
     return jsonable(config)
 
@@ -158,7 +166,7 @@ class DutyTimeline:
 
     def update(
         self, *, fxt_obsids=(), fxt_data_root=None, fxt_job_id=None, optical=(),
-        counterpart=None, counterpart_source=None, counterpart_id=None, localizations=None,
+        counterpart=None, counterpart_source=None, counterpart_id=None, localizations=None, sky=None,
         redshift=_UNSET, redshift_source=None, correct_galactic_extinction=_UNSET,
         extraction_position=None, force_revision=False, cloud=False, wait=True,
         remote_config=None, ssh_password=False,
@@ -170,6 +178,10 @@ class DutyTimeline:
             previous = state["revisions"][-1]
             config, batches, records = deepcopy((previous["config"], previous["batches"], previous["optical"]))
             changes = {}
+            if sky is not None:
+                patch = jsonable(resolve_sky_inputs(sky, Path.cwd()))
+                config.setdefault("sky", {}).update(patch)
+                changes["sky"] = patch
             if redshift is not _UNSET:
                 if redshift is not None and (not math.isfinite(redshift) or redshift < 0):
                     raise ValueError("redshift must be finite and nonnegative")
@@ -240,17 +252,22 @@ class DutyTimeline:
         directory = "." if revision == 1 else f"revisions/{revision:04d}"
         entry = dict(revision=revision, directory=directory, config=config, batches=batches, changes=changes,
                      optical=optical, status="running", time_utc=datetime.now(timezone.utc).isoformat())
-        if previous is not None and previous["status"] == "completed" and changes.keys() <= {
-            "counterpart", "localizations", "optical", "correct_galactic_extinction",
-        } and self.report(previous).get("flux_density"):
-            entry["science_revision"] = previous["revision"]
+        unchanged_xray = changes.keys() <= {
+            "counterpart", "localizations", "sky", "optical", "correct_galactic_extinction",
+        }
+        if previous and unchanged_xray:
+            reusable = previous["status"] == "completed" or (
+                previous["status"] == "partial" and changes.keys() == {"sky"}
+            )
+            if reusable and self.report(previous).get("flux_density"):
+                entry["science_revision"] = previous["revision"]
         state["revisions"].append(entry)
         write_json(self.state_path, state)
         return entry
 
     def _execute(self, state, entry, runtime):
         from ..daily_service import run_config
-        from .flux_density import save_flux_density
+        from .flux_density import read_xray_rows, save_flux_density
         from jinwu.photometry import OpticalObservation
 
         output = self.root / entry["directory"]
@@ -259,7 +276,7 @@ class DutyTimeline:
         optical = [OpticalObservation.from_record(record) for record in entry["optical"]
                    if active_counterpart is None or record.get("counterpart_id") in {None, active_counterpart}]
         report_path = output / "observation_result.json"
-        settings = dict(correct_galactic_extinction=options.get("_correct_galactic_extinction", False))
+        correct_extinction = options.get("_correct_galactic_extinction", False)
         try:
             if revision := entry.get("science_revision"):
                 from ..reporting import _save_briefing, load_ta_report
@@ -269,13 +286,24 @@ class DutyTimeline:
                 if "briefing" not in saved and saved.get("products"):
                     saved = load_ta_report(self.root / parent["directory"] / "observation_result.json")
                 report = dict(saved, report=str(report_path))
-                if options.get("sky") != parent["config"].get("sky"):
-                    from .sky import run_sky
-
-                    report["sky"] = _reuse_sky(options.get("sky"), parent["config"].get("sky"),
-                                               report.get("sky", {}), output, run_sky)
-                report["flux_density"] = save_flux_density(output, report["target"], report.get("evolution", {}),
-                                                            optical, active_counterpart=active_counterpart, **settings)
+                evolution = report.get("evolution") or {}
+                rows = read_xray_rows(evolution)
+                sky, previous_sky = options.get("sky"), parent["config"].get("sky")
+                if sky != previous_sky or "sky" in entry["changes"]:
+                    inputs = reuse_sky_inputs(sky, previous_sky, report.get("sky", {}))
+                    target = dict(report["target"])
+                    if not target.get("trigger_time_utc"):
+                        target["trigger_time_utc"] = evolution.get("t0_utc")
+                    report["sky"] = run_sky(
+                        inputs, output / "sky", target=target, xray_rows=rows,
+                        online=runtime.get("cloud") is not False, cache=self.root / ".epta" / "cache",
+                    )
+                    if not evolution and report["sky"].get("counterpart_search"):
+                        report["status"] = report["sky"]["status"]
+                report["flux_density"] = save_flux_density(
+                    output, report["target"], evolution, optical, xray_rows=rows,
+                    active_counterpart=active_counterpart, correct_galactic_extinction=correct_extinction,
+                )
                 _save_briefing(report, output, optical, active_counterpart)
             else:
                 duty = dict(root=self.root, batches=entry["batches"],
@@ -283,7 +311,7 @@ class DutyTimeline:
                             initial_target=state["revisions"][0]["config"]["target"])
                 report = run_config(options, output=output, source=True, resume=report_path.exists(),
                                     wxt_pipelines=self.pipeline.wxt_pipelines, optical=optical,
-                                    duty=duty, **settings, **runtime).observation
+                                    duty=duty, correct_galactic_extinction=correct_extinction, **runtime).observation
             if entry["revision"] > 1:
                 report["revision"] = entry["revision"]
                 report["changes"] = entry["changes"]
@@ -300,34 +328,6 @@ class DutyTimeline:
 
 def _photometry_key(record):
     return tuple(record.get(key) for key in ("source", "time", "telescope", "instrument", "band", "counterpart_id"))
-
-
-def _reuse_sky(config, old_config, old, output, run_sky):
-    config = dict(config or {})
-    if config.get("localizations") != (old_config or {}).get("localizations"):
-        return run_sky(config, output / "sky")
-    if old.get("image_status") == "completed" and old.get("image_fits") and not config.get("image_fits"):
-        from astropy.io import fits
-        from .sky import _cutout_image, _image_status
-
-        try:
-            with fits.open(old["image_fits"]) as hdus:
-                _, wcs, usable = _cutout_image(hdus)
-                status = _image_status(wcs, usable, old["localizations"], config.get("counterparts", []))
-        except (OSError, ValueError):
-            status = "unavailable"
-        if status == "completed":
-            config["image_fits"] = old["image_fits"]
-            config.setdefault("survey", old.get("survey"))
-            if old.get("detail_image_fits") and Path(old["detail_image_fits"]).is_file():
-                config.setdefault("detail_image_fits", old["detail_image_fits"])
-    files = dict(config.get("catalog_files", {}))
-    for catalog, item in old.get("catalogs", {}).items():
-        if item.get("status") in {"matched", "empty"} and item.get("raw") and Path(item["raw"]).is_file():
-            files.setdefault(catalog, item["raw"])
-    if files:
-        config["catalog_files"] = files
-    return run_sky(config, output / "sky")
 
 
 def prepare_duty_observation(config, target, base, output, duty, **acquisition):

@@ -55,5 +55,9 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
      - :mod:`jinwu.plotting.plotstyle`、:mod:`jinwu.plotting.plotpanel`、:mod:`jinwu.reporting`
    * - TApipeline 简报与 XSPEC 结果报告
      - :mod:`jinwu.reporting.ta`、:mod:`jinwu.reporting.spectral`、:mod:`jinwu.reporting.xspec`
+   * - run_sky、run_lightcurves
+     - :mod:`jinwu.ep.epta.sky`、:mod:`jinwu.ep.epta.history`，见 :ref:`epta-counterparts`
+   * - query_simbad、rank_counterparts、巡天测光
+     - :mod:`jinwu.localization.catalogs`、:mod:`jinwu.localization.counterparts`、:mod:`jinwu.localization.lightcurves`
    * - absorption_budget
      - :mod:`jinwu.physics.absorption`

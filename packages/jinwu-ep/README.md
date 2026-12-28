@@ -15,6 +15,31 @@ Run through `exposure_arm_qc`, inspect the proposed source/background regions
 and exposure diagnostics, call `approve_regions()`, then resume. Supply an
 independent `output_root` so products do not land beside the input observation.
 
+## 值班时查对应体
+
+只知道定位时，可先查误差圈内的对象和历史 X 射线记录。WXT、FXT 地面定位默认半径分别为 3′、10″，通报另给半径时用 `radius_arcsec` 覆盖。以下示例采用 EP261122b 的 [WXT](https://gcn.nasa.gov/circulars/46343)、[FXT](https://gcn.nasa.gov/circulars/46356) 和 [NOT](https://gcn.nasa.gov/circulars/46335) 坐标。
+
+```python
+from jinwu.ep.epta import run_sky
+
+sky = dict(
+    mode="counterpart", online=True, lightcurves=True,
+    localizations=[
+        dict(kind="wxt", ra_deg=17.789, dec_deg=1.794, source="GCN 46343"),
+        dict(kind="fxt", ra_deg=17.8019, dec_deg=1.8008, source="GCN 46356"),
+    ],
+    counterparts=[dict(name="NOT optical candidate", ra_deg=17.80070833,
+                       dec_deg=1.80052778, source="GCN 46335")],
+)
+field = run_sky(sky, "analysis/EP261122b_field", target={"name": "EP261122b"})
+print(field["status"], field["aladin"], field["counterpart_search"]["table"])
+print(field["lightcurves"].get("plot"), field["report"])
+```
+
+用浏览器打开 `aladin.html`，切换光学和 ROSAT 底图，点选候选检查 SIMBAD 亮度、距离、Gaia 视差及历史探测。若首选巡天没有覆盖，将尝试其他底图。排序只用于安排核查顺序。DESI 与 Pan-STARRS 只提供辅助信息。
+
+已有 `TApipeline.for_target` 工作目录时，在同一目标上调用 `ta.update(sky=sky)` 即可补查。若原来关闭了天区分析，需在 `sky` 中设 `enabled=True`。`mode="both"` 同时查宿主。巡天测光与 EP 拟合分开保存，详见[使用说明](../../docs/usage/transient_analysis.rst)。
+
 ## 标准观测产品
 
 ```python

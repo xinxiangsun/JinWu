@@ -48,3 +48,6 @@ ep = "jinwu.ep"
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["jinwu.ep*"]
+
+[tool.setuptools.package-data]
+"jinwu.ep.epta" = ["aladin.html"]

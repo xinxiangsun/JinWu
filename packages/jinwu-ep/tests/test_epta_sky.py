@@ -76,7 +76,7 @@ def test_failed_catalog_retried_without_querying_success_again(tmp_path, monkeyp
             raise TimeoutError("service offline")
         return Table()
 
-    monkeypatch.setattr(HostGalaxyFinder, "query_catalog", query)
+    monkeypatch.setattr("jinwu.localization.catalogs.query_catalog", query)
     config = {"localizations": [{"kind": "wxt_ground", "ra_deg": 7, "dec_deg": -35}],
               "catalogs": ["NED", "VII/291/gladep", "II/349/ps1"], "image_fits": "survey.fits"}
     first = run_sky(config, tmp_path / "sky", base=tmp_path)
@@ -141,7 +141,7 @@ def test_dr11_without_cds_keeps_ids_morphology_and_redshift_sources(tmp_path, mo
             body = cube.getvalue()
         return SimpleNamespace(content=body, url=url, raise_for_status=lambda: None)
 
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests.Session, "get", lambda self, *a, **kw: get(*a, **kw))
     config = {"catalogs": ["ls-dr11"], "localizations": [{"kind": "fxt_ground", "ra_deg": 0, "dec_deg": 2}],
               "counterparts": [{"name": "optical", "ra_deg": pos[1].ra.deg, "dec_deg": pos[1].dec.deg}]}
     result = run_sky(config, tmp_path)
@@ -192,7 +192,7 @@ def test_dr11_tap_overflow_uses_viewer_and_propagates_viewer_errors(monkeypatch)
             body = next(viewer)
         return SimpleNamespace(content=body, url=url, raise_for_status=lambda: None)
 
-    monkeypatch.setattr(requests, "get", get)
+    monkeypatch.setattr(requests.Session, "get", lambda self, *a, **kw: get(*a, **kw))
     table = HostGalaxyFinder.query_catalog(center, 10 * u.arcsec, "ls-dr11")
     assert table.meta["service"] == "Legacy Viewer" and not table.meta["photo_z_available"]
     assert "OVERFLOW" in table.meta["fallback_reason"]
@@ -260,7 +260,7 @@ def test_survey_priority_with_rgb_and_grayscale_fallback(tmp_path, monkeypatch, 
             hdus.writeto(payload)
         return SimpleNamespace(content=payload.getvalue(), url=url, raise_for_status=lambda: None)
 
-    monkeypatch.setattr(requests, "get", cutout)
+    monkeypatch.setattr(requests.Session, "get", lambda self, *a, **kw: cutout(*a, **kw))
     config = {"catalogs": [], "localizations": [{"kind": "wxt_ground", "ra_deg": 17, "dec_deg": 2}]}
     result = run_sky(config, tmp_path / "sky")
     assert result["status"] == "completed"
@@ -269,3 +269,42 @@ def test_survey_priority_with_rgb_and_grayscale_fallback(tmp_path, monkeypatch, 
     assert len(result["image_query"]["attempts"]) == len(calls)
     assert fits.getdata(result["image_fits"]).ndim == (2 if selected_index == 2 else 3)
     assert all(Path(item["path"]).is_file() for item in result["figures"].values())
+
+
+def test_counterpart_falls_back_for_blank_cube_and_partial_fxt_coverage(tmp_path, monkeypatch):
+    requests = pytest.importorskip("requests")
+    center = SkyCoord(45, 2, unit="deg")
+    _image(tmp_path / "optical.fits", center)
+    gray, header = fits.getdata(tmp_path / "optical.fits", header=True)
+    called = []
+
+    def get(client, url, *, params, timeout):
+        assert not client.trust_env
+        survey = params.get("hips", params.get("layer"))
+        called.append(survey)
+        payload = BytesIO()
+        hd = header.copy()
+        if survey == "ls-dr11":
+            hd.update(VERSION="DR11", BANDS="grz")
+            cube = np.zeros((3, *gray.shape), dtype="f4")
+        else:
+            plane = ((gray + 1) * 110).astype(np.uint8)
+            alpha = np.full(gray.shape, 255, dtype=np.uint8)
+            if "PanSTARRS" in survey:
+                # Broad field contains stars, but a hole covers the small FXT circle.
+                alpha[186:214, 186:214] = 0
+            cube = np.stack([plane, plane, plane, alpha])
+        fits.writeto(payload, cube, hd)
+        return SimpleNamespace(content=payload.getvalue(), url=url, raise_for_status=lambda: None)
+
+    monkeypatch.setattr(requests.Session, "get", get)
+    cfg = {"mode": "counterpart", "catalogs": [], "survey": "ls-dr11", "rosat": False,
+           "localizations": [dict(kind=k, ra_deg=45., dec_deg=2.) for k in ("wxt", "fxt")]}
+    report = run_sky(cfg, tmp_path)
+    assert [r["radius_arcsec"] for r in report["localizations"]] == [180, 10]
+    assert report["survey"] == called[-1] == "CDS/P/SDSS9/color"
+    assert [r["status"] for r in report["image_query"]["attempts"]] == ["no_coverage", "partial_coverage", "completed"]
+    assert report["image_query"]["circle_sample_fractions"] == [1., 1.]
+    assert '"png": "iVBOR' in Path(report["aladin"]).read_text()
+    strict = run_sky(dict(cfg, fallback=False), tmp_path)
+    assert strict["image_status"] == "no_coverage" and "image_fits" not in strict

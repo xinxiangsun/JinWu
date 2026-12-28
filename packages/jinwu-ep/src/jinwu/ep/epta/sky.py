@@ -1,291 +1,125 @@
-"""Optical finding charts and positional host candidates for EP localizations."""
+"""Find hosts and candidate counterparts in EP error circles."""
 
 from __future__ import annotations
 
 import hashlib
 import json
-from datetime import datetime, timezone
-from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from tempfile import TemporaryDirectory
 
 import astropy.units as u
 import numpy as np
 from astropy.coordinates import SkyCoord
-from astropy.io import fits
 from astropy.table import Table
-from astropy.wcs import WCS
 
-from jinwu.localization.catalogs import DR11, DR11_PIXEL_SCALE, dr11_cutout_request, dr11_rgb, match_desi_dr11
-from jinwu.localization.host import HostGalaxyFinder
-from jinwu.utils.provenance import sha256_file, write_json
+from jinwu.localization import catalogs
+from jinwu.localization.catalogs import CATALOG_FIELDS, DISTANCES, DR11, ERASS, GAIA, GLADE, PS1, ROSAT, STONKS
+from jinwu.localization.counterparts import COUNTERPART_CATALOGS, ERASS_MATCH, GAIA_MATCH, ROSAT_MATCH, rank_counterparts
+from jinwu.localization.images import SkyImage, _optical_surveys, _position
+from jinwu.utils.provenance import jsonable, sha256_file, write_ecsv, write_json
 
-_RADII = {"wxt_ground": 180.0, "fxt_beidou": 20.0, "fxt_ground": 10.0}
-_CATALOGS = {
-    DR11: ("RA", "DEC", "LS_ID_DR11"),
-    "NED": ("RA", "DEC", "Object Name"),
-    "VII/291/gladep": ("RAJ2000", "DEJ2000", "GLADE+"),
-    "II/349/ps1": ("RAJ2000", "DEJ2000", "objID"),
-    "I/355/gaiadr3": ("RA_ICRS", "DE_ICRS", "Source"),
-}
-_MAX_MARKERS = 5
-_DEFAULT_SURVEYS = (
-    "CDS/P/PanSTARRS/DR1/color-i-r-g",
-    "CDS/P/SDSS9/color",
-    "CDS/P/DSS2/red",
-)
-_SURVEY_LABELS = dict(zip(_DEFAULT_SURVEYS, ("Pan-STARRS DR1 i/r/g", "SDSS DR9 color", "DSS2 red"), strict=True))
-_SURVEY_LABELS[DR11] = "DESI Legacy Surveys DR11 grz"
-_CUTOUT_URL = "https://alasky.cds.unistra.fr/hips-image-services/hips2fits"
+from ..daily_common import resolve_path
+from ._aladin import save_aladin
+from ._charts import MAX_MARKERS, save_charts
+from .history import run_lightcurves
+
+_RADII = {"wxt": 180., "wxt_ground": 180., "fxt": 10., "fxt_beidou": 20., "fxt_ground": 10.}
+_HOST_CATALOGS = (DR11, "NED", GLADE, PS1, GAIA)
 _MAG_COLUMNS = tuple(f"{prefix}{band}mag" for band in "griz" for prefix in ("", "e_"))
+_IMAGE_FILES = ("image_fits", "detail_image_fits", "rosat_image_fits")
 
 
-def _position(row):
-    ra, dec = float(row["ra_deg"]), float(row["dec_deg"])
-    if not np.isfinite([ra, dec]).all() or not 0 <= ra < 360 or not -90 <= dec <= 90:
-        raise ValueError("Expected finite ICRS ra_deg in [0, 360) and dec_deg in [-90, 90]")
-    return SkyCoord(ra, dec, unit="deg", frame="icrs")
+class _Field:
+    """Geometry shared by the cone search, source ranking and finding charts."""
+
+    def __init__(self, localizations, counterparts):
+        self.circles = []
+        self.positions = []
+        self.counterparts = counterparts
+        for item in localizations:
+            kind = item["kind"].lower()
+            radius = item.get("radius_arcsec", _RADII.get(kind))
+            if radius is None or not 0 < float(radius) < 180 * 3600:
+                raise ValueError(f"Provide a positive localization radius in arcseconds for {kind}")
+            confidence = item.get("confidence")
+            if confidence is not None and not 0 < float(confidence) <= 1:
+                raise ValueError("Localization confidence must be a fraction in (0, 1]")
+            self.positions.append(_position(item))
+            self.circles.append(dict(item, kind=kind, radius_arcsec=float(radius),
+                                     radius_source="provided" if "radius_arcsec" in item else "workflow_default",
+                                     confidence=None if confidence is None else float(confidence)))
+
+        self.center = self.positions[0]
+        self.anchor = min(range(len(self.circles)), key=lambda i: self.circles[i]["radius_arcsec"])
+        self.anchor_position = self.positions[self.anchor]
+        self.radius_arcsec = max(self.center.separation(pos).arcsec + c["radius_arcsec"]
+                                 for pos, c in zip(self.positions, self.circles))
+        offsets = [self.center.separation(_position(c)).arcsec for c in counterparts]
+        self.extent_arcsec = max([self.radius_arcsec, *offsets])
 
 
-def _fxt_detail(circles):
-    """Center and half-width (arcsec) of the optional FXT detail panel."""
-    fxt = [row for row in circles if row["kind"].startswith("fxt_")]
-    if not fxt:
-        return None
-    center = _position(min(fxt, key=lambda row: row["radius_arcsec"]))
-    radius = max(center.separation(_position(row)).arcsec + row["radius_arcsec"] for row in fxt)
-    if max(c["radius_arcsec"] for c in circles) >= 3 * radius:
-        return center, 1.4 * radius
-    return None
+def resolve_sky_inputs(config, base):
+    """Resolve the paths owned by sky analysis before running or storing a revision."""
+    sky = dict(config)
+    for key in _IMAGE_FILES:
+        if sky.get(key):
+            sky[key] = str(resolve_path(sky[key], base))
+    if files := sky.get("catalog_files"):
+        sky["catalog_files"] = {key: str(resolve_path(path, base)) for key, path in files.items()}
+    value = sky.get("lightcurves")
+    if value is None or value is False:
+        return sky
+    curves = {"hiligt": ["RosatSurvey"]} if value is True else dict(value)
+    allowed = {"target", "atlas", "atlas_file", "wait_seconds", "ztf", "ztf_file",
+               "mjd_min", "mjd_max", "hiligt", "hiligt_files"}
+    if curves.keys() - allowed or any(type(curves.get(k, False)) is not bool for k in ("atlas", "ztf")):
+        raise ValueError("Unknown sky.lightcurves options. Use booleans for atlas/ztf and ATLAS_TOKEN for credentials")
+    for key in ("atlas_file", "ztf_file"):
+        if curves.get(key):
+            curves[key] = str(resolve_path(curves[key], base))
+    if files := curves.get("hiligt_files"):
+        curves["hiligt_files"] = {key: str(resolve_path(path, base)) for key, path in files.items()}
+    sky["lightcurves"] = curves
+    return sky
 
 
-def _chart(data, wcs, output, circles, counterparts, markers, *, zoom, detail, title, marker, color, label):
-    import matplotlib.patheffects as effects
-    import matplotlib.pyplot as plt
-    from astropy.visualization.wcsaxes import SphericalCircle
-    from jinwu.plotting.plotstyle import (
-        apply_style, paper_figsize, place_legend, resolve_layout, save_figure, set_plot_title,
-    )
-
-    apply_style()
-    image_style = {}
-    if data.ndim == 2:
-        low, high = np.percentile(data[np.isfinite(data)], (2, 99.5))
-        image_style = dict(cmap="gray", vmin=low, vmax=high)
-    panels = 2 if zoom else 1
-    if zoom:
-        zoom_center, half_width = zoom
-        detail_data, detail_wcs = detail or (data, wcs)
-        x, y = detail_wcs.world_to_pixel(zoom_center)
-        scales = [v.to_value(u.arcsec) for v in detail_wcs.proj_plane_pixel_scales()]
-        dx, dy = half_width / np.asarray(scales)
-    # WCSAxes computes projected tick boxes during drawing. Keep the two
-    # equal-scale viewports independent of the zoomed-out circle extents.
-    scale = plt.rcParams["font.size"] / 10
-    width = paper_figsize((5.6 * panels, 5))[0]
-    rows = panels if width / scale < 5.3 else 1
-    cols = panels // rows
-    layout = resolve_layout("image", nrows=rows, ncols=cols)
-    width, height = layout["figure_kwargs"]["figsize"]
-    fig = plt.figure(figsize=(width, height), layout="none")
-    try:
-        for panel in range(panels):
-            ax = fig.add_subplot(rows, cols, panel + 1, projection=detail_wcs if panel else wcs)
-            ax.imshow(detail_data if panel else data, origin="lower", **image_style)
-            ax.set_autoscale_on(False)
-            transform = ax.get_transform("icrs")
-            for index, circle in enumerate(circles):
-                instrument, _, origin = circle["kind"].partition("_")
-                coord = _position(circle)
-                ax.add_patch(SphericalCircle((coord.ra, coord.dec), circle["radius_arcsec"] * u.arcsec,
-                             transform=transform, fill=False, color=f"C{index % 10}",
-                             lw=plt.rcParams["lines.linewidth"], label=f"{instrument.upper()} {origin}"))
-            if panel:
-                ax.set(xlim=(x-dx, x+dx), ylim=(y-dy, y+dy))
-                set_plot_title(ax, "FXT detail")
-            if markers:
-                ax.scatter([row["ra_deg"] for row in markers], [row["dec_deg"] for row in markers],
-                           transform=transform, marker=marker, s=40 * scale**2, facecolors="none",
-                           edgecolors=color, label=label)
-                offsets = ((6, -8), (8, -3), (7, 9), (-8, -2), (-6, 12))
-                for row, (dx_label, dy_label) in zip(markers, offsets):
-                    position = (row["ra_deg"], row["dec_deg"])
-                    if panels == 2:
-                        px, py = detail_wcs.world_to_pixel(_position(row))
-                        # Label each object once, in the most detailed panel containing it.
-                        if bool(panel) != (abs(px - x) <= dx and abs(py - y) <= dy):
-                            continue
-                    ax.annotate(
-                        row["label"], position, xycoords=transform, xytext=(dx_label * scale, dy_label * scale),
-                        textcoords="offset points", color=color, clip_on=True,
-                        ha="left" if dx_label > 0 else "right", va="center",
-                        path_effects=[effects.withStroke(linewidth=1.6 * scale, foreground="#191920")],
-                        arrowprops=dict(arrowstyle="-", color=color, lw=.5 * scale, shrinkB=3 * scale),
-                    )
-            for source in counterparts:
-                coord = _position(source)
-                ax.scatter(coord.ra.deg, coord.dec.deg, transform=transform, marker="+",
-                           color="cyan", s=80 * scale**2, label=source["name"])
-            if not panel:
-                set_plot_title(ax, title)
-            ax.set(xlabel="RA (ICRS)", ylabel="Dec (ICRS)")
-            for coord in ax.coords:
-                coord.set_major_formatter("d.ddd")
-                coord.set_ticks(number=3 if width / (cols * scale) < 4 else 5)
-                coord.set_ticklabel(exclude_overlapping=True)
-        fig.subplots_adjust(left=.78 * scale / width, right=.98, bottom=.56 * scale / height,
-                            top=1 - .34 * scale / height, wspace=.38, hspace=.34)
-        handles, labels = fig.axes[0].get_legend_handles_labels()
-        key = place_legend(fig, handles, labels, placement="bottom", ncols=4 if panels == 2 else 3,
-                           frameon=False, borderaxespad=.5)
-        if layout["savefig_kwargs"]["bbox_inches"] is None:
-            key_height = key.get_window_extent().height / fig.dpi
-            fig.subplots_adjust(bottom=(.7 * scale + key_height) / height)
-        save_figure(fig, output, **layout["savefig_kwargs"])
-    finally:
-        plt.close(fig)
-
-
-def _markers(rows, circles, field, prefix):
-    """Select a short display list near the most precise X-ray position."""
-    anchor = _position(min(circles, key=lambda circle: circle["radius_arcsec"]))
-    unique = {(row["catalog"], row["source_id"]): row for row in rows if row[field]}
-    if not unique:
-        return []
-    sources = list(unique.values())
-    positions = SkyCoord([row["ra_deg"] for row in sources], [row["dec_deg"] for row in sources], unit="deg")
-    distances = anchor.separation(positions).arcsec
-    selected = []
-    for index in np.argsort(distances, kind="stable"):
-        # Suppress nearly coincident marks across catalogs for display only.
-        if any(sources[index]["catalog"] != sources[other]["catalog"]
-               and positions[index].separation(positions[other]).arcsec < 1 for other in selected):
-            continue
-        selected.append(index)
-        if len(selected) == _MAX_MARKERS:
-            break
-    return [dict(label=f"{prefix}{number}", **{key: sources[index][key]
-                 for key in ("ra_deg", "dec_deg", "catalog", "source_id")},
-                 separation_arcsec=float(distances[index])) for number, index in enumerate(selected, 1)]
-
-
-def _cutout_image(hdus):
-    """Read celestial FITS images with grayscale, CDS RGB(A) or DR11 grz axes."""
-    if hdus[0].header.get("VERSION") == "DR11" and hdus[0].header.get("NAXIS") == 3:
-        return dr11_rgb(hdus)
-    for hdu in hdus:
-        data = hdu.data
-        if data is None:
-            continue
-        grayscale = data.ndim == 2
-        rgb = data.ndim == 3 and data.shape[0] in (3, 4) and data.dtype == np.uint8 and "CTYPE3" not in hdu.header
-        if not (grayscale or rgb):
-            continue
-        wcs = WCS(hdu.header)
-        if not wcs.has_celestial:
-            continue
-        if grayscale:
-            usable = np.isfinite(data)
-        else:
-            data = np.moveaxis(data, 0, -1)
-            usable = data[..., 3] > 0 if data.shape[-1] == 4 else np.any(data != 0, axis=-1)
-        if not usable.any():
-            raise ValueError("No usable survey pixels cover this field")
-        return data, wcs.celestial, usable
-    raise ValueError("Finding chart requires a celestial WCS FITS image")
-
-
-def _image_status(wcs, usable, circles, counterparts):
-    for circle in circles:
-        angles, radii = np.meshgrid(np.arange(0, 360, 10), [0, 0.5, 1])
-        points = _position(circle).directional_offset_by(angles*u.deg, radii*circle["radius_arcsec"]*u.arcsec)
-        # Astropy 5 returns nested lists for a grid of sky coordinates.
-        y, x = np.asarray(wcs.world_to_array_index(points))
-        inside = (y >= 0) & (x >= 0) & (y < usable.shape[0]) & (x < usable.shape[1])
-        if not inside.all() or not usable[y, x].all():
-            return "partial_coverage"
-    for counterpart in counterparts:
-        y, x = wcs.world_to_array_index(_position(counterpart))
-        if not (0 <= y < usable.shape[0] and 0 <= x < usable.shape[1] and usable[y, x]):
-            return "partial_coverage"
-    return "completed"
-
-
-def _finding_charts(image_path, folder, circles, counterparts, rows, survey, zoom, detail_path):
-    detail = None
-    if zoom and detail_path:
-        with fits.open(detail_path) as hdus:
-            detail = dr11_rgb(hdus)[:2]
-    with fits.open(image_path) as hdus:
-        data, wcs, usable = _cutout_image(hdus)
-        figures = {}
-        for name, field, prefix, marker, color, label in (
-            ("host_candidates", "host_candidate", "G", "s", "#f9ce52", "Host candidate"),
-            ("nearby_stars", "stellar_candidate", "S", "o", "#f9ce52", "Catalog star candidate"),
-        ):
-            markers = _markers(rows, circles, field, prefix)
-            path = folder / f"{name}.png"
-            title = f"{name.replace('_', ' ').capitalize()} · {_SURVEY_LABELS.get(survey, survey)}"
-            _chart(data, wcs, path, circles, counterparts, markers, zoom=zoom, detail=detail, title=title,
-                   marker=marker, color=color, label=label)
-            figures[name] = {"path": str(path), "markers": markers}
-        return _image_status(wcs, usable, circles, counterparts), figures
-
-
-def _download_cutout(path, surveys, center, extent, circles, counterparts):
-    import requests
-
-    attempts = []
-    selected = None
-    for survey in surveys:
-        if survey == DR11:
-            url, params = dr11_cutout_request(center, 1.25 * extent * u.arcsec)
-        else:
-            url = _CUTOUT_URL
-            params = dict(hips=survey, ra=center.ra.deg, dec=center.dec.deg, fov=2.5*extent/3600,
-                          width=900, height=900, projection="TAN", coordsys="icrs", format="fits")
+def reuse_sky_inputs(config, old_config, old):
+    """Reuse compatible catalogs and images without running a pipeline."""
+    config = dict(config or {})
+    if any(config.get(k) != (old_config or {}).get(k) for k in
+           ("localizations", "mode", "margin_arcsec", "vizier_server", "survey", "fallback")):
+        return config
+    if (old.get("rosat") or {}).get("status") == "completed" and Path(old["rosat"]["image_fits"]).is_file():
+        config.setdefault("rosat_image_fits", old["rosat"]["image_fits"])
+    if old.get("image_status") == "completed" and old.get("image_fits") and not config.get("image_fits"):
         try:
-            response = requests.get(url, params=params, timeout=30)
-            response.raise_for_status()
-            with fits.open(BytesIO(response.content)) as hdus:
-                data, wcs, usable = dr11_rgb(hdus) if survey == DR11 else _cutout_image(hdus)
-                if survey.endswith(("/color", "/color-i-r-g")) and data.ndim != 3:
-                    raise ValueError("Color survey returned a grayscale image")
-                status = _image_status(wcs, usable, circles, counterparts)
-            entry = {"survey": survey, "status": status, "endpoint": response.url,
-                     "query_utc": datetime.now(timezone.utc).isoformat(), "parameters": params}
-            attempts.append(entry)
-            if selected is None or status == "completed":
-                selected = (response.content, entry)
-            if status == "completed":
-                break
-        except (OSError, ValueError) as exc:
-            attempts.append({"survey": survey, "status": "failed", "error": str(exc)})
-    if selected is None:
-        return {"attempts": attempts}
-    content, choice = selected
-    with TemporaryDirectory(dir=path.parent) as temporary:
-        temp_path = Path(temporary) / path.name
-        temp_path.write_bytes(content)
-        temp_path.replace(path)
-    return {**choice, "attempts": attempts}
+            status = SkyImage.read(old["image_fits"], localizations=old["localizations"],
+                                   counterparts=config.get("counterparts", [])).status
+        except (OSError, ValueError):
+            status = "unavailable"
+        if status == "completed":
+            config["image_fits"] = old["image_fits"]
+            # The requested survey may have failed and been replaced by a backup.
+            config["survey"] = old.get("survey")
+            if old.get("detail_image_fits") and Path(old["detail_image_fits"]).is_file():
+                config.setdefault("detail_image_fits", old["detail_image_fits"])
+    files = dict(config.get("catalog_files", {}))
+    for catalog, item in old.get("catalogs", {}).items():
+        if item.get("status") in {"matched", "empty"} and item.get("raw") and Path(item["raw"]).is_file():
+            files.setdefault(catalog, item["raw"])
+    if files:
+        config["catalog_files"] = files
+    return config
 
 
-def _catalog_rows(catalog, table, circles):
-    ra, dec, id_col = _CATALOGS[catalog]
+def _catalog_rows(catalog, table, field):
+    id_col = CATALOG_FIELDS[catalog][2]
     rows = []
     if not len(table):
         return rows
-    if not {ra, dec}.issubset(table.colnames):
-        raise ValueError(f"Catalog {catalog} lacks {ra} or {dec}")
-    # All configured coordinate columns are in degrees. NED labels them
-    # "degrees", which Astropy cannot parse as a VOUnit.
-    ras, decs = np.asarray(table[ra], dtype=float), np.asarray(table[dec], dtype=float)
-    if (np.ma.is_masked(table[ra]) or np.ma.is_masked(table[dec])
-            or not np.all((ras >= 0) & (ras < 360) & (np.abs(decs) <= 90))):
-        raise ValueError(f"Invalid ICRS coordinates in {catalog}")
-    positions = SkyCoord(ras, decs, unit=u.deg)
-    distances = [_position(circle).separation(positions).arcsec for circle in circles]
+    positions = catalogs.catalog_positions(catalog, table)
+    ras, decs = positions.ra.deg, positions.dec.deg
+    distances = [p.separation(positions).arcsec for p in field.positions]
     for i, source in enumerate(table):
         def value(*keys, default=None):
             for key in keys:
@@ -293,16 +127,23 @@ def _catalog_rows(catalog, table, circles):
                     return source[key]
             return default
         stellar = False
-        redshift_key = "zhelio" if catalog == "VII/291/gladep" else "Redshift"
-        if catalog == DR11:
+        redshift_key = "zhelio" if catalog == GLADE else "Redshift"
+        if catalog == "SIMBAD":
+            kind = str(value("otype", default="Unknown")).strip()
+            evidence = [f"SIMBAD {kind}"]
+            stellar = "*" in kind
+            redshift_key = "rvz_redshift"
+        elif catalog in (ROSAT, ERASS, STONKS):
+            kind, evidence = "X-ray source", [catalog]
+        elif catalog == DR11:
             kind, evidence = source["classification"], [source["evidence"]]
             stellar = kind == "Star"
             redshift_key = value("redshift_field", default="")
-        elif catalog == "II/349/ps1":
-            kind, _, evidence = HostGalaxyFinder._classify_ps1_source(source)
+        elif catalog == PS1:
+            kind, _, evidence = catalogs.classify_ps1_source(source)
             stellar = kind == "Star"
-        elif catalog == "I/355/gaiadr3":
-            kind, _, evidence = HostGalaxyFinder._classify_gaia_source(source, table)
+        elif catalog == GAIA:
+            kind, _, evidence = catalogs.classify_gaia_source(source)
             star_probability = float(value("PSS", "classprob_dsc_combmod_star", default=np.nan))
             stellar = kind == "Star" and 0.9 <= star_probability <= 1
             if stellar:
@@ -311,7 +152,7 @@ def _catalog_rows(catalog, table, circles):
             kind = str(value("Type", default="Unknown")).strip()
             evidence = [f"{catalog} object type {kind}"]
             stellar = catalog == "NED" and kind.casefold() in {"*", "**", "star", "v*", "wd*"}
-        for index, circle in enumerate(circles):
+        for index, circle in enumerate(field.circles):
             distance = distances[index][i]
             if distance <= circle["radius_arcsec"]:
                 ra_deg, dec_deg = ras[i], decs[i]
@@ -329,94 +170,89 @@ def _catalog_rows(catalog, table, circles):
     return rows
 
 
-def _save_ecsv(table: Table, path: Path) -> None:
-    with TemporaryDirectory(dir=path.parent) as temporary:
-        temp_path = Path(temporary) / path.name
-        table.write(temp_path, format="ascii.ecsv")
-        temp_path.replace(path)
-
-
-def run_sky(config, output, *, base=None):
-    """Make host and stellar charts and an ECSV from ICRS circles and catalog results.
-
-    Radii are arcseconds. Local paths resolve against the input configuration. Failed services
-    can be retried independently by calling this function again with the same inputs.
-    """
-    config = dict(config or {})
-    if config.get("enabled") is False:
-        return {"status": "disabled"}
-    base = Path(base or Path.cwd())
-    circles = []
-    for item in config.get("localizations", ()):
-        circle = dict(item)
-        kind = circle["kind"]
-        radius = circle.get("radius_arcsec", _RADII.get(kind))
-        if radius is None or not np.isfinite(float(radius)) or not 0 < float(radius) < 180 * 3600:
-            raise ValueError(f"Provide a positive localization radius in arcseconds for {kind}")
-        _position(circle)
-        confidence = circle.get("confidence")
-        if confidence is not None and not 0 < float(confidence) <= 1:
-            raise ValueError("Localization confidence must be a fraction in (0, 1]")
-        circle.update(radius_source="provided" if "radius_arcsec" in item else "workflow_default",
-                      radius_arcsec=float(radius), confidence=None if confidence is None else float(confidence))
-        circles.append(circle)
-    if not circles:
-        return {"status": "missing_localization", "reason": "Supply sky.localizations with coordinate origin"}
-    center = _position(circles[0])
-    radius = max(center.separation(_position(c)).arcsec + c["radius_arcsec"] for c in circles)
-    counterparts = config.get("counterparts", [])
-    extent = max([radius, *(center.separation(_position(c)).arcsec for c in counterparts)])
+def _catalog_search(field, folder, names, config):
+    """Cache successful cone searches and keep all per-circle matches."""
+    mode = config["mode"]
+    online = config["online"]
+    center, radius = field.center, field.radius_arcsec
+    reports = {}
     local = config.get("catalog_files", {})
-    catalogs = config.get("catalogs", list(_CATALOGS))
-    if set(catalogs) - _CATALOGS.keys():
-        raise ValueError("Unknown sky catalog ID")
-    surveys = (DR11, *_DEFAULT_SURVEYS) if DR11 in catalogs else (*_DEFAULT_SURVEYS, DR11)
-    if config.get("survey"):
-        surveys = (config["survey"],)
-    inputs = [*local.values(), *(config[key] for key in ("image_fits", "detail_image_fits") if config.get(key))]
-    inputs = [(base / p).resolve() for p in inputs]
-    local_hashes = {str(p): sha256_file(p) if p.is_file() else None for p in inputs}
-    signature = json.dumps([config, circles, surveys, local_hashes],
-                           sort_keys=True, default=str).encode()
-    folder = Path(output) / hashlib.sha256(signature).hexdigest()[:16]
-    folder.mkdir(parents=True, exist_ok=True)
-    result = dict(localizations=circles, counterparts=counterparts, catalogs={},
-                  query_center_deg=[center.ra.deg, center.dec.deg], query_radius_arcsec=radius,
-                  local_input_sha256=local_hashes)
+    tables = {}
     rows = []
-    for catalog in catalogs:
-        slug = catalog.replace("/", "_")
-        supplied = catalog in local
-        path = (base / local[catalog]).resolve() if supplied else folder / f"{slug}.ecsv"
-        coverage = "unverified"
-        # Nominal PS1 3π footprint. There are isolated observations south of -30°.
-        if catalog == "II/349/ps1":
-            if all(_position(c).dec.deg + c["radius_arcsec"]/3600 < -30 for c in circles) and not supplied:
-                result["catalogs"][catalog] = dict(status="outside_nominal_coverage", coverage="insufficient")
-                continue
-            if any(_position(c).dec.deg - c["radius_arcsec"]/3600 < -30 for c in circles):
-                coverage = "partial_nominal_coverage"
-        try:
-            table = Table.read(path) if supplied or path.is_file() else None
-            if table is None:
-                table = HostGalaxyFinder.query_catalog(center, radius*u.arcsec, catalog,
-                                                       vizier_server=config.get("vizier_server"))
-            elif supplied and catalog == DR11:
-                table = match_desi_dr11(table, center, radius * u.arcsec)
-            matches = _catalog_rows(catalog, table, circles)
-            if not supplied and not path.exists():
-                _save_ecsv(table, path)
-            rows.extend(matches)
-            result["catalogs"][catalog] = dict(status="matched" if matches else "empty", coverage=coverage,
-                                               query_rows=len(table), matches=len(matches), raw=str(path),
-                                               input="provided" if supplied else "cone_search",
-                                               query_utc=table.meta.get("query_utc"), endpoint=table.meta.get("endpoint"))
-            if catalog == DR11:
-                result["catalogs"][catalog].update(
-                    service=table.meta.get("service"), fallback_reason=table.meta.get("fallback_reason"),
-                    photo_z_available=table.meta["photo_z_available"])
-        except Exception as exc:
-            result["catalogs"][catalog] = dict(status="failed", error=str(exc))
+    padding = float(config.get("margin_arcsec", 30)) if mode != "host" else 0
+    if not np.isfinite(padding) or padding < 0:
+        raise ValueError("sky.margin_arcsec must be finite and nonnegative")
+
+    def raw_path(catalog):
+        if catalog in local:
+            return Path(local[catalog])
+        return folder / (catalog.replace("/", "_") + ".ecsv")
+
+    def query(catalog):
+        extra = padding if catalog not in _HOST_CATALOGS or catalog == GAIA else 0.
+        return catalogs.query_catalog(center, (radius + extra) * u.arcsec, catalog,
+                                      vizier_server=config.get("vizier_server"))
+
+    # Independent TAP services can take tens of seconds to time out. Keep
+    # requests to the same VizieR server serial while those two are in flight.
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = {}
+        if online and mode != "host":
+            for catalog in ("SIMBAD", DR11):
+                if catalog in names and catalog not in local and not raw_path(catalog).is_file():
+                    pending[catalog] = pool.submit(query, catalog)
+        order = [key for key in names if key not in pending] + list(pending)
+        for catalog in order:
+            supplied = catalog in local
+            path = raw_path(catalog)
+            coverage = "unverified"
+            # Nominal PS1 3π footprint. There are isolated observations south of -30°.
+            if catalog == PS1:
+                if all(float(c["dec_deg"]) + c["radius_arcsec"]/3600 < -30 for c in field.circles) and not supplied:
+                    reports[catalog] = dict(status="outside_nominal_coverage", coverage="insufficient")
+                    continue
+                if any(float(c["dec_deg"]) - c["radius_arcsec"]/3600 < -30 for c in field.circles):
+                    coverage = "partial_nominal_coverage"
+            try:
+                table = Table.read(path) if supplied or path.is_file() else None
+                if table is None:
+                    if not online:
+                        reports[catalog] = dict(status="offline", coverage="unverified")
+                        continue
+                    table = pending[catalog].result() if catalog in pending else query(catalog)
+                elif supplied and catalog == DR11:
+                    table = catalogs.match_desi_dr11(table, center, radius * u.arcsec)
+                if mode != "host" and len(table):
+                    if catalog in (GAIA, DISTANCES):
+                        if len({catalogs.gaia_source_id(r) for r in table}) != len(table):
+                            raise ValueError(f"Duplicate Source in {catalog}")
+                    elif catalog in ("SIMBAD", ROSAT, ERASS, STONKS, PS1):
+                        identifier = CATALOG_FIELDS[catalog][2]
+                        if identifier not in table.colnames or np.ma.is_masked(table[identifier]):
+                            raise ValueError(f"Missing {identifier} in {catalog}")
+                matches = _catalog_rows(catalog, table, field) if catalog != DISTANCES else []
+                if not supplied and not path.exists():
+                    write_ecsv(path, table)
+                rows.extend(matches)
+                tables[catalog] = table
+                reports[catalog] = dict(
+                    status="matched" if len(table) else "empty", coverage=coverage,
+                    query_rows=len(table), matches=len(matches), raw=str(path),
+                    input="provided" if supplied else "cone_search", query_utc=table.meta.get("query_utc"),
+                    endpoint=table.meta.get("endpoint"), query_radius_arcsec=table.meta.get("query_radius_arcsec"),
+                )
+                if catalog == DR11:
+                    reports[catalog].update(
+                        service=table.meta.get("service"), fallback_reason=table.meta.get("fallback_reason"),
+                        photo_z_available=table.meta["photo_z_available"])
+            except Exception as exc:
+                reports[catalog] = dict(status="failed", error=str(exc))
+                if catalog == "SIMBAD" and mode != "host" and "catalogs" not in config:
+                    order.append(STONKS)
+    return tables, rows, reports
+
+
+def _save_candidates(rows, counterparts, folder):
     columns = ("catalog", "source_id", "ra_deg", "dec_deg", "circle", "localization", "separation_arcsec",
                "host_candidate", "stellar_candidate", "classification", "evidence", "redshift", "redshift_field",
                "redshift_std", "redshift_survey", "morphology", *_MAG_COLUMNS)
@@ -436,50 +272,138 @@ def run_sky(config, output, *, base=None):
         table["nearest_counterpart"] = np.array([item["name"] for item in counterparts])[nearest]
         table["counterpart_separation_arcsec"] = offsets.to(u.arcsec)
     table.sort(["circle", "separation_arcsec"])
-    candidates = folder / "candidates.ecsv"
-    _save_ecsv(table, candidates)
-    result["candidates"] = str(candidates)
-    result["stellar_candidates"] = [
+    candidates = write_ecsv(folder / "candidates.ecsv", table)
+    stars = [
         {key: row[key] for key in ("circle", "catalog", "source_id", "separation_arcsec")}
         for row in sorted(rows, key=lambda item: item["separation_arcsec"]) if row["stellar_candidate"]
     ]
-    try:
-        image_source = config.get("image_fits")
-        path = (base / image_source).resolve() if image_source else folder / "survey.fits"
-        survey = config.get("survey") or "Local image"
-        zoom = _fxt_detail(circles)
-        detail = (base / config["detail_image_fits"]).resolve() if config.get("detail_image_fits") else None
-        query_path = folder / "image_query.json"
-        if not image_source:
-            if not path.is_file() or not query_path.is_file():
-                write_json(query_path, _download_cutout(path, surveys, center, extent, circles, counterparts))
-            query = json.loads(query_path.read_text())
-            result["image_query"] = query
-            if not path.is_file():
-                raise RuntimeError("No configured survey returned a usable cutout")
-            survey = query["survey"]
-            # A wide WXT cutout is downsampled by the Viewer. Preserve the
-            # native resolution at the FXT position with its own WCS.
-            if survey == DR11 and zoom and not detail and query["parameters"]["pixscale"] > DR11_PIXEL_SCALE:
-                detail_path = folder / "detail.fits"
-                if not detail_path.is_file() or "detail" not in query:
-                    fxt = [c for c in circles if c["kind"].startswith("fxt_")]
-                    query["detail"] = _download_cutout(detail_path, (DR11,), *zoom, fxt, [])
-                    write_json(query_path, query)
-                if query["detail"].get("status") == "completed":
-                    detail = detail_path
-        result["survey"] = survey
-        result["image_status"], figures = _finding_charts(path, folder, circles, counterparts, rows, survey,
-                                                          zoom, detail)
-        if detail:
-            result.update(detail_image_fits=str(detail), detail_image_sha256=sha256_file(detail))
-        result.update(image_fits=str(path), image_sha256=sha256_file(path), figures=figures,
-                      figure=figures["host_candidates"]["path"])
-    except Exception as exc:
-        result.update(image_status="failed", image_error=str(exc))
-    complete = result["image_status"] == "completed" and all(
-        v["status"] in {"matched", "empty"} and v["coverage"] != "partial_nominal_coverage"
-        for v in result["catalogs"].values()
+    return str(candidates), stars
+
+
+def _counterparts(field, tables, folder, options, *, trigger, erass_match):
+    """Rank in the smallest circle and prepare the named overlays shared by both renderers."""
+    reported = [dict(catalog="Reported", source_id=c["name"], classification="Reported candidate",
+                     ra_deg=c["ra_deg"], dec_deg=c["dec_deg"], reference=c.get("source", ""))
+                for c in field.counterparts]
+    anchor = field.circles[field.anchor]
+    ranked = rank_counterparts(
+        tables, field.anchor_position, anchor["radius_arcsec"]*u.arcsec, time_utc=trigger, extra=reported,
+        gaia_match=float(options.get("gaia_match_arcsec", GAIA_MATCH.value))*u.arcsec,
+        rosat_match=float(options.get("rosat_match_arcsec", ROSAT_MATCH.value))*u.arcsec, erass_match=erass_match,
+    )
+    ranked_path = write_ecsv(folder / "counterparts.ecsv", ranked)
+    objects = [dict(jsonable({k: row[k] for k in row.colnames if not np.ma.is_masked(row[k])}),
+                    label=f"C{row['rank']}") for row in ranked]
+    summary = dict(table=str(ranked_path), count=len(ranked), top=objects[:MAX_MARKERS],
+                   anchor=field.anchor, ranking=ranked.meta["ranking"])
+    sources = {"objects": objects, "known": field.counterparts}
+    for key, catalog in (("rosat", ROSAT), ("erass", ERASS)):
+        ra, dec, ident = CATALOG_FIELDS[catalog]
+        sources[key] = [dict(ra_deg=float(r[ra]), dec_deg=float(r[dec]), source_id=str(r[ident]))
+                        for r in tables.get(catalog, ())]
+    return summary, sources
+
+
+def _select_target(label, counterparts, objects):
+    """Choose a single reported position or ranked record without starting a query."""
+    if label is None:
+        label = counterparts[0]["name"] if len(counterparts) == 1 else "C1" if not counterparts else None
+    matches = [c for c in counterparts if c["name"] == label]
+    if not matches:
+        matches = [c for c in objects if label in (c["label"], c["source_id"])]
+    if len(matches) != 1:
+        return None
+    candidate = matches[0]
+    name = candidate.get("name") or f"{label} · {candidate['source_id']}"
+    erass_center = None
+    if "erass_search_ra_deg" in candidate:
+        erass_center = SkyCoord(candidate["erass_search_ra_deg"], candidate["erass_search_dec_deg"], unit=u.deg)
+    return _position(candidate), name, erass_center
+
+
+def run_sky(config, output, *, base=None, target=None, xray_rows=(), online=True, cache=None):
+    """Search ICRS circles for hosts, counterparts or both, with optional survey light curves.
+
+    Radii are arcseconds. Local paths resolve against the input configuration.
+    Set mode to 'counterpart' to rank sources regardless of morphology. Supply
+    target metadata (name and trigger_time_utc) and EP spectral evolution rows
+    for the time comparison. The returned dict includes ECSV and chart paths
+    and individual service states. Failed services can be retried independently.
+    """
+    config = config or {}
+    if config.get("enabled") is False:
+        return {"status": "disabled"}
+    mode = config.get("mode", "host")
+    if mode not in ("host", "counterpart", "both"):
+        raise ValueError("sky.mode must be host, counterpart or both")
+    online = config.get("online", online)
+    if not isinstance(online, bool):
+        raise TypeError("sky.online must be a boolean")
+    target = target or {}
+    trigger = target.get("trigger_time_utc") or config.get("trigger_time_utc")
+    options = resolve_sky_inputs(config, Path(base or Path.cwd()))
+    options.update(mode=mode, online=online)
+    if not options.get("localizations"):
+        return {"status": "missing_localization", "reason": "Supply sky.localizations with coordinate origin"}
+    field = _Field(options["localizations"], options.get("counterparts", []))
+
+    defaults = _HOST_CATALOGS if mode == "host" else COUNTERPART_CATALOGS
+    if mode == "both":
+        defaults = tuple(dict.fromkeys((*defaults, *_HOST_CATALOGS)))
+    names = options.get("catalogs", defaults)
+    if set(names) - CATALOG_FIELDS.keys() - {DISTANCES}:
+        raise ValueError("Unknown sky catalog ID")
+    surveys = _optical_surveys(field.center, field.extent_arcsec, dr11_first=DR11 in names)
+    if preferred := options.get("survey"):
+        backups = surveys if options.get("fallback", mode != "host") else ()
+        surveys = (preferred, *(s for s in backups if s != preferred))
+
+    paths = [*options.get("catalog_files", {}).values(), *(options[k] for k in _IMAGE_FILES if options.get(k))]
+    hashes = {p: sha256_file(p) if Path(p).is_file() else None for p in paths}
+    signature = json.dumps([config, field.circles, surveys, hashes, trigger if mode != "host" else None],
+                           sort_keys=True, default=str).encode()
+    folder = Path(output) / hashlib.sha256(signature).hexdigest()[:16]
+    folder.mkdir(parents=True, exist_ok=True)
+
+    tables, rows, reports = _catalog_search(field, folder, names, options)
+    candidates, stars = _save_candidates(rows, field.counterparts, folder)
+    result = dict(mode=mode, localizations=field.circles, counterparts=field.counterparts, catalogs=reports,
+                  query_center_deg=[field.center.ra.deg, field.center.dec.deg], query_radius_arcsec=field.radius_arcsec,
+                  local_input_sha256=hashes, candidates=candidates, stellar_candidates=stars)
+
+    erass_match = float(options.get("erass_match_arcsec", ERASS_MATCH.value)) * u.arcsec
+    sources = {"objects": [], "known": field.counterparts}
+    if mode != "host":
+        result["counterpart_search"], sources = _counterparts(
+            field, tables, folder, options, trigger=trigger, erass_match=erass_match,
+        )
+    charts, layers = save_charts(field, folder, options, surveys=surveys, rows=rows, sources=sources)
+    result.update(charts)
+    curves = options.get("lightcurves")
+    if curves is not None and curves is not False:
+        selection = _select_target(curves.pop("target", None), field.counterparts, sources["objects"])
+        if selection is None:
+            result["lightcurves"] = dict(status="needs_target",
+                                         reason="Select one reported name or ranked candidate (e.g. C1)")
+        else:
+            position, name, erass_center = selection
+            result["lightcurves"] = run_lightcurves(
+                position, folder / "lightcurves", name=name, trigger_time_utc=trigger, online=online, cache=cache,
+                xray_rows=xray_rows, erass1=tables.get(ERASS, False), erass_match=erass_match,
+                erass_center=erass_center, **curves,
+            )
+    if layers is not None:
+        result["aladin"] = save_aladin(folder, result, layers, target.get("name", "JinWu"), sources, online)
+
+    complete = (
+        result["image_status"] == "completed"
+        and result.get("rosat", {}).get("status", "completed") == "completed"
+        and result.get("lightcurves", {}).get("status", "completed") in {"completed", "empty"}
+        and all(
+            v["status"] in {"matched", "empty"} and v["coverage"] != "partial_nominal_coverage"
+            or mode == "counterpart" and k == PS1 and v["status"] == "outside_nominal_coverage"
+            for k, v in reports.items()
+        )
     )
     result["status"] = "completed" if complete else "partial"
     result["report"] = str(folder / "sky.json")

@@ -162,8 +162,6 @@ class TApipeline(PreparedTA):
                 for key in ("redshift", "trigger_time_utc"):
                     if (value := getattr(input_data, key)) is not None:
                         config["target"][key] = value
-                if sky is not None:
-                    config["sky"] = dict(sky)
                 input_data = config
                 output = output or Path(standard.input.output_root) / "ta_analysis"
         if isinstance(input_data, EPInput):
@@ -182,7 +180,7 @@ class TApipeline(PreparedTA):
             return
         if any(option is not None for option in (wxt_config, fxt_options, wxt_options, flux_plot_formats)):
             raise TypeError("Instrument constructor options require TAInput; use the source configuration")
-        if sky is not None and standard is None:
+        if sky is not None:
             if not isinstance(input_data, Mapping):
                 raise TypeError("Place sky options in the configuration file")
             input_data = {**input_data, "sky": dict(sky)}
@@ -213,7 +211,10 @@ class TApipeline(PreparedTA):
         Use ``fxt_obsids`` with ``fxt_data_root`` or ``fxt_job_id``,
         ``optical`` with one or more OpticalObservation objects, and
         ``counterpart`` (SkyCoord) with ``counterpart_source``.
-        ``localizations`` replaces the sky circles. ``extraction_position``
+        ``localizations`` replaces the sky circles. ``sky`` updates top-level
+        sky options, e.g. ``sky={"mode": "counterpart", "lightcurves": True}``.
+        Set ``sky["online"]=True`` to query surveys during a local update.
+        ``extraction_position``
         explicitly changes the X-ray center. A ``redshift`` update requires
         ``redshift_source``. Set ``correct_galactic_extinction=True`` to
         apply documented optical extinctions. Measurements without a known
@@ -253,7 +254,7 @@ class TApipeline(PreparedTA):
         if isinstance(self.input, EPInput):
             if cloud or submit_missing or not wait or ssh_password or remote_config is not None:
                 raise ValueError("Remote acquisition options require a source observation configuration")
-            return super().run(overwrite=overwrite or resume, include_flux_density=True)
+            return super().run(overwrite=overwrite or resume, include_flux_density=True, online=cloud is not False)
 
         if timeline := getattr(self, "_timeline", None):
             return timeline.start(self.input, resume=resume or overwrite, cloud=cloud,

@@ -154,19 +154,21 @@ def _localization(sky, fmt):
     def latest(kind):
         return next((r for r in reversed(circles) if r["kind"] == kind), None)
 
-    fxt = latest("fxt_ground") or latest("fxt_beidou")
-    wxt = latest("wxt_ground")
+    fxt = latest("fxt_ground") or latest("fxt") or latest("fxt_beidou")
+    wxt = latest("wxt_ground") or latest("wxt")
     if not (fxt or wxt):
         return ""
     best = fxt or wxt
-    label = {"fxt_ground": "FXT 地面", "fxt_beidou": "FXT 北斗", "wxt_ground": "WXT 地面"}[best["kind"]]
+    label = {"fxt_ground": "FXT 地面", "fxt_beidou": "FXT 北斗", "wxt_ground": "WXT 地面",
+             "wxt": "WXT", "fxt": "FXT"}[best["kind"]]
     label = label + "位置"
     if best.get("name"):
         label = _text(best["name"], fmt) + " 的 " + label
     text = label + "为 " + format_position(float(best["ra_deg"]), float(best["dec_deg"]), frame="ICRS", fmt=fmt)
     if fxt and wxt:
         distance = position(fxt).separation(position(wxt)).arcsec
-        text += f"，距 WXT 地面位置 {distance / 60:.2f} 角分"
+        origin = "地面" if wxt["kind"] == "wxt_ground" else ""
+        text += f"，距 WXT {origin}位置 {distance / 60:.2f} 角分"
         if wxt.get("radius_arcsec") and wxt.get("radius_source") != "workflow_default":
             side = "内" if distance <= float(wxt["radius_arcsec"]) else "外"
             text += f"，位于 WXT 误差圈{side}"
@@ -178,7 +180,7 @@ def _localization(sky, fmt):
         text += "。候选对应体有 " + "、".join(matches)
     index = next(i for i, circle in enumerate(circles) if circle is best)
     stars = [row for row in sky.get("stellar_candidates") or () if row["circle"] == index]
-    if stars:
+    if stars and sky.get("mode") != "counterpart":
         names = [
             f"{_text(r['catalog'], fmt)} {_text(r['source_id'], fmt)}（{r['separation_arcsec']:.1f} 角秒）"
             for r in stars[:3]
@@ -187,6 +189,95 @@ def _localization(sky, fmt):
         if len(stars) > len(names):
             text += "等"
     return text + "。"
+
+
+def _counterpart_summary(sky, fmt):
+    search = sky.get("counterpart_search")
+    if search:
+        if sky.get("image_status") == "no_coverage":
+            yield "所查光学底图在定位区域无有效像素。"
+        elif sky.get("image_status") == "failed":
+            yield "未取得可用光学底图，覆盖情况未知。"
+        elif sky.get("image_status") == "partial_coverage":
+            yield "光学底图仅覆盖部分定位区域。"
+        elif len(sky.get("image_query", {}).get("attempts", [])) > 1:
+            yield "光学底图已切换至 " + _text(sky["survey"], fmt) + "。"
+        missing = sorted(key for key, source in sky["catalogs"].items() if source["status"] in ("failed", "offline"))
+        if missing:
+            yield "未取得 " + "、".join(_text(k, fmt) for k in missing) + "，候选信息不全。"
+        if not search["count"]:
+            yield "最小定位圈内没有可列出的候选，不能据此判定未探测。"
+        else:
+            best = search["top"][0]
+            catalog = {"I/355/gaiadr3": "Gaia DR3", "J/A+A/687/A250/catalog": "STONKS",
+                       "J/A+A/588/A103/cat2rxs": "ROSAT", "J/A+A/682/A34/erass1-m": "eROSITA",
+                       "Reported": "已报告候选"}.get(best["catalog"], best["catalog"])
+            label = _text(f"{catalog} {best['source_id']}", fmt)
+            if best["catalog"] != "Reported" and best["classification"]:
+                label += "（" + _text(best["classification"], fmt) + "）"
+            pieces = [f"最小定位圈内有 {search['count']} 条候选记录，优先核查 {label}",
+                      f"距圈心 {best['separation_arcsec']:.2f} 角秒"]
+            for key, band in (("simbad_Vmag", "SIMBAD V"), ("simbad_Gmag", "SIMBAD G"), ("gaia_Gmag", "Gaia G")):
+                if best.get(key) is not None:
+                    pieces.append(f"{band} = {best[key]:.2f} mag")
+            if best.get("distances"):
+                refs = best["distances"].split(" | ")
+                pieces.append("SIMBAD 文献距离 " + _text(refs[0], fmt) if len(refs) == 1
+                              else f"SIMBAD 收录 {len(refs)} 条文献距离，详见候选表")
+            if best.get("redshift") is not None:
+                pieces.append(f"SIMBAD 红移 z = {best['redshift']:.5g}")
+            if best.get("parallax_mas") is not None:
+                error = best.get("parallax_error_mas")
+                uncertainty = f" ± {error:.3g}" if error is not None else "（误差缺失）"
+                pieces.append(f"Gaia 视差 {best['parallax_mas']:.4g}{uncertainty} mas")
+            elif best.get("simbad_plx_mas") is not None:
+                error = best.get("simbad_plx_error_mas")
+                uncertainty = f" ± {error:.3g}" if error is not None else "（误差缺失）"
+                pieces.append(f"SIMBAD 视差 {best['simbad_plx_mas']:.4g}{uncertainty} mas")
+            if best.get("distance_review"):
+                pieces.append("恒星距离需复核")
+            elif all(best.get(k) for k in ("rgeo_pc", "rgeo_lo_pc", "rgeo_hi_pc")):
+                pieces.append(f"Gaia 几何距离中位数 {best['rgeo_pc']:.4g} pc"
+                              f"（16–84 分位 {best['rgeo_lo_pc']:.4g}–{best['rgeo_hi_pc']:.4g} pc）")
+            for key in ("rosat", "erass"):
+                if best.get(f"{key}_id"):
+                    pieces.append(f"与 {_text(best[key + '_id'], fmt)} 相距 {best[key + '_offset_arcsec']:.2f} 角秒")
+            if best.get("rosat_rate") is not None:
+                error = best.get("rosat_rate_error")
+                uncertainty = f" ± {error:.3g}" if error is not None else "（误差缺失）"
+                pieces.append(f"ROSAT 计数率 {best['rosat_rate']:.4g}{uncertainty} ct/s")
+            if best.get("rosat_flag"):
+                pieces.append(f"2RXS Sflag = {best['rosat_flag']}，质量需复核")
+            if best["shared_xray"]:
+                pieces.append("历史 X 射线位置存在多重匹配")
+            yield "，".join(pieces) + "。该排序仅供核查，尚未确认物理关联。"
+        if (rosat := sky.get("rosat")) and rosat["status"] != "completed":
+            yield "ROSAT 天图未取得或未完整覆盖定位圈。"
+    if curves := sky.get("lightcurves"):
+        if curves["status"] == "needs_target":
+            yield "尚需指定光变查询对象。"
+            return
+        details = []
+        for key, source in sorted(curves["services"].items()):
+            if source["status"] == "matched":
+                amount = f"{source['rows']} 条"
+                if source.get("upper_limits"):
+                    amount += f"（含 {source['upper_limits']} 条上限）"
+                if source.get("excluded"):
+                    amount += f"（{source['excluded']} 条拟合待复核，未绘制）"
+            else:
+                amount = {"empty": "无可用记录", "no_data": "未返回观测", "pending": "排队中"}.get(
+                    source["status"], "查询失败")
+            details.append(f"{_text(key, fmt)} {amount}")
+        if details:
+            yield _text(curves["request"]["name"], fmt) + " 的光变查询结果为 " + "、".join(details) + "。"
+        changes = curves["services"].get("ATLAS", {}).get("reference_changes", [])
+        if changes:
+            epochs = [f"约 MJD {c['mjd']:.0f}" if c["approximate"] else c["utc"][:16].replace("T", " ") + " UTC"
+                      for c in changes]
+            yield "ATLAS 差分测光跨越参考图更换时间（" + "、".join(epochs) + "），请核查基线跳变。"
+        elif curves.get("atlas_note"):
+            yield "ATLAS 差分流量可能受参考图更换影响，请核对模板日期。"
 
 
 def _time_range(row):
@@ -360,6 +451,8 @@ def render_ta_report(
     }
     if len(levels) == 1 and None not in levels:
         lines.append(f"所列能谱误差为单参数 {_percent(levels.pop(), fmt)} 轮廓区间。")
+    if sky:
+        lines.extend(_counterpart_summary(sky, fmt))
     if optical:
         values = _optical_readings(optical, trigger, fmt)
         lines.append("光学后随得到 " + "、".join(values) + "。")
@@ -387,7 +480,7 @@ def render_ta_report(
         and status == "partial"
     ):
         lines.append("本次分析尚未完成，结果待复核。")
-    elif not rows and not optical and not position:
+    elif not (rows or optical or position or (sky or {}).get("counterpart_search") or (sky or {}).get("lightcurves")):
         lines.append("暂无可报告的观测结果。")
     for note in [notes] if isinstance(notes, str) else notes:
         if note:

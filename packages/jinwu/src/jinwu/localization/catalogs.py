@@ -2,6 +2,7 @@
 
 from datetime import datetime, timezone
 from io import BytesIO
+from tempfile import TemporaryDirectory
 
 import astropy.units as u
 import numpy as np
@@ -13,6 +14,26 @@ from astropy.wcs import WCS
 
 
 DR11 = "ls-dr11"
+GAIA = "I/355/gaiadr3"
+DISTANCES = "I/352/gedr3dis"
+ROSAT = "J/A+A/588/A103/cat2rxs"
+ERASS = "J/A+A/682/A34/erass1-m"
+STONKS = "J/A+A/687/A250/catalog"
+PS1 = "II/349/ps1"
+GLADE = "VII/291/gladep"
+# ICRS longitude, latitude (degrees), and identifier in each native table.
+CATALOG_FIELDS = {
+    DR11: ("RA", "DEC", "LS_ID_DR11"),
+    "NED": ("RA", "DEC", "Object Name"),
+    GLADE: ("RAJ2000", "DEJ2000", "GLADE+"),
+    PS1: ("RAJ2000", "DEJ2000", "objID"),
+    GAIA: ("RA_ICRS", "DE_ICRS", "Source"),
+    "SIMBAD": ("ra", "dec", "main_id"),
+    ROSAT: ("RAJ2000", "DEJ2000", "2RXS"),
+    ERASS: ("RA_ICRS", "DE_ICRS", "IAUName"),
+    STONKS: ("RAJ2000", "DEJ2000", "MS-ID"),
+}
+
 DR11_PIXEL_SCALE = 0.262  # arcsec per pixel
 _TAP = "https://datalab.noirlab.edu/tap/sync"
 _VIEWER = "https://www.legacysurvey.org/viewer"
@@ -25,13 +46,24 @@ _TRACTOR = (
 _REDSHIFT = ("z_spec", "survey", "z_phot_mean", "z_phot_std", "z_phot_mean_i", "z_phot_std_i")
 
 
+def _direct_get(url, *, params, timeout=30):
+    """Make a direct request, ignoring inherited proxies and user credentials."""
+    import requests
+
+    with requests.Session() as client:
+        client.trust_env = False
+        response = client.get(url, params=params, timeout=timeout)
+        response.raise_for_status()
+        return response
+
+
 def _read_votable(content):
     """VizieR and TAP can return HTTP 200 for an error or a truncated table."""
     document = parse(BytesIO(content))
     for element in (document, *document.resources, *document.iter_tables()):
         for info in element.infos:
-            if info.name.lower() == "error" or (
-                info.name.upper() == "QUERY_STATUS" and info.value.upper() in {"ERROR", "OVERFLOW"}
+            if (info.name or "").lower() == "error" or (
+                (info.name or "").upper() == "QUERY_STATUS" and (info.value or "").upper() in {"ERROR", "OVERFLOW"}
             ):
                 raise RuntimeError((info.content or info.value).strip() or "unusable VOTable")
     first = next(document.iter_tables(), None)
@@ -50,18 +82,172 @@ def _cone(coord, radius):
     return center, float(degrees)
 
 
-def _viewer_catalog(center, degrees):
-    """Request the enclosing spherical rectangle, including fields crossing RA=0."""
+def query_catalog(coord: SkyCoord, radius: u.Quantity, catalog: str, *, vizier_server=None) -> Table:
+    """Query DR11, SIMBAD, NED or a VizieR catalog, retaining service provenance."""
+    if catalog == DR11:
+        return query_desi_dr11(coord, radius)
+    if catalog == "SIMBAD":
+        return query_simbad(coord, radius)
+    if catalog == "NED":
+        from astroquery.ipac.ned import NedClass
+
+        client = NedClass()
+        client._session.trust_env = False
+        with TemporaryDirectory(prefix="jinwu-ned-") as cache:
+            client.cache_location = cache
+            table = client.query_region(coord, radius=radius)
+        endpoint = client.OBJ_SEARCH_URL
+    else:
+        from astroquery.vizier import Vizier
+
+        servers = (vizier_server,) if vizier_server else (
+            Vizier.VIZIER_SERVER, "vizier.cfa.harvard.edu", "vizier.idia.ac.za")
+        failures = []
+        for server in dict.fromkeys(servers):
+            try:
+                client = Vizier(columns=["**"], row_limit=-1, timeout=20, vizier_server=server)
+                client._session.trust_env = False
+                response = client.query_region_async(coord, radius=radius, catalog=catalog, cache=False)
+                response.raise_for_status()
+                table = _read_votable(response.content)
+                endpoint = response.url
+                break
+            except (OSError, ValueError, RuntimeError, IndexError) as exc:
+                failures.append(f"{server}: {exc}")
+        else:
+            raise RuntimeError(f"VizieR {catalog} query failed ({'; '.join(failures)})")
+    icrs = coord.icrs
+    table.meta.update(catalog=catalog, endpoint=endpoint, query_utc=datetime.now(timezone.utc).isoformat(),
+                      query_center_deg=[float(icrs.ra.deg), float(icrs.dec.deg)],
+                      query_radius_arcsec=float(radius.to_value(u.arcsec)))
+    return table
+
+
+def catalog_positions(catalog: str, table: Table) -> SkyCoord:
+    """Read and validate the native ICRS degree columns for a supported sky catalog."""
+    ra, dec, _ = CATALOG_FIELDS[catalog]
+    if not {ra, dec}.issubset(table.colnames):
+        raise ValueError(f"Catalog {catalog} lacks {ra} or {dec}")
+    # All configured coordinate columns are in degrees. NED labels them
+    # "degrees", which Astropy cannot parse as a VOUnit.
+    ras, decs = np.asarray(table[ra], dtype=float), np.asarray(table[dec], dtype=float)
+    if (np.ma.is_masked(table[ra]) or np.ma.is_masked(table[dec])
+            or not np.all((ras >= 0) & (ras < 360) & (np.abs(decs) <= 90))):
+        raise ValueError(f"Invalid ICRS coordinates in {catalog}")
+    return SkyCoord(ras, decs, unit=u.deg)
+
+
+def gaia_source_id(row) -> str:
+    """Return an exact Gaia source identifier, rejecting rounded floating-point IDs."""
+    value = row["Source"]
+    if isinstance(value, (float, np.floating)) or not str(value).isdigit():
+        raise ValueError("Gaia Source must be an exact integer or decimal string")
+    return str(value)
+
+
+def classify_ps1_source(row) -> tuple[str, int, list[str]]:
+    """Classify PS1 position matches using documented ObjectThin flags.
+
+    The score is an existing display heuristic, not a host probability.
+    Flags: Flewelling et al. (2020), doi:10.3847/1538-4365/abb82d, Tables D1/D2.
+    """
+    columns = row.colnames
+    qual = int(row["Qual"]) if "Qual" in columns and not np.ma.is_masked(row["Qual"]) else 0
+    info = int(row["f_objID"]) if "f_objID" in columns and not np.ma.is_masked(row["f_objID"]) else 0
+    extended = [label for set_flag, label in (
+        (qual & 0x1, "QF_OBJ_EXT"), (info & 0x800000, "EXT"),
+    ) if set_flag]
+    if extended:
+        return "Galaxy", 100 if len(extended) == 2 else 90, extended
+    quasar = [label for bit, label in (
+        (0x4, "ICRF_QSO"), (0x8, "HERN_QSO_P60"), (0x10, "HERN_QSO_P05"),
+    ) if info & bit]
+    if quasar:
+        return "Galaxy", 80, quasar
+    if info & 0x800:
+        return "Star", 50, ["LARGE_PM"]
+    return "Unknown", 0, ["No PS1 extended or QSO flag"]
+
+
+def classify_gaia_source(src, gaia_table=None) -> tuple[str, int, list[str]]:
+    """Classify one Gaia row for display using its PGal and galaxy flags."""
+    columns = src.colnames if gaia_table is None else gaia_table.colnames
+    features = []
+
+    if 'PGal' in columns:
+        pgal = src['PGal']
+        if not np.ma.is_masked(pgal) and np.isfinite(pgal):
+            features.append(f"✓ PGal参数: {pgal:.3f} (Gaia星系概率)")
+            if pgal > 0.5:
+                return 'Galaxy', int(pgal * 100), features
+
+    gal_column = next((name for name in ('Gal?', 'Gal') if name in columns), None)
+    if gal_column is not None:
+        try:
+            value = src[gal_column]
+            gal = int(value) if not np.ma.is_masked(value) and np.isfinite(value) else 0
+            if gal > 0:
+                features.append(f"✓ Gal标志: {gal} (Gaia星系标志位)")
+                return 'Galaxy', 80, features
+        except (KeyError, TypeError, ValueError):
+            pass
+
+    return "Star", 30, features
+
+
+def query_simbad(coord: SkyCoord, radius: u.Quantity) -> Table:
+    """Query SIMBAD objects, identifications, magnitudes and published distances.
+
+    Pass a scalar sky position and angular radius. The result is the native
+    TAP table (ICRS degrees, J2000, proper motions in mas/yr, parallax in mas).
+    Multiple distance references can give several rows per object. Keep their
+    individual units, methods and bibcodes. See Wenger et al. (2000),
+    https://doi.org/10.1051/aas:2000332.
+    """
     import requests
 
+    center, degrees = _cone(coord, radius)
+    ra, dec = float(center.ra.deg), float(center.dec.deg)
+    sql = (
+        "SELECT b.main_id,b.ra,b.dec,b.otype,b.sp_type,b.rvz_redshift,"
+        "b.plx_value,b.plx_err,b.pmra,b.pmdec,i.ids,"
+        'f."B",f."V",f."G",f."R",f."J",f."H",f."K",d.* '
+        "FROM basic AS b LEFT JOIN ids AS i ON i.oidref=b.oid "
+        "LEFT JOIN allfluxes AS f ON f.oidref=b.oid "
+        "LEFT JOIN mesDistance AS d ON d.oidref=b.oid "
+        f"WHERE CONTAINS(POINT('ICRS',b.ra,b.dec),CIRCLE('ICRS',{ra},{dec},{degrees}))=1"
+    )
+    params = dict(REQUEST="doQuery", LANG="ADQL", FORMAT="votable", QUERY=sql)
+    failures = []
+    with requests.Session() as client:
+        client.trust_env = False
+        for server in ("simbad.cds.unistra.fr", "simbad.idia.ac.za", "simbad.cfa.harvard.edu"):
+            url = f"https://{server}/simbad/sim-tap/sync"
+            try:
+                response = client.get(url, params=params, timeout=(6, 20))
+                response.raise_for_status()
+                table = _read_votable(response.content)
+                if not {"main_id", "ra", "dec", "otype"} <= set(table.colnames):
+                    raise ValueError("Missing SIMBAD positions or identifiers")
+            except (OSError, ValueError, RuntimeError, IndexError) as exc:
+                failures.append(f"{server}: {exc}")
+                continue
+            table.meta.update(catalog="SIMBAD", endpoint=url, query=sql,
+                              query_utc=datetime.now(timezone.utc).isoformat(),
+                              query_center_deg=[ra, dec], query_radius_arcsec=degrees * 3600)
+            return table
+    raise RuntimeError("SIMBAD query failed: " + "; ".join(failures))
+
+
+def _viewer_catalog(center, degrees):
+    """Request the enclosing spherical rectangle, including fields crossing RA=0."""
     ra, dec = center.ra.deg, center.dec.deg
     if abs(dec) + degrees >= 90:
         raise ValueError("Legacy Viewer cannot query a box spanning a celestial pole")
     width = np.rad2deg(np.arcsin(np.sin(np.deg2rad(degrees)) / np.cos(np.deg2rad(dec))))
     params = dict(ralo=(ra - width) % 360, rahi=(ra + width) % 360,
                   declo=dec - degrees, dechi=dec + degrees)
-    response = requests.get(f"{_VIEWER}/{DR11}/cat.fits", params=params, timeout=30)
-    response.raise_for_status()
+    response = _direct_get(f"{_VIEWER}/{DR11}/cat.fits", params=params)
     if response.content.strip() == b"No catalog sources in layer and RA,Dec box":
         table = Table(names=("LS_ID_DR11", "RA", "DEC", "TYPE"), dtype=("i8", float, float, "U3"))
     else:
@@ -91,8 +277,6 @@ def query_desi_dr11(coord: SkyCoord, radius: u.Quantity) -> Table:
         If NOIRLab TAP fails, the Legacy Viewer supplies Tractor data only.
         The endpoint, time, fallback reason and redshift availability are in metadata.
     """
-    import requests
-
     center, degrees = _cone(coord, radius)
     ra, dec = float(center.ra.deg), float(center.dec.deg)
     fields = [f"t.{name}" for name in _TRACTOR] + [f"p.{name}" for name in _REDSHIFT]
@@ -101,8 +285,7 @@ def query_desi_dr11(coord: SkyCoord, radius: u.Quantity) -> Table:
            f"WHERE t.brick_primary=1 AND 't'=Q3C_RADIAL_QUERY(t.ra,t.dec,{ra},{dec},{degrees})")
     params = dict(REQUEST="doQuery", LANG="ADQL", FORMAT="votable", QUERY=sql)
     try:
-        response = requests.get(_TAP, params=params, timeout=30)
-        response.raise_for_status()
+        response = _direct_get(_TAP, params=params)
         table = match_desi_dr11(_read_votable(response.content), center, radius)
         table.meta.update(endpoint=response.url, service="NOIRLab TAP")
     except (OSError, ValueError, RuntimeError) as exc:
@@ -251,6 +434,10 @@ def dr11_cutout_request(coord: SkyCoord, radius: u.Quantity):
         size=size, pixscale=max(DR11_PIXEL_SCALE, width / size), invvar=1)
 
 
+class NoImageCoverage(ValueError):
+    """A survey returned a valid file without usable pixels at this position."""
+
+
 def dr11_rgb(hdus):
     """Return display RGB, celestial WCS and usable-pixel mask from DR11 FITS HDUs.
 
@@ -273,9 +460,13 @@ def dr11_rgb(hdus):
         valid &= planes != 0
     usable = valid.any(axis=0)
     wcs = WCS(header, naxis=2).celestial
-    if not usable.any() or not wcs.has_celestial:
-        raise ValueError("No usable DR11 image with celestial WCS")
+    if not wcs.has_celestial:
+        raise ValueError("Missing DR11 celestial WCS")
+    if not usable.any():
+        raise NoImageCoverage("No usable DR11 pixels")
     g, r, z = np.where(valid, planes, 0)
     rgb = make_lupton_rgb(z * .45, r, g * 1.45, minimum=-.004, stretch=.055, Q=8)
     rgb[~usable] = 0
+    if np.all(np.ptp(rgb[usable], axis=0) == 0):
+        raise NoImageCoverage("Blank DR11 cutout")
     return rgb, wcs, usable

@@ -212,8 +212,10 @@ def prepare_observation(config, target, base, output, *, submit_missing=False, l
         raise ValueError(f"Unknown observation fields: {', '.join(sorted(unknown))}")
     requests = {kind: _obsids(observation.get(f"{kind}_obsids", []), f"{kind}_obsids")
                 for kind in ("wxt", "fxt")}
+    sky = config.get("sky") or {}
+    sky_only = sky.get("enabled", True) and sky.get("localizations") and sky.get("mode") in ("counterpart", "both")
     if not any(requests.values()) and not (
-        "transient" in config and (config.get("wxt_events") or config.get("wxt") or config.get("fxt"))
+        "transient" in config and (config.get("wxt_events") or config.get("wxt") or config.get("fxt") or sky_only)
     ):
         raise ValueError("Set observation.wxt_obsids and/or observation.fxt_obsids")
     if "events" in config or any(requests[kind] and kind in config for kind in requests):

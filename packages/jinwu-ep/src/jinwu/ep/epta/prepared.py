@@ -213,6 +213,10 @@ class PreparedTA:
         self.wxt_pipelines: dict[int, WXTPointingPipeline] = {}
         self.standard: EPProducts | None = None
         self.sky = getattr(input_data, "sky", None)
+        if self.sky:
+            from .sky import resolve_sky_inputs
+
+            self.sky = resolve_sky_inputs(self.sky, Path.cwd())
         self.input = input_data
         if output is not None:
             self.input = replace(input_data, output_root=output)
@@ -302,7 +306,7 @@ class PreparedTA:
                        shape_status=comparison.adopted_fit.get("shape_status", {}).get("status"),
                        statistics_scope="all_WXT_bins", comparison_report=str(destination / "fit" / "model_comparison.json"))
 
-    def run(self, *, overwrite: bool = False, include_flux_density: bool = False) -> TAResult:
+    def run(self, *, overwrite: bool = False, include_flux_density: bool = False, online: bool = True) -> TAResult:
         output = Path(self.input.output_root).expanduser().resolve()
         inputs = (*self.input.wxt, *((self.input.fxt,) if self.input.fxt else ()))
         for instrument_input in inputs:
@@ -387,12 +391,16 @@ class PreparedTA:
             result.flux_rows, output / "combined",
             title=self.input.target_id, formats=self.flux_plot_formats,
         ))
-        if include_flux_density:
+        xray_rows = []
+        target = {"name": self.input.target_id, "trigger_time_utc": trigger}
+        if include_flux_density or (self.sky and self.sky.get("lightcurves") is not None):
             from .evolution import collect_ta_spectral_evolution
+
+            xray_rows = collect_ta_spectral_evolution(result)
+        if include_flux_density:
             from .flux_density import save_flux_density
 
-            target = {"name": self.input.target_id, "trigger_time_utc": trigger}
-            density = save_flux_density(output, target, {}, xray_rows=collect_ta_spectral_evolution(result))
+            density = save_flux_density(output, target, {}, xray_rows=xray_rows)
             result.products.update(flux_density_plot=density["plot"], flux_density_table=density["table"])
         statuses = [child.status for child in result.wxt_results]
         if result.fxt_result is not None:
@@ -420,7 +428,7 @@ class PreparedTA:
         if isinstance(self.input, TAInput) or self.sky is not None or (self.standard and not self.standard.larry):
             from .sky import run_sky
 
-            result.sky = run_sky(self.sky, output / "sky")
+            result.sky = run_sky(self.sky, output / "sky", target=target, xray_rows=xray_rows, online=online)
         result.briefing = _prepared_briefing(result, self.input)
         result.summary_zh = render_ta_report(result)
         summary = output / "summary_zh.txt"

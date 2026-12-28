@@ -237,17 +237,19 @@ def _plot_density(rows, path, title, *, active_counterpart=None):
         plt.close(fig)
 
 
+def read_xray_rows(evolution):
+    """Read the adopted EP measurements shared by the two light-curve products."""
+    path = (evolution or {}).get("table")
+    return json.loads(Path(path).read_text(encoding="utf-8")) if path else ()
+
+
 def save_flux_density(output, target, evolution, optical=(), *, correct_galactic_extinction=False,
                       xray_rows=None, active_counterpart=None):
     """Save the Fnu PNG and ECSV from an evolution report or in-memory rows."""
     output = Path(output)
     output.mkdir(parents=True, exist_ok=True)
     evolution = evolution or {}
-    if xray_rows is None:
-        table_path = evolution.get("table")
-        xray_rows = json.loads(Path(table_path).read_text(encoding="utf-8")) if table_path else ()
-    else:
-        xray_rows = tuple(xray_rows)
+    xray_rows = read_xray_rows(evolution) if xray_rows is None else tuple(xray_rows)
     row_anchor = next((row["t0_utc"] for row in xray_rows if row.get("t0_utc")), None)
     anchor = target.get("trigger_time_utc") or evolution.get("t0_utc") or row_anchor
     anchor_source = "target_trigger" if target.get("trigger_time_utc") else "evolution"

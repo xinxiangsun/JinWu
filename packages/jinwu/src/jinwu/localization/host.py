@@ -5,24 +5,21 @@ This module provides tools to identify potential host galaxies around transient 
 using multi-catalog cross-matching (DESI Legacy Surveys DR11, NED, GLADE+, PanSTARRS, Gaia).
 """
 
-from datetime import datetime, timezone
 from functools import cached_property
 from importlib.util import find_spec
-from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Optional, Tuple, List
+from typing import Optional
 
 import numpy as np
 from astropy.coordinates import SkyCoord
 import astropy.units as u
-from astropy.io import fits
 from astropy.table import Table
 
-from .catalogs import DR11, _read_votable, dr11_cutout_request, dr11_rgb, query_desi_dr11
+from .catalogs import DR11, GAIA, PS1, catalog_positions, classify_gaia_source, classify_ps1_source, query_catalog
+from .images import SkyImage, _SURVEY_LABELS, download_cutout
 
 PLOTLY_AVAILABLE = find_spec('plotly') is not None
-REQUESTS_AVAILABLE = find_spec("requests") is not None
 ALADIN_AVAILABLE = find_spec("ipyaladin") is not None
 
 
@@ -183,6 +180,7 @@ class HostGalaxyFinder:
         # Aladin小部件（可选）
         self.aladin = None
         self.aladin_screenshot_path = None
+        self.image_query = {}
 
         # Plotly图表（可选）
         self.plotly_fig = None
@@ -203,45 +201,12 @@ class HostGalaxyFinder:
 
         return Vizier(columns=["*"], row_limit=-1)
 
-    @staticmethod
-    def query_catalog(coord: SkyCoord, radius: u.Quantity, catalog: str, *, vizier_server=None) -> Table:
-        """Query ``ls-dr11``, ``NED`` or a VizieR catalog, retaining service provenance."""
-        if catalog == DR11:
-            return query_desi_dr11(coord, radius)
-        if catalog == "NED":
-            from astroquery.ipac.ned import NedClass
-
-            client = NedClass()
-            with TemporaryDirectory(prefix="jinwu-ned-") as cache:
-                client.cache_location = cache
-                table = client.query_region(coord, radius=radius)
-            endpoint = client.OBJ_SEARCH_URL
-        else:
-            from astroquery.vizier import Vizier
-
-            servers = (vizier_server,) if vizier_server else (Vizier.VIZIER_SERVER, "vizier.idia.ac.za")
-            failures = []
-            for server in dict.fromkeys(servers):
-                try:
-                    client = Vizier(columns=["**"], row_limit=-1, timeout=20, vizier_server=server)
-                    response = client.query_region_async(coord, radius=radius, catalog=catalog, cache=False)
-                    response.raise_for_status()
-                    table = _read_votable(response.content)
-                    endpoint = response.url
-                    break
-                except (OSError, ValueError, RuntimeError, IndexError) as exc:
-                    failures.append(f"{server}: {exc}")
-            else:
-                raise RuntimeError(f"VizieR {catalog} query failed ({'; '.join(failures)})")
-        icrs = coord.icrs
-        table.meta.update(catalog=catalog, endpoint=endpoint, query_utc=datetime.now(timezone.utc).isoformat(),
-                          query_center_deg=[float(icrs.ra.deg), float(icrs.dec.deg)],
-                          query_radius_arcsec=float(radius.to_value(u.arcsec)))
-        return table
+    # Keep the original finder API for callers that query a single catalog.
+    query_catalog = staticmethod(query_catalog)
 
     def catalog_table(self, catalog: str) -> Table:
         """Query a single catalog around this finder's position."""
-        server = None if catalog in (DR11, "NED") else self.vizier.VIZIER_SERVER
+        server = None if catalog in (DR11, "NED", "SIMBAD") else self.vizier.VIZIER_SERVER
         return self.query_catalog(self.coord, self.search_radius, catalog, vizier_server=server)
 
     def query_all_catalogs(self) -> None:
@@ -347,138 +312,50 @@ class HostGalaxyFinder:
             print(f"   GLADE+查询失败: {e}")
             self.glade_df = self._pandas.DataFrame()
 
-        # PanSTARRS
         print("\n3. 查询PanSTARRS测光目录...")
-        try:
-            ps1_table = self.catalog_table("II/349/ps1")
-            if len(ps1_table):
-                print(f"   找到 {len(ps1_table)} 个PanSTARRS源")
+        self.ps1_df = self._classified_sources(PS1)
+        if not self.ps1_df.empty:
+            for kind, count in self.ps1_df["Type"].value_counts().items():
+                print(f"   PanSTARRS {kind}: {count}个")
 
-                ps1_candidates = []
-                for src in ps1_table:
-                    src_coord = SkyCoord(ra=src['RAJ2000']*u.deg,
-                                        dec=src['DEJ2000']*u.deg)
-                    separation = self.coord.separation(src_coord)
-                    source_type, confidence, features = self._classify_ps1_source(src)
-
-                    ps1_candidates.append({
-                        'objID': src['objID'] if 'objID' in ps1_table.colnames else 'N/A',
-                        'RA': src['RAJ2000'],
-                        'Dec': src['DEJ2000'],
-                        'Separation_arcsec': separation.to(u.arcsec).value,
-                        'Type': source_type,
-                        'Confidence': confidence,
-                        'Features': '|'.join(features) if features else '无特征',
-                        'f_objID': src['f_objID'] if 'f_objID' in ps1_table.colnames else 0,
-                        'Qual': src['Qual'] if 'Qual' in ps1_table.colnames else 0,
-                        'gmag': src['gmag'] if 'gmag' in ps1_table.colnames else np.nan,
-                        'rmag': src['rmag'] if 'rmag' in ps1_table.colnames else np.nan,
-                        'imag': src['imag'] if 'imag' in ps1_table.colnames else np.nan,
-                        'zmag': src['zmag'] if 'zmag' in ps1_table.colnames else np.nan,
-                        'e_gmag': src['e_gmag'] if 'e_gmag' in ps1_table.colnames else np.nan,
-                    })
-
-                self.ps1_df = self._pandas.DataFrame(ps1_candidates).sort_values('Separation_arcsec')
-                type_counts = self.ps1_df['Type'].value_counts()
-                print(f"   PanSTARRS源类型分布:")
-                for stype, count in type_counts.items():
-                    print(f"     {stype}: {count}个")
-            else:
-                print("   未找到PanSTARRS源")
-                self.ps1_df = self._pandas.DataFrame()
-        except Exception as e:
-            print(f"   PanSTARRS查询失败: {e}")
-            self.ps1_df = self._pandas.DataFrame()
-
-        # Gaia
         print("\n4. 查询Gaia源并进行星系分类...")
+        self.gaia_df = self._classified_sources(GAIA)
+        if not self.gaia_df.empty:
+            print(f"   Gaia中找到 {(self.gaia_df['Type'] == 'Galaxy').sum()} 个星系候选")
+
+    def _classified_sources(self, catalog):
+        """Compute separations in one batch, keeping the original display columns."""
+        label = "PanSTARRS" if catalog == PS1 else "Gaia"
         try:
-            gaia_table = self.catalog_table("I/355/gaiadr3")
-            if len(gaia_table):
-                print(f"   ✓ 找到 {len(gaia_table)} 个Gaia源")
+            table = self.catalog_table(catalog)
+            print(f"   找到 {len(table)} 个{label}源")
+            if not len(table):
+                return self._pandas.DataFrame()
+            positions = catalog_positions(catalog, table)
+            offsets = self.coord.separation(positions).arcsec
+            rows = []
+            for src, offset in zip(table, offsets):
+                if catalog == PS1:
+                    kind, confidence, features = self._classify_ps1_source(src)
+                    row = dict(objID=src.get("objID", "N/A"), RA=src["RAJ2000"], Dec=src["DEJ2000"],
+                               Separation_arcsec=offset, Type=kind, Confidence=confidence,
+                               Features="|".join(features) or "无特征", f_objID=src.get("f_objID", 0),
+                               Qual=src.get("Qual", 0))
+                    row.update((k, src.get(k, np.nan)) for k in ("gmag", "rmag", "imag", "zmag", "e_gmag"))
+                else:
+                    kind, confidence, features = self._classify_gaia_source(src)
+                    row = dict(Source_ID=src["Source"], RA=src["RA_ICRS"], Dec=src["DE_ICRS"],
+                               Separation_arcsec=offset, Gmag=src.get("Gmag", np.nan), BP_RP=src.get("BP-RP", np.nan),
+                               Parallax=src.get("Plx", np.nan), Parallax_error=src.get("e_Plx", np.nan),
+                               Type=kind, Confidence=confidence, Features="|".join(features) or "无特征", Redshift=np.nan)
+                rows.append(row)
+            return self._pandas.DataFrame(rows).sort_values("Separation_arcsec")
+        except Exception as exc:
+            print(f"   {label}查询失败: {exc}")
+            return self._pandas.DataFrame()
 
-                gaia_candidates = []
-                for src in gaia_table:
-                    src_coord = SkyCoord(ra=src['RA_ICRS']*u.deg,
-                                        dec=src['DE_ICRS']*u.deg)
-                    separation = self.coord.separation(src_coord)
-                    source_type, confidence, features = self._classify_gaia_source(src, gaia_table)
-
-                    gaia_candidates.append({
-                        'Source_ID': src['Source'],
-                        'RA': src['RA_ICRS'],
-                        'Dec': src['DE_ICRS'],
-                        'Separation_arcsec': separation.to(u.arcsec).value,
-                        'Gmag': src['Gmag'] if 'Gmag' in gaia_table.colnames else np.nan,
-                        'BP_RP': src['BP-RP'] if 'BP-RP' in gaia_table.colnames else np.nan,
-                        'Parallax': src['Plx'] if 'Plx' in gaia_table.colnames else np.nan,
-                        'Parallax_error': src['e_Plx'] if 'e_Plx' in gaia_table.colnames else np.nan,
-                        'Type': source_type,
-                        'Confidence': confidence,
-                        'Features': '|'.join(features) if features else '无特征',
-                        'Redshift': np.nan,
-                    })
-
-                self.gaia_df = self._pandas.DataFrame(gaia_candidates).sort_values('Separation_arcsec')
-                gaia_galaxies = self.gaia_df[self.gaia_df['Type'] == 'Galaxy']
-                print(f"   ✓ Gaia中找到 {len(gaia_galaxies)} 个星系候选")
-            else:
-                print("   未找到Gaia源")
-                self.gaia_df = self._pandas.DataFrame()
-        except Exception as e:
-            print(f"   Gaia查询异常: {str(e)[:80]}")
-            self.gaia_df = self._pandas.DataFrame()
-
-    @staticmethod
-    def _classify_ps1_source(row) -> Tuple[str, int, List[str]]:
-        """Classify PS1 position matches using documented ObjectThin flags.
-
-        The score is an existing display heuristic, not a host probability.
-        Flags: Flewelling et al. (2020), doi:10.3847/1538-4365/abb82d, Tables D1/D2.
-        """
-        columns = row.colnames
-        qual = int(row["Qual"]) if "Qual" in columns and not np.ma.is_masked(row["Qual"]) else 0
-        info = int(row["f_objID"]) if "f_objID" in columns and not np.ma.is_masked(row["f_objID"]) else 0
-        extended = [label for set_flag, label in (
-            (qual & 0x1, "QF_OBJ_EXT"), (info & 0x800000, "EXT"),
-        ) if set_flag]
-        if extended:
-            return "Galaxy", 100 if len(extended) == 2 else 90, extended
-        quasar = [label for bit, label in (
-            (0x4, "ICRF_QSO"), (0x8, "HERN_QSO_P60"), (0x10, "HERN_QSO_P05"),
-        ) if info & bit]
-        if quasar:
-            return "Galaxy", 80, quasar
-        if info & 0x800:
-            return "Star", 50, ["LARGE_PM"]
-        return "Unknown", 0, ["No PS1 extended or QSO flag"]
-
-    @staticmethod
-    def _classify_gaia_source(src, gaia_table) -> Tuple[str, int, List[str]]:
-        """Gaia源分类"""
-        source_type = 'Star'
-        confidence = 30
-        features = []
-
-        if 'PGal' in gaia_table.colnames:
-            pgal = src['PGal']
-            if not np.ma.is_masked(pgal) and np.isfinite(pgal):
-                features.append(f"✓ PGal参数: {pgal:.3f} (Gaia星系概率)")
-                if pgal > 0.5:
-                    return 'Galaxy', int(pgal * 100), features
-
-        gal_column = next((name for name in ('Gal?', 'Gal') if name in gaia_table.colnames), None)
-        if gal_column is not None:
-            try:
-                value = src[gal_column]
-                gal = int(value) if not np.ma.is_masked(value) and np.isfinite(value) else 0
-                if gal > 0:
-                    features.append(f"✓ Gal标志: {gal} (Gaia星系标志位)")
-                    return 'Galaxy', 80, features
-            except (KeyError, TypeError, ValueError):
-                pass
-
-        return source_type, confidence, features
+    _classify_ps1_source = staticmethod(classify_ps1_source)
+    _classify_gaia_source = staticmethod(classify_gaia_source)
 
     def print_summary(self) -> None:
         """打印汇总结果"""
@@ -555,8 +432,8 @@ class HostGalaxyFinder:
             from regions import CircleSkyRegion
             self.aladin = Aladin(
                 target=f"{self.ra} {self.dec}",
-                fov=0.02,
-                survey='P/PanSTARRS/DR1/color-z-zg-g',
+                fov=2.5 * max(self.error_radius, self.search_radius).to_value(u.deg),
+                survey="P/DSS2/color",
                 show_fullscreen_button=True,
                 show_layers_control=True
             )
@@ -632,45 +509,26 @@ class HostGalaxyFinder:
             # 优先使用ipyaladin自带的保存接口
             self.aladin.save_view_as_image(path=str(out_png))
             self.aladin_screenshot_path = out_png
-            print(f"✓ Aladin截图已保存: {out_png.resolve()}")
-        except Exception as e:
-            print(f"Aladin截图失败: {e}")
-            # 尝试直接下载PanSTARRS底图
-            self._download_panstarrs_image(out_png)
+            print(f"已请求浏览器保存 Aladin 截图至 {out_png.resolve()}")
+        except Exception as exc:
+            print(f"Aladin 截图失败: {exc}")
 
-    def _download_panstarrs_image(self, output_path: Path) -> None:
-        """直接下载PanSTARRS彩色底图"""
-        if not REQUESTS_AVAILABLE:
-            print("⚠ requests未安装，无法下载底图")
-            return
+    def _optical_background(self, *, dr11_only):
+        """Read a WCS-checked survey image independently of the asynchronous widget."""
+        from PIL import Image
 
-        print("尝试直接下载PanSTARRS底图...")
-        hips_url = "https://alasky.unistra.fr/hips-image-services/hips2fits"
-        params = {
-            "hips": "P/PanSTARRS/DR1/color-z-zg-g",
-            "ra": self.ra,
-            "dec": self.dec,
-            "fov": (2.0 / 60),
-            "width": 800,
-            "height": 800,
-            "projection": "TAN",
-            "format": "jpg"
-        }
+        radius = max(self.error_radius, self.search_radius)
+        with TemporaryDirectory(prefix="jinwu-host-") as temporary:
+            path = Path(temporary) / "survey.fits"
+            self.image_query = download_cutout(self.coord, radius, path, surveys=(DR11,) if dr11_only else None)
+            if not path.is_file():
+                raise ValueError(self.image_query["status"])
+            image = SkyImage.read(path)
+            extent = image.data.shape[1] * image.wcs.proj_plane_pixel_scales()[0].to_value(u.arcsec) / 2
+            return Image.fromarray(image.pixels[::-1]), extent
 
-        try:
-            import requests
-
-            resp = requests.get(hips_url, params=params, timeout=20)
-            resp.raise_for_status()
-            with open(output_path, "wb") as f:
-                f.write(resp.content)
-            self.aladin_screenshot_path = output_path
-            print(f"✓ 底图已下载: {output_path.resolve()}")
-        except Exception as e2:
-            print(f"✗ 无法获取截图: {e2}")
-
-    def create_plotly_visualization(self, *, dr11_background: bool = False) -> None:
-        """创建交互图。指定 dr11_background 时直接使用 Legacy Viewer grz 底图。"""
+    def create_plotly_visualization(self, *, dr11_background: bool = False, fallback: bool = True) -> None:
+        """绘制交互图。主底图缺覆盖时尝试其他巡天，fallback=False 可限定 DR11。"""
         if not PLOTLY_AVAILABLE:
             print("⚠ plotly未安装，跳过Plotly可视化")
             return
@@ -682,31 +540,24 @@ class HostGalaxyFinder:
 
         # 加载底图
         bg_img = None
-        fov_arcsec = 60
+        fov_arcsec = 1.25 * max(self.search_radius, self.error_radius).to_value(u.arcsec)
+        background = ""
         if dr11_background:
-            import requests
-
-            radius = 1.12 * max(self.search_radius, self.error_radius)
-            fov_arcsec = radius.to_value(u.arcsec)
-            url, params = dr11_cutout_request(self.coord, radius)
             try:
-                response = requests.get(url, params=params, timeout=30)
-                response.raise_for_status()
-                with fits.open(BytesIO(response.content)) as hdus:
-                    rgb, wcs, _ = dr11_rgb(hdus)
-                fov_arcsec = rgb.shape[1] * wcs.proj_plane_pixel_scales()[0].to_value(u.arcsec) / 2
-                bg_img = Image.fromarray(rgb[::-1])
-            except (OSError, ValueError) as exc:
-                print(f"⚠ DR11 底图不可用，保留星表标记: {exc}")
+                bg_img, fov_arcsec = self._optical_background(dr11_only=not fallback)
+                background = " · " + _SURVEY_LABELS[self.image_query["survey"]]
+                if self.image_query["status"] == "partial_coverage":
+                    background += "（部分覆盖）"
+            except (OSError, ValueError, ImportError) as exc:
+                background = " · 底图不可用"
+                print(f"⚠ 无可用巡天底图，保留星表标记: {exc}")
         elif self.aladin_screenshot_path and self.aladin_screenshot_path.exists():
             try:
                 bg_img = Image.open(self.aladin_screenshot_path)
-                print(f"✓ 使用底图: {self.aladin_screenshot_path.name}, 尺寸: {bg_img.size}")
-            except Exception as e:
-                print(f"⚠ 无法加载底图: {e}")
+            except OSError as exc:
+                print(f"⚠ 无法加载底图: {exc}")
         else:
             print("⚠ 未找到底图文件")
-            fov_arcsec = 1.12 * max(self.search_radius, self.error_radius).to_value(u.arcsec)
 
         # 计算角秒坐标
         def subset(frame, kind):
@@ -831,7 +682,7 @@ class HostGalaxyFinder:
         fig.update_layout(
             title=dict(
                 text=f'{self.source_name} 宿主星系候选<br>RA={self.ra:.5f}°, Dec={self.dec:.5f}°'
-                     + (" · DR11 grz" if dr11_background and bg_img else ""),
+                     + background,
                 x=0.5, xanchor='center'
             ),
             xaxis=dict(
@@ -946,7 +797,7 @@ class HostGalaxyFinder:
             self.save_aladin_screenshot()
 
         # 4. 创建Plotly可视化并保存
-        self.create_plotly_visualization(dr11_background=dr11_only or not self.desi_df.empty)
+        self.create_plotly_visualization(dr11_background=True, fallback=not dr11_only)
         if save_plotly_html:
             if plotly_path:
                 plotly_dir = Path(plotly_path)

@@ -1,0 +1,210 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JinWu · 对应体核查</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0b1621;color:#edf2f6;font:15px/1.5 system-ui,sans-serif}
+main{max-width:1520px;margin:auto;padding:20px}h1{font-size:21px;letter-spacing:.2px;margin:0 0 5px}
+header,nav{display:flex;align-items:center;gap:8px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:16px}
+button,select{font:inherit;background:#20354a;color:inherit;border:1px solid #456378;border-radius:6px;padding:6px 10px;cursor:pointer}
+button:hover,button:focus,button[aria-pressed=true]{background:#d9f3f2;color:#132830}
+section{display:grid;grid-template-columns:minmax(0,1.8fr) minmax(340px,1fr);gap:18px}
+#viewport{position:relative;height:max(430px,67vh);background:#040b11;border-radius:8px;overflow:hidden}
+#unavailable{padding:2em;color:#ffbb90}figure{margin:24px 0 0;padding-top:16px;border-top:1px solid #304a60}
+figcaption{margin-bottom:12px}figcaption a{float:right}#plot{width:100%;max-width:1100px;border-radius:6px}
+aside{min-width:0}select{width:100%;margin-bottom:10px}small,footer,#status{color:#b9cddb;font-size:14px}
+#source{color:#ffda71;font-size:18px;overflow-wrap:anywhere;margin:4px 0 9px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:7px 16px;margin:0;font-variant-numeric:tabular-nums}
+dt{color:#a4bbd0}dd{margin:0;overflow-wrap:anywhere}footer,#status{margin-top:10px}
+a{color:#7edbd7}#warning{color:#ffbb90;margin-top:10px}#local{position:absolute;inset:0;margin:auto;max-width:100%;max-height:100%;cursor:crosshair}#sky{position:absolute;inset:0;visibility:hidden}#maps{display:contents}
+@media(max-width:850px){section{display:block}#viewport{height:54vh;min-height:340px}aside{margin-top:16px}main{padding:12px}}
+</style>
+<main>
+<header><div><h1 id="title"></h1><small id="summary"></small></div>
+<nav><a id="viewCurve" href="#curve" hidden>查看光变</a><label id="toggle"><input type="checkbox" id="all">标出全部候选</label><span id="maps"></span><button id="load">启用 Aladin Lite</button><button id="reset" hidden>回到定位</button></nav></header>
+<section><div><div id="viewport"><canvas id="local"></canvas><div id="sky"></div><p id="unavailable" hidden></p></div>
+<div id="status"></div></div>
+<aside><select id="objects" aria-label="选择候选"></select><div id="source"></div><dl id="details"></dl>
+<div id="warning"></div></aside></section>
+<footer>黄色圆点为候选，红方框为 2RXS，青色菱形为 eRASS1。定位圈与历史源相邻不能单独证明关联。可在图层菜单隐藏目录。<br>
+影像来自 CDS Aladin Lite、MPE ROSAT、DSS2、DESI Legacy Surveys 和 Pan-STARRS。各巡天分辨率和历元不同。</footer>
+<figure id="curve" hidden>
+<figcaption><a href="#title">返回天图</a><strong id="curveTarget"></strong><br>
+<small>光变固定在本次查询的位置。上方切换候选只更新天图。各巡天保留原能段，向下箭头为上限。</small></figcaption>
+<img id="plot" alt="选定位置的巡天光变">
+</figure>
+</main>
+<script type="application/json" id="data">__JINWU_DATA__</script>
+<script>
+const field=JSON.parse(document.getElementById('data').textContent);
+const element=id=>document.getElementById(id), select=element('objects'), rows=field.objects;
+const fmt=(n,d=2)=>Number.isFinite(n)?n.toFixed(d):'—';
+let sky, focus, marks;
+element('title').textContent=field.name+' · 对应体核查';
+element('toggle').hidden=rows.length<=1;
+const circleName=r=>r.kind.toUpperCase().replace('_',' ')+' '+(r.radius_arcsec>=60?r.radius_arcsec/60+'′':r.radius_arcsec+'″');
+element('summary').textContent=rows.length+' 条候选  ·  '+field.circles.map(circleName).join('  /  ');
+rows.forEach((r,i)=>select.add(new Option('C'+r.rank+'  ·  '+r.source_id+'  ·  '+fmt(r.separation_arcsec,1)+'″',i)));
+function show(index,center){
+ const r=rows[index]; if(!r){element('source').textContent='没有圈内候选，请核查目录状态';element('warning').textContent=field.warning;select.hidden=true;return}
+ select.value=index; element('source').textContent=r.source_id; element('details').replaceChildren();
+ const add=(label,value)=>{if(value==null||value==='')return;
+   const dt=document.createElement('dt'),dd=document.createElement('dd');
+   dt.textContent=label;dd.textContent=value;element('details').append(dt,dd)};
+ const catalog={'Reported':'已报告的候选','I/355/gaiadr3':'Gaia DR3','J/A+A/687/A250/catalog':'STONKS'};
+ add('来源 / 类别',r.catalog==='Reported'?catalog.Reported:(catalog[r.catalog]||r.catalog)+'  ·  '+r.classification);add('ICRS (°)',fmt(r.ra_deg,6)+', '+fmt(r.dec_deg,6));
+ add('距最小圈心',fmt(r.separation_arcsec)+'″');add('光谱型',r.spectrum);add('红移',r.redshift);
+ add('坐标来源',r.reference);
+ add('SIMBAD 星等',[...'BVGRJHK'].filter(b=>r['simbad_'+b+'mag']!=null).map(b=>b+' '+fmt(r['simbad_'+b+'mag'])).join('   '));
+ add('文献距离',r.distances);add('Gaia DR3',r.gaia_id);
+ if(r.simbad_plx_mas!=null)add('SIMBAD 视差 (mas)',fmt(r.simbad_plx_mas,3)+' ± '+fmt(r.simbad_plx_error_mas,3));
+ if(r.gaia_id){add('交叉匹配',({identifier:'DR3 标识符',position:'位置邻近',self:'Gaia 目录源'})[r.gaia_match]);add('G / BP−RP',fmt(r.gaia_Gmag)+' / '+fmt(r.bp_rp));
+   add('Gaia 视差 (mas)',fmt(r.parallax_mas,3)+' ± '+fmt(r.parallax_error_mas,3));add('RUWE',fmt(r.ruwe));
+   if(!r.distance_review && r.rgeo_pc!=null)add('几何距离 (pc)',fmt(r.rgeo_pc,1)+' ['+fmt(r.rgeo_lo_pc,1)+', '+fmt(r.rgeo_hi_pc,1)+']');
+   add('变源标记',r.variability)}
+ if(r.rosat_id){add('ROSAT',r.rosat_id+' · '+fmt(r.rosat_offset_arcsec)+'″');
+   add('计数率 (ct/s)',fmt(r.rosat_rate,4)+' ± '+fmt(r.rosat_rate_error,4));add('Sflag',r.rosat_flag)}
+ if(r.erass_id)add('eROSITA',r.erass_id+' · '+fmt(r.erass_offset_arcsec)+'″');
+ if(r.dr11_id)add('DESI DR11',r.dr11_id+' · '+r.dr11_type+' · r '+fmt(r.dr11_rmag));
+ if(r.ps1_id)add('Pan-STARRS',r.ps1_id+' · r '+fmt(r.ps1_rmag));
+ element('warning').textContent=[r.shared_xray?'历史 X 射线位置有多重匹配。':'',
+   r.distance_review?'恒星距离需复核。':'',r.gaia_match==='ambiguous'?'Gaia 匹配不唯一。':'',
+   r.rosat_flag>0?'ROSAT 质量标记非零。':'',field.warning].join(' ');
+ if(!element('local').hidden)preview();
+ if(sky && focus){focus.removeAll();focus.addSources([A.source(r.ra_deg,r.dec_deg,{idx:index})]);
+   if(center)sky.gotoRaDec(r.ra_deg,r.dec_deg)}
+}
+select.onchange=()=>show(Number(select.value),true);
+const colors=['#ff8269','#9fb9ff','#e49bff'];
+const local=element('local'), status=element('status');
+let active, serial=0;
+const count=()=>element('all').checked?rows.length:(active==='RASS'?1:5);
+function updateMarks(){
+ if(marks){marks.removeAll();marks.addSources(rows.slice(0,count()).map((r,idx)=>A.source(r.ra_deg,r.dec_deg,{idx})))}
+ if(!local.hidden)preview();
+}
+element('all').onchange=updateMarks;
+function preview(){
+ const layer=field.layers[active];if(!layer)return;
+ const ctx=local.getContext('2d'),image=new Image();
+ image.onload=()=>{
+  if(layer!==field.layers[active])return;
+  const scale=Math.max(1,1024/image.width);
+  local.width=image.width*scale;local.height=image.height*scale;
+  ctx.imageSmoothingEnabled=active!=='RASS';ctx.drawImage(image,0,0,local.width,local.height);
+  ctx.scale(scale,scale);ctx.lineWidth=2/scale;
+  layer.paths.forEach((path,i)=>{
+    ctx.strokeStyle=colors[i%3];ctx.beginPath();
+    for(const [x,y] of path){if(x!=null&&y!=null)ctx.lineTo(x,y)}
+    ctx.stroke();
+  });
+  for(const [key,color,size] of [['rosat','#ff6753',18],['erass','#4ee9dc',15],['objects','#ffda71',6],['known','#99cfff',11]]){
+    ctx.strokeStyle=color;
+    layer[key].forEach(([x,y],i)=>{
+     if(x==null||y==null)return;
+     if(key==='objects' && i>=count() && i!==Number(select.value))return;
+     ctx.save();ctx.translate(x,y);const r=size/scale;
+     if(key==='rosat'||key==='erass'){
+       if(key==='erass')ctx.rotate(Math.PI/4);ctx.strokeRect(-r,-r,2*r,2*r)
+     }else{
+       ctx.beginPath();ctx.arc(0,0,r,0,2*Math.PI);ctx.stroke();
+       if(i===Number(select.value)&&key==='objects'){
+         ctx.strokeStyle='white';ctx.beginPath();ctx.arc(0,0,2.5*r,0,2*Math.PI);ctx.stroke()
+       }
+     }
+     ctx.restore();
+    });
+  }
+ };
+ image.src='data:image/png;base64,'+layer.png;
+}
+function reset(){
+ if(!sky)return;
+ const w=field.layers[active].wcs, aspect=element('sky').clientWidth/element('sky').clientHeight;
+ sky.gotoRaDec(...field.layers[active].center);sky.setFoV(Math.max(w.NAXIS1*Math.hypot(w.CD1_1,w.CD2_1),
+  w.NAXIS2*Math.hypot(w.CD1_2,w.CD2_2)*aspect)*1.01)
+}
+function switchMap(button){
+ active=button.dataset.map;const layer=field.layers[active], request=++serial;
+ document.querySelectorAll('[data-map]').forEach(b=>b.setAttribute('aria-pressed',b===button));
+ local.hidden=false;element('sky').style.visibility='hidden';updateMarks();
+ status.textContent='已保存的 FITS 切图 · '+layer.name+'。点击图上候选查看资料。';
+ if(!sky)return;
+ if(!layer.url){
+   const bytes=Uint8Array.from(atob(layer.png),c=>c.charCodeAt(0));
+   layer.url=URL.createObjectURL(new Blob([bytes],{type:'image/png'}))
+ }
+ const failed=()=>{if(request===serial)status.textContent='Aladin 未能载入本层，继续显示本地切图。'};
+ const loaded=()=>{if(request!==serial)return;
+    element('sky').style.visibility='visible';local.hidden=true;reset();
+    status.textContent='Aladin Lite · '+layer.name+'。底图来自本地 FITS，可拖动平移、滚轮缩放。';
+ };
+ try{
+   const map=A.image(layer.url,{name:layer.name,imgFormat:'png',wcs:layer.wcs,
+            successCallback:loaded,errorCallback:failed});
+   Promise.resolve(sky.setBaseImageLayer(map)).catch(failed)
+ }catch(error){failed()}
+}
+local.onclick=ev=>{
+ const rectangle=local.getBoundingClientRect(),layer=field.layers[active];
+ let closest=18, index=null;
+ layer.objects.forEach(([x,y],i)=>{
+   if(x==null||y==null)return;
+   const d=Math.hypot(x*rectangle.width/layer.wcs.NAXIS1-ev.offsetX,y*rectangle.height/layer.wcs.NAXIS2-ev.offsetY);
+   if(d<closest&&(i<count()||i===Number(select.value))){closest=d;index=i}
+ });
+ if(index!=null)show(index,false)
+};
+function load(){
+ element('load').disabled=true;
+ const script=document.createElement('script');
+ script.src='https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js';
+ const failed=()=>{status.textContent='Aladin 暂不可用，继续显示本地天图。';element('load').disabled=false};
+ script.onerror=failed;
+ script.onload=()=>A.init.then(()=>{
+   const [ra,dec]=field.center;
+   sky=A.aladin('#sky',{target:ra+' '+dec,fov:.2,survey:[],showLayersControl:true,log:false,
+               showFullscreenControl:true,showSimbadPointerControl:true});
+   field.circles.forEach((r,i)=>{
+     const overlay=A.graphicOverlay({name:circleName(r),color:colors[i%3],lineWidth:2});
+     sky.addOverlay(overlay);overlay.add(A.circle(r.ra_deg,r.dec_deg,r.radius_arcsec/3600));
+   });
+   function layer(name,color,shape,size,sources){
+     const cat=A.catalog({name,color,shape,sourceSize:size});sky.addCatalog(cat);
+     cat.addSources(sources.map((r,idx)=>A.source(r.ra_deg,r.dec_deg,name==='Candidates'?{idx}:{id:r.source_id||r.name})));
+     return cat;
+   }
+   marks=layer('Candidates','#ffda71','circle',9,[]);
+   layer('2RXS','#ff6753','square',20,field.rosat);layer('eRASS1','#4ee9dc','rhomb',16,field.erass);
+   if(field.known.length)layer('Reported','#99cfff','plus',16,field.known);
+   focus=layer('Selected','#ffffff','circle',23,[]);
+   sky.on('objectClicked',o=>{if(o?.data?.idx!=null)show(o.data.idx,false);
+     else if(o?.data?.id)status.textContent=o.data.id});
+   element('load').hidden=true;element('reset').hidden=false;
+   switchMap(document.querySelector('[data-map][aria-pressed=true]'));show(Number(select.value),false);
+ }).catch(failed);
+ document.head.append(script);
+}
+element('reset').onclick=reset;
+element('load').onclick=load;
+for(const key of ['optical','detail','RASS']){
+ const info=field.layers[key];if(!info)continue;
+ const button=document.createElement('button');button.dataset.map=key;button.textContent=info.name;
+ button.onclick=()=>switchMap(button);element('maps').append(button);if(!active)switchMap(button)
+}
+show(0,false);
+if(!active){
+ local.hidden=element('load').hidden=true;
+ element('unavailable').hidden=false;
+ element('unavailable').textContent='没有取得可用底图，请检查服务状态或提供带 WCS 的 FITS。'
+}
+else if(field.online)load();
+if(field.curve){
+ const c=field.curve;
+ element('curveTarget').textContent=c.name+' · '+c.center.map(n=>fmt(n,6)+'°').join(', ')+' (ICRS)';
+ element('plot').src='data:image/png;base64,'+c.png;
+ element('curve').hidden=element('viewCurve').hidden=false;
+}
+</script>
+</html>

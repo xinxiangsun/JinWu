@@ -310,3 +310,19 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `mccf` / `MCCFResult` | `packages/jinwu/src/jinwu/timing/lag_mccf.py` | 从原始能段计数测量多尺度相位平均互相关，分开积分宽度和时滞步长，报告自动选窗和各尺度峰位 | 是 |
 | `calibrate_lags` / `LagCalibration` | `packages/jinwu/src/jinwu/timing/lag_calibration.py` | 联合模拟原始 ON/OFF 计数，校准宽度选择、非零时滞检验与跨尺度置信集合 | 是 |
 | `plot_lag_stability` | `packages/jinwu/src/jinwu/plotting/lags.py` | 绘制峰位随积分窗宽的变化、所选窗宽与各段同时置信集合 | 是 |
+| `query_simbad` | `packages/jinwu/src/jinwu/localization/catalogs.py` | 查询 SIMBAD 位置、标识、分类、亮度、视差和文献距离，保留服务与查询记录 | 是 |
+| `rank_counterparts` | `packages/jinwu/src/jinwu/localization/counterparts.py` | 按历元核对 SIMBAD、Gaia 和历史 X 射线源，列出误差圈内候选及多重匹配 | 是 |
+| `read_atlas` / `query_atlas` | `packages/jinwu/src/jinwu/localization/lightcurves.py` | 读取、提交或接续 ATLAS 差分强制测光，保留带符号流量、误差及质量标记 | 是 |
+| `query_ztf` / `query_hiligt` | `packages/jinwu/src/jinwu/localization/lightcurves.py` | 按位置查询 IRSA ZTF 光变和 ESA HILIGT 历史 X 射线观测与上限 | 是 |
+| `run_sky` | `packages/jinwu-ep/src/jinwu/ep/epta/sky.py` | 按 WXT/FXT 误差圈生成对应体、宿主和 ROSAT 图，检查底图覆盖并提供 Aladin 交互核查 | 是 |
+| `run_lightcurves` | `packages/jinwu-ep/src/jinwu/ep/epta/history.py` | 在指定天球位置对照 ATLAS、ZTF、历史 X 射线与 EP 测量，保存各自能段的 ECSV 和 PNG | 是 |
+| `DutyResult.plot_lightcurves` | `packages/jinwu-ep/src/jinwu/ep/epta/timeline.py` | 在值班 Notebook 显示该版本保存的对应体光变图 | 是 |
+| `download_cutout` | `packages/jinwu/src/jinwu/localization/images.py` | 获取光学或 RASS 天球 WCS 切图，逐个检查定位圈覆盖并报告各次查询状态 | 是 |
+| `atlas_template_changes` | `packages/jinwu/src/jinwu/localization/lightcurves.py` | 标出有效 c/o 波段差分测光跨越的已知 ATLAS 参考图更换时间和公告出处 | 是 |
+| `query_catalog` / `catalog_positions` | `packages/jinwu/src/jinwu/localization/catalogs.py` | 直接查询单个星表并校验原表的 ICRS 坐标，供宿主和对应体查询共用 | 是 |
+| `gaia_source_id` / `classify_gaia_source` / `classify_ps1_source` | `packages/jinwu/src/jinwu/localization/catalogs.py` | 校验 Gaia 标识符精度并解析 Gaia、PS1 的分类依据 | 是 |
+| `SkyImage.read` / `SkyImage.crop` | `packages/jinwu/src/jinwu/localization/images.py` | 读取 FITS、核对定位圈覆盖，裁剪时同步更新 WCS | 是 |
+| `check_hiligt` | `packages/jinwu/src/jinwu/localization/lightcurves.py` | 核查在线或本地 HILIGT 返回的状态、位置与查询标签 | 是 |
+| `read_xray_rows` | `packages/jinwu-ep/src/jinwu/ep/epta/flux_density.py` | 读取 EP 演化记录，供谱密度和历史光变共用 | 是 |
+| `resolve_sky_inputs` / `reuse_sky_inputs` | `packages/jinwu-ep/src/jinwu/ep/epta/sky.py` | 解析天区输入路径并筛选上一版可复用的星表和切图 | 是 |
+| `write_ecsv` | `packages/jinwu/src/jinwu/utils/provenance.py` | 原子写出保留单位与元数据的 Astropy ECSV 表 | 是 |
