@@ -21,8 +21,7 @@ from glob import glob
 import matplotlib.pyplot as plt
 from gdt.core.plot.sky import EquatorialPlot
 from gdt.core.plot.plot import SkyPoints
-from gdt.missions.fermi.plot import FermiEarthPlot
-from gdt.missions.fermi.gbm.saa import GbmSaa
+from .plot import _earth_plot
 
 
 def _separate_detector_labels(ax):
@@ -376,79 +375,15 @@ class GBMObservation:
                                           默认值为 1000 秒。
 
         Returns:
-            None: The function saves the Earth map as a PNG file in the specified directory.
-                  该函数将地球地图保存为 PNG 文件到指定目录。
+            The saved Matplotlib Figure with measured POSHIST flags and ground track.
         """
-        from gdt.missions.fermi.time import Time as FermiTime
-        from cartopy.mpl.gridliner import Gridliner
-        from matplotlib.ticker import MultipleLocator
-        
-        saa = GbmSaa()  # Initialize the South Atlantic Anomaly (SAA) region.
-                        # 初始化南大西洋异常区（SAA）区域。
-        # Cartopy supplies its own manually positioned map and colorbar.
-        with plt.rc_context({"figure.constrained_layout.use": False}):
-            earthplot = FermiEarthPlot(saa)
-        fig = earthplot.fig
-        fig._jinwu_gdt = (earthplot,)
-        fig.set_size_inches(paper_figsize((12, 3.5)))
-        font = plt.rcParams["font.size"]
-        compact = fig.get_figwidth() * 72 / font < 38
-        for grid in earthplot.geoaxes.findobj(Gridliner):
-            grid.xlocator = MultipleLocator(90 if compact else 45)
-            grid.xlabel_style = grid.ylabel_style = dict(size=font, color=plt.rcParams["text.color"])
-        if compact:
-            # Leave room for the longitudes at both sides of the date line.
-            position = earthplot.geoaxes.get_position(original=True)
-            earthplot.geoaxes.set_position([.075, position.y0, .85, position.height])
-            colorbar = earthplot.mcilwainl.colorbar
-            colorbar.set_ticks(colorbar.get_ticks()[::2])
-
-        # 获取 poshist 的时间范围
-        # Get the time range of the poshist file
-        poshist_tmin = self.frame.obstime.min()
-        poshist_tmax = self.frame.obstime.max()
-        srctime_met = FermiTime(self.srctime).fermi
-        
-        # 计算请求的时间范围
-        requested_tstart = srctime_met + earthmap_start_offset
-        requested_tstop = srctime_met + earthmap_stop_offset
-        
-        # 自动调整时间范围以适应 poshist 数据
-        # Auto-adjust time range to fit within poshist data
-        if requested_tstart < poshist_tmin.value:
-            adjusted_start_offset = poshist_tmin.value - srctime_met + 10  # 加10秒余量
-            print(f"⚠️ 起始时间超出 poshist 范围，自动调整 earthmap_start_offset: {earthmap_start_offset} → {adjusted_start_offset:.1f}")
-            earthmap_start_offset = adjusted_start_offset
-            
-        if requested_tstop > poshist_tmax.value:
-            adjusted_stop_offset = poshist_tmax.value - srctime_met - 10  # 减10秒余量
-            print(f"⚠️ 结束时间超出 poshist 范围，自动调整 earthmap_stop_offset: {earthmap_stop_offset} → {adjusted_stop_offset:.1f}")
-            earthmap_stop_offset = adjusted_stop_offset
-
-        # Calculate the duration of the Earth map.
-        # 计算地球地图的持续时间。
-        continue_time = earthmap_stop_offset - earthmap_start_offset
-
-        # Add the spacecraft trajectory to the Earth plot.
-        # 将航天器轨迹添加到地球图中。
-        earthplot.add_spacecraft_frame(
-            self.frame,
-            tstart=self.srctime + earthmap_start_offset * u.s,
-            tstop=continue_time,
-            trigtime=self.srctime,
-            # GDT EarthPoints broadcasts scalar sizes via get_offsets().
-            # FermiIcon is a PathPatch. Give the single marker its size list.
-            sizes=[plt.rcParams["lines.markersize"] ** 2],
+        fig, _ = _earth_plot(
+            self.frame, self.states, self.srctime,
+            window=(earthmap_start_offset, earthmap_stop_offset) * u.s,
+            label=f"Fermi GBM   /   {self._srcname}", mcilwain=True,
         )
-
-        if titles_enabled():
-            earthplot.standard_title()
-
-        # Save the Earth map as a PNG file in the specified directory.
-        # 将地球地图保存为 PNG 文件到指定目录。
         save_figure(fig, self.datadir / f"{self._srcname}_earthmap.png")
-        return fig  # Caller decides whether to show. / 由调用方决定是否显示。
-
+        return fig
 
     def generate_rsp(self):
         """Generate the GBM response file.

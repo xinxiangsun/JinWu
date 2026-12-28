@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 import functools
 import json
 import math
@@ -16,24 +15,7 @@ from astropy.coordinates import SkyCoord
 
 from jinwu.workflows.pipeline import PipelineInput
 from jinwu.utils.provenance import sha256_file as _sha256
-from jinwu.time import Time
-
-
-def _as_scalar_time(value: Time | str) -> Time:
-    if isinstance(value, Time):
-        time = value.utc
-    else:
-        text = str(value).strip()
-        try:
-            time = Time(text, format="isot", scale="utc")
-        except ValueError:
-            parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
-            if parsed.tzinfo is not None:
-                parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
-            time = Time(parsed, scale="utc")
-    if not time.isscalar:
-        raise ValueError("GBM flare times must be scalar astropy Time values")
-    return time
+from jinwu.time import Time, scalar_time as _as_scalar_time
 
 
 @dataclass(frozen=True, slots=True)

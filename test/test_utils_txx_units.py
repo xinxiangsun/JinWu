@@ -9,7 +9,7 @@ Tutorial-style tests for significance, error and photometry utilities
 
 每个测试函数包含中英双语 docstring 和行内注释，可作为 API 教程阅读。
 所有测试可直接运行：
-    cd /home/xinxiang/research/jinwu && python -m pytest test/test_utils_txx_units.py -v
+    python -m pytest test/test_utils_txx_units.py -v
 
 --- English ---
 This file has three parts:
@@ -18,7 +18,7 @@ This file has three parts:
 
 Every test function has bilingual (Chinese+English) docstrings and inline
 comments and can be read as an API tutorial.  Run with:
-    cd /home/xinxiang/research/jinwu && python -m pytest test/test_utils_txx_units.py -v
+    python -m pytest test/test_utils_txx_units.py -v
 """
 
 from __future__ import annotations

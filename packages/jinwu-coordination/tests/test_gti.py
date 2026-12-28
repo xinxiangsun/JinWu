@@ -34,6 +34,13 @@ def test_gti_header_override_and_column_units(tmp_path):
     np.testing.assert_allclose(actual, [[100.25, 160.25], [520.25, 640.25]], atol=1e-8, rtol=0)
 
 
+def test_wxt_legacy_sec_columns_and_offset(tmp_path):
+    path = _write(tmp_path, _gti("STDGTI", unit="sec", starts=(3,), stops=(7,), TIMEZERO=-1),
+                  TELESCOP="EP", TIMESYS="TT", TIMEUNIT="sec", MJDREFI=58849, MJDREFF=0.00080074074)
+    (start, stop), = read_gti(path)
+    np.testing.assert_allclose([start.ep, stop.ep], [2, 6], rtol=0, atol=1e-6)
+
+
 def test_standard_and_legacy_time_offsets_are_not_added_twice(tmp_path):
     path = _write(tmp_path, _gti(TIMEOFFS=37, TIMEZERO=37), MJDREF=58849)
     (start, stop), = read_gti(path)

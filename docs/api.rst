@@ -49,6 +49,14 @@ API 按定义模块生成。仪器包共享 ``jinwu`` 命名空间，历史入�
      - :mod:`jinwu.instruments.config`、:mod:`jinwu.settings`
    * - 计数与 Gaussian 净计数率上限、响应折叠上限
      - :mod:`jinwu.statistics.upperlimit`、:mod:`jinwu.spectral.upperlimit`
+   * - 天区、观测覆盖和定位图
+     - :mod:`jinwu.localization.regions`、:mod:`jinwu.localization.skymap`、:mod:`jinwu.coordination.sky`、:mod:`jinwu.coordination.coverage`
+   * - EP 姿态、地球遮挡和 WXT 逐片指向
+     - :mod:`jinwu.ep.attitude`、:mod:`jinwu.ep.wxt.archive`、:mod:`jinwu.ep.wxt.fov`
+   * - GraceDB、单事件归档与 GBM 几何
+     - :mod:`jinwu.gw.gracedb`、:mod:`jinwu.gw.pipeline`、:mod:`jinwu.fermi.gbm.poshist`、:mod:`jinwu.fermi.gbm.coverage`
+   * - GW 接警与条件约束
+     - :mod:`jinwu.gw.events`、:mod:`jinwu.gw.report`、:mod:`jinwu.gw.constraints`、:mod:`jinwu.statistics.coincidence`
    * - 流程、绘图、产物
      - :mod:`jinwu.workflows.pipeline`、:mod:`jinwu.plotting.plot`、:mod:`jinwu.workflows.products`
    * - 论文排版、图例与参数输出

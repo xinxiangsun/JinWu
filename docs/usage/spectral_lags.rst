@@ -48,7 +48,7 @@ WXT 选区事件
 -------------
 
 已有 WXT 指向观测时，使用 :doc:`ep_wxt_fxt` 中构建的 ``job``。
-以下窗口示例适用于 EP260119a，须按本次观测检查 ``pointing.duration["t0"]``。
+以下窗口仅作示例，须按本次观测检查 ``pointing.duration["t0"]``。
 
 .. code-block:: python
 

@@ -2,28 +2,57 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
-import hashlib
-import inspect
 import json
-from pathlib import Path
+import math
+import re
 import shutil
 import tempfile
+from dataclasses import dataclass, field, replace
+from importlib.metadata import version
+from pathlib import Path
 from typing import Any
 
-from astropy.table import Table
-
+import astropy.units as u
+from astropy.utils import iers
 from jinwu.settings import ExecutionConfig
+from jinwu.utils.provenance import (
+    jsonable,
+    safe_filename_token,
+    sha256_file,
+    write_json,
+)
 from jinwu.workflows.pipeline import (
-    InstrumentPipeline, PipelineInput, PipelineStage, StageResult, module_source_path, register_pipeline,
+    InstrumentPipeline,
+    PipelineInput,
+    PipelineStage,
+    StageResult,
+    _fingerprint,
+    module_source_path,
+    register_pipeline,
 )
 
+from ._inputs import prepare_layers
 from .alert import fetch_skymap_url, fetch_superevent, read_notice, skymap_from_notice
+from .archive import (
+    migrate_flat,
+    newer_product,
+    publish,
+    restore_coverage,
+    restore_geometry,
+    reusable_geometry,
+    revision,
+    sealed,
+)
 from .coverage import gbm_coverage_for_skymap
-from .layers import footprint_from_circle, footprint_from_polygon, load_layers
+from .earth import _epedge, _wxt_frame, plot_earthmap, saa_status
+from .gracedb import normalize_superevent_id
+from .instruments import areas_deg2, select_instruments
+from .layers import integrate_layers, layer_role, load_layers
 from .models import CoverageResult, GWEvent, GWRunResult, SkyFootprint, scalar_time
-from .plot import plot_allsky, plot_gbm_diagnostic
-from .skymap import credible_region_stats, load_skymap, refined_probability
+from .plot import _report_overlays, plot_allsky, plot_gbm_diagnostic
+from .public_data import GW_NAME, CatalogEvent
+from .report import coverage_table
+from .skymap import credible_region_stats, load_skymap
 
 
 @dataclass(frozen=True, slots=True)
@@ -41,6 +70,22 @@ class GWPipelineInput(PipelineInput):
     gbm_mode: str = "auto"
     no_download: bool = False
     formats: tuple[str, ...] = ("png", "pdf")
+    offline: bool = False
+    allow_proxy_dns: bool = False
+    ep_caldb: Path | str | None = None
+    ep_archive: Path | str | None = None
+    ep_cache: Path | str | None = None
+    ep_index: Path | str | None = None
+    ep_obs_id: str | None = None
+    instruments: tuple[str, ...] | None = None
+    svom_afst: Path | str | dict | None = None
+    svom_tle: Path | str | dict | None = None
+    svom_alignment: str = "nominal"
+    svom_iers: Path | str | None = None
+    gbm_detectors: bool | str | tuple[str, ...] = False
+    ep: str = "observed"
+    ep_plan: Path | str | None = None
+    edge: Path | str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,19 +98,24 @@ class GWConfig:
     max_moc_order: int = 13
     probability_tolerance: float = 1e-3
     execution: ExecutionConfig = field(default_factory=lambda: ExecutionConfig(resume=False))
+    max_interpolation_gap: u.Quantity = field(default_factory=lambda: 5 * u.s)
 
 
 @dataclass(slots=True)
 class _GWContext:
     event: GWEvent | None = None
+    selection: Any = None
+    svom: Any = None
+    masks: dict[str, Any] = field(default_factory=dict)
+    localizations: list[dict] = field(default_factory=list)
     skymap_path: Path | None = None
     skymap: Any = None
     layers: list[SkyFootprint] = field(default_factory=list)
     coverages: list[CoverageResult] = field(default_factory=list)
     probabilities: dict[str, float | None] = field(default_factory=dict)
     credible_regions: dict[str, Any] = field(default_factory=dict)
-    credible_mocs: dict[str, Any] = field(default_factory=dict)
     moc_refinement: dict[str, Any] = field(default_factory=dict)
+    area_deg2: dict[str, float | None] = field(default_factory=dict)
     output_paths: dict[str, str] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
     provenance: dict[str, Any] = field(default_factory=dict)
@@ -86,7 +136,25 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
 
     def __init__(self, input_data: GWPipelineInput, *, config: GWConfig | None = None):
         super().__init__(input_data, config=config or GWConfig())
+        from jinwu.fermi.detectors import gbm_detector_names
+
+        self._gbm_detectors = gbm_detector_names(input_data.gbm_detectors)
+        self._root = self.workspace
         self._context = _GWContext()
+        self._identity = {}
+        self.instruments = select_instruments(input_data.instruments) if input_data.instruments is not None else ()
+        if input_data.instruments is not None:
+            # Old callers retain the previous cache/ep_caldb selection rules.
+            self.input = replace(input_data, instruments=self.instruments,
+                                 gbm_mode=input_data.gbm_mode if "GBM" in self.instruments else "none")
+        self._uses_svom = bool({"GRM", "ECLAIRs"}.intersection(self.instruments))
+
+    @property
+    def skymap(self):
+        """In-memory sky map for the last execution, or None without a localization."""
+        if self._context.skymap is None and self._context.skymap_path is not None:
+            self._context.skymap = load_skymap(self._context.skymap_path)
+        return self._context.skymap
 
     def validate_input(self) -> None:
         selected = sum(value is not None for value in (self.input.notice, self.input.event, self.input.skymap))
@@ -94,6 +162,38 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
             raise ValueError("provide exactly one of notice, event, or skymap")
         if self.input.gbm_mode not in {"auto", "observed", "predicted", "none"}:
             raise ValueError("gbm_mode must be auto, observed, predicted, or none")
+
+        job = self.input
+        if job.svom_alignment not in ("nominal", "sstomp"):
+            raise ValueError("svom_alignment must be nominal or sstomp")
+        if job.ep not in ("auto", "observed", "planned"):
+            raise ValueError("ep must be auto, observed or planned")
+        if job.ep == "observed" and job.ep_plan is not None:
+            raise ValueError("use ep='auto' or 'planned' with an EP plan")
+        if job.ep_caldb is None and job.ep_cache is None and job.ep_archive is None and (
+                job.ep_index is not None or job.ep_obs_id is not None):
+            raise ValueError("supply an EP archive or cache for the specified observation")
+        if job.ep_obs_id is not None and job.ep_index is not None:
+            raise ValueError("choose only one of --ep-index and --ep-obs-id")
+        if self.input.notice_version and not self.input.event:
+            raise ValueError("--notice-version requires --event")
+        if (self.input.offline and self.input.event and not self.input.notice_version
+                and not GW_NAME.fullmatch(str(self.input.event))):
+            raise ValueError("offline --event requires --notice-version filename,version")
+        if self.input.skymap is not None and self.input.time is None:
+            raise ValueError("--time is required with --skymap")
+        if self.input.offline and str(self.input.skymap).lower().startswith(("http://", "https://")):
+            raise ValueError("offline mode requires a local FITS or pinned GraceDB revision")
+        if not self.input.formats or not set(self.input.formats) <= {"png", "pdf"}:
+            raise ValueError("expected PNG or PDF output")
+        gap = float(self.config.max_interpolation_gap.to_value(u.s))
+        if not math.isfinite(gap) or gap <= 0:
+            raise ValueError("require a finite, positive max_interpolation_gap")
+        tolerance = self.config.probability_tolerance
+        if not math.isfinite(tolerance) or tolerance <= 0:
+            raise ValueError("require positive finite probability_tolerance")
+        if not 0 <= self.config.moc_order <= self.config.max_moc_order <= 29:
+            raise ValueError("invalid MOC order range")
 
     def stage_code_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
         """Hash the module files behind each stage so code edits invalidate caches.
@@ -103,216 +203,347 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
         paths resolving to real installed files (AUD-01).
         """
         from jinwu import time
-        from jinwu.localization import skymap
-        from jinwu.utils import provenance
+        from jinwu.localization import regions, skymap
+        from jinwu.plotting import plotstyle
+        from jinwu.utils import http, provenance
 
         module_dir = Path(__file__).resolve().parent
         files: dict[str, tuple[str, ...]] = {
-            "load_alert": ("pipeline.py", "alert.py", "models.py"),
-            "load_skymap": ("skymap.py", "models.py"),
-            "gbm_coverage": ("coverage.py", "skymap.py", "models.py"),
-            "crossmatch": ("layers.py", "skymap.py", "models.py"),
-            "plot": ("plot.py", "models.py"),
-            "report": ("pipeline.py", "models.py"),
+            "load_alert": ("alert.py", "gracedb.py", "models.py", "public_data.py"),
+            "load_skymap": ("skymap.py", "models.py", "alert.py"),
+            "gbm_coverage": ("coverage.py", "skymap.py", "models.py", "archive.py"),
+            "crossmatch": ("_inputs.py", "layers.py", "skymap.py", "models.py", "instruments.py"),
+            "plot": ("plot.py", "models.py", "report.py", "instruments.py", "earth.py"),
+            "report": ("report.py", "models.py", "gracedb.py", "archive.py", "earth.py"),
         }
         dependencies = [module_dir / name for name in files.get(stage.name, ())]
         if stage.name in files:
-            dependencies.append(module_source_path(time))
-        if stage.name in {"load_alert", "gbm_coverage"}:
-            dependencies.append(module_source_path(provenance))
-        if stage.name == "load_skymap":
-            dependencies.append(module_source_path(skymap))
-        if stage.name == "gbm_coverage":
+            dependencies.extend([module_source_path(time), module_source_path(InstrumentPipeline), module_dir / "pipeline.py"])
+        if stage.name in {"load_alert", "gbm_coverage", "report"}:
+            dependencies += [module_source_path(provenance), module_source_path(http)]
+        if stage.name in {"load_skymap", "gbm_coverage", "crossmatch", "plot"}:
+            dependencies += [module_source_path(skymap), module_source_path(regions)]
+        if stage.name == "crossmatch":
+            from jinwu.coordination import coverage as coordination
+            from jinwu.coordination import gti
+            from jinwu.fermi.gbm import coverage as gbm_masks
+            from jinwu.io import fits, gti as clocks
+            dependencies.extend(module_source_path(m) for m in (coordination, gti, clocks, fits, gbm_masks))
+        if stage.name in {"crossmatch", "plot"} and getattr(self, "_wxt_files_used", False):
+            from jinwu.ep import attitude
+            from jinwu.ep.wxt import archive, fov
+            from jinwu.ep import observation
+
+            dependencies.extend(module_source_path(m) for m in (attitude, fov, archive, observation))
+        elif stage.name in {"plot", "report"} and getattr(self, "input", None) and self.input.edge is not None:
+            from jinwu.ep import attitude
+
+            dependencies.append(module_source_path(attitude))
+        if stage.name == "crossmatch" and getattr(self, "_plan", None) is not None:
+            from jinwu.ep.wxt import plan
+
+            dependencies.append(module_source_path(plan))
+        if stage.name in {"crossmatch", "plot", "report"} and getattr(self, "_uses_svom", False):
+            from jinwu.coordination import svom
+
+            dependencies.extend((module_source_path(svom), module_dir / "_svom.py"))
+        if stage.name == "plot":
+            from jinwu.fermi import detectors
+            from jinwu.plotting import sky
+            dependencies += [module_source_path(sky), module_source_path(plotstyle), module_source_path(detectors)]
+            if self is None or (self.input.gbm_mode != "none" and self.input.gbm_cache is not None):
+                from jinwu.fermi.gbm import plot as gbm_plot
+
+                dependencies.append(module_source_path(gbm_plot))
+        if stage.name == "gbm_coverage" and (
+            self is None or (self.input.gbm_mode != "none" and self.input.gbm_cache is not None)
+        ):
             # GBM coverage delegates attitude selection and geometry to the
             # Fermi package; cache manifests must therefore track the actual
             # imported implementation instead of only the GW wrapper.
-            from jinwu.fermi.gbm import find_gbm_poshist
-            from jinwu.fermi.gbm.poshist import read_gbm_geometry
-
-            for function in (find_gbm_poshist, read_gbm_geometry):
-                source = inspect.getsourcefile(function)
-                if source is not None:
-                    dependencies.append(Path(source).resolve())
+            from jinwu.fermi.gbm import archive, coverage, poshist, products, urls
+            from jinwu.fermi.gbm import pipeline as gbm_pipeline
+            dependencies.extend(module_source_path(m) for m in (archive, coverage, gbm_pipeline, poshist, products, urls))
         return tuple(dependencies)
 
-    def stage_input_dependencies(self, stage: PipelineStage) -> tuple[Path, ...]:
-        """Fingerprint local notice/maps/layers and the GBM cache directory.
+    def input_fingerprint_data(self):
+        # The same notice may arrive at a different path. Keep paths only in provenance.
+        files = dict(self._identity.get("files", {}))
+        for key in ("notice.json", "sky.fits", "wxt-plan.json"):
+            if key in files:
+                files[key] = {"sha256": files[key]["sha256"]}
+        if self._identity.get("notice_content"):
+            files["notice.json"] = {"content": self._identity["notice_content"]}
+        return dict(self._identity, files=files)
 
-        The shared pipeline then invalidates a resumed stage when a newly
-        published alert file, supplied layer, or POSHIST cache changes.  URL
-        inputs remain part of the run-wide input fingerprint and are fetched
-        again when the CLI is run with its default ``resume=False`` policy.
-        """
-        values: list[Path] = []
-        if stage.name in {"load_alert", "load_skymap"}:
-            for value in (self.input.notice, self.input.skymap):
-                if value is None:
-                    continue
-                text = str(value)
-                if text.lower().startswith(("http://", "https://")):
-                    continue
-                values.append(Path(text).expanduser().resolve())
-        if stage.name in {"crossmatch", "plot", "report"} and self.input.layers is not None:
-            layer_path = Path(self.input.layers).expanduser().resolve()
-            values.append(layer_path)
-            if layer_path.is_file():
-                try:
-                    payload = json.loads(layer_path.read_text(encoding="utf-8"))
-                    records = payload.get("layers", payload) if isinstance(payload, dict) else payload
-                    if isinstance(records, list):
-                        for record in records:
-                            if not isinstance(record, dict):
-                                continue
-                            value = (
-                                record.get("moc")
-                                or record.get("path")
-                                or record.get("moc_path")
-                                or record.get("skymap")
-                                or record.get("probability_map")
-                            )
-                            if value:
-                                source = Path(str(value))
-                                values.append(source if source.is_absolute() else layer_path.parent / source)
-                except (OSError, json.JSONDecodeError, TypeError):
-                    pass
-        if stage.name == "gbm_coverage" and self.input.gbm_cache is not None:
-            cache_path = Path(self.input.gbm_cache).expanduser().resolve()
-            values.append(cache_path)
-            # Directory mtimes do not change when an existing POSHIST is
-            # replaced in place.  Include the concrete attitude products as
-            # file dependencies as well, so a newly published/reprocessed
-            # file invalidates a resumed GBM stage deterministically.
-            if cache_path.is_dir():
-                values.extend(sorted(cache_path.rglob("glg_poshist_all_*.fit*")))
-        return tuple(values)
+    def include_config_in_input_fingerprint(self):
+        # Execution settings (notably resume) do not change a sky integral.
+        return False
 
-    def execute_stage(self, stage: PipelineStage, context: dict[str, StageResult]) -> StageResult:
-        self._hydrate_context(context, stage.name)
-        method = getattr(self, f"_stage_{stage.name}")
-        return method()
+    def stage_config_dependencies(self, stage):
+        return self._identity.get("settings", {})
 
-    def _hydrate_context(self, context: dict[str, StageResult], next_stage: str | None = None) -> None:
-        """Rebuild lightweight in-memory objects when a stage is resumed."""
-        alert_result = context.get("load_alert")
-        if self._context.event is None and alert_result is not None:
-            event_data = dict(alert_result.data.get("event", {}))
-            event_time = event_data.get("event_time_utc")
-            self._context.event = GWEvent(
-                event_data.get("superevent_id", self.input.target_id),
-                scalar_time(event_time) if event_time is not None else None,
-                alert_type=event_data.get("alert_type", "UNKNOWN"),
-                status=event_data.get("status", "active"),
-                notice_version=event_data.get("notice_version"),
-                skymap_source=event_data.get("skymap_source"),
-                notice_source=event_data.get("notice_source"),
-                metadata=event_data.get("metadata", {}),
+    def _resolve(self, directory):
+        """Resolve an alert once before inspecting any cached stage."""
+        job = self.input
+        if job.event and GW_NAME.fullmatch(str(job.event)):
+            if job.notice_version:
+                raise ValueError("notice versions apply only to GraceDB events")
+            catalog = CatalogEvent(job.event, self._root, offline=job.offline, allow_proxy_dns=job.allow_proxy_dns)
+            path, label = catalog.skymap_path()
+            meta = dict(catalog=catalog.info["catalog"], grace_id=catalog.info["grace_id"],
+                        analysis=label, instruments=catalog.info["detectors"], doi=catalog.info["doi"])
+            event = GWEvent(job.event, catalog.time, alert_type="GWTC", notice_version=catalog.version, metadata=meta)
+            return event, path, dict(selection="catalog", map_version=label, source=str(path),
+                                     sha256=sha256_file(path), catalog=catalog.info)
+        if job.event:
+            sid = normalize_superevent_id(job.event)
+            return fetch_superevent(
+                sid, directory, notice_version=job.notice_version, allow_proxy_dns=job.allow_proxy_dns,
+                cache=self._root / sid / "notices", offline=job.offline,
             )
-            value = alert_result.data.get("skymap_path")
-            self._context.skymap_path = Path(value).expanduser().resolve() if value else None
-            self._context.provenance.update(alert_result.data.get("provenance", {}))
-        if self._context.skymap is None and self._context.skymap_path is not None:
-            self._context.skymap = load_skymap(self._context.skymap_path)
-        if self._context.skymap is not None and "skymap" not in self._context.provenance:
-            self._context.provenance["skymap"] = {
-                "source": str(self._context.skymap_path) if self._context.skymap_path else self._context.skymap.source,
-                "ordering": self._context.skymap.ordering,
-                "pixel_count": int(len(self._context.skymap.pixel_probability)),
-                "max_level": self._context.skymap.max_level,
-                "raw_total_probability": self._context.skymap.raw_total_probability,
-                "normalized_total_probability": self._context.skymap.total_probability,
-            }
-        if self._context.event is not None and self._context.event.event_time is not None:
-            when = scalar_time(self.input.at or self._context.event.event_time)
-            if self.input.layers is not None and not self._context.layers:
-                self._context.layers = [
-                    layer
-                    for layer in load_layers(self.input.layers, max_depth=self.config.moc_order)
-                    if layer.applies_at(when)
-                ]
-        if (
-            (self._context.skymap is not None or (self._context.event is not None and self._context.event.status == "retracted"))
-            and not self._context.coverages
-            and next_stage != "gbm_coverage"
-            and "gbm_coverage" in context
-        ):
-            when = scalar_time(self.input.at or self._context.event.event_time) if self._context.event else None
-            if when is not None:
-                if self._context.skymap is None:
-                    coverage = CoverageResult("GBM", "unknown", None, target_time=when, reasons=("skymap_unavailable",))
-                elif self.input.gbm_mode == "none":
-                    coverage = CoverageResult("GBM", "unknown", None, target_time=when, reasons=("disabled",))
-                elif self.input.gbm_cache is None:
-                    coverage = CoverageResult("GBM", "unknown", None, target_time=when, reasons=("gbm_cache_not_configured",))
-                else:
-                    coverage = gbm_coverage_for_skymap(
-                        self._context.skymap,
-                        when,
-                        self.input.gbm_cache,
-                        mode=self.input.gbm_mode,
-                        download=not self.input.no_download,
-                        order_start=self.config.moc_order,
-                        order_max=self.config.max_moc_order,
-                        tolerance=self.config.probability_tolerance,
-                    )
-                self._context.coverages = [coverage]
-                self._context.probabilities["GBM"] = coverage.probability
-                self._context.probabilities["GBM_geometric"] = coverage.geometric_probability
-                self._context.probabilities["GBM_state"] = coverage.state_probability
-        for stage_name in ("plot", "report"):
-            if stage_name in context:
-                self._context.output_paths.update(context[stage_name].outputs)
-        skymap_result = context.get("load_skymap")
-        if skymap_result is not None and not self._context.credible_regions:
-            self._context.credible_regions.update(skymap_result.data.get("credible_regions", {}))
-        if self._context.skymap is not None and not self._context.credible_mocs:
-            self._context.credible_mocs = {
-                str(level): credible_region_stats(self._context.skymap, level)["moc"]
-                for level in (0.5, 0.9)
-            }
-        crossmatch_result = context.get("crossmatch")
-        if crossmatch_result is not None:
-            self._context.probabilities.update(crossmatch_result.data.get("probabilities", {}))
-            self._context.moc_refinement.update(crossmatch_result.data.get("moc_refinement", {}))
-
-    def _stage_load_alert(self) -> StageResult:
-        workspace = self.workspace / "inputs"
-        workspace.mkdir(parents=True, exist_ok=True)
-        if self.input.notice is not None:
-            event, payload = read_notice(self.input.notice)
-            if event.status == "retracted":
-                # A withdrawal must never turn an older GraceDB map into the
-                # current result.  Keep the notice provenance and emit a
-                # status-only report below.
-                path, provenance = None, {"notice_only": True}
-            else:
-                path, provenance = skymap_from_notice(event, payload, workspace)
-            if path is None and event.status != "retracted" and event.superevent_id != "local":
-                event, path, provenance = fetch_superevent(event.superevent_id, workspace)
-        elif self.input.event is not None:
-            event, path, provenance = fetch_superevent(
-                self.input.event, workspace, notice_version=self.input.notice_version,
-            )
+        if job.notice:
+            path = Path(job.notice).expanduser().resolve()
+            event, payload = read_notice(path)
+            info = dict(notice_path=str(path), notice_sha256=event.metadata["sha256"],
+                        notice_filename=path.name, selection="local_notice")
+            # Defer map acquisition until the event lock has excluded stale deliveries.
+            return event, None, dict(info, payload=payload)
+        value = str(job.skymap)
+        if value.lower().startswith(("http://", "https://")):
+            path, info = fetch_skymap_url(value, directory, filename="local_skymap.fits",
+                                          allow_proxy_dns=job.allow_proxy_dns)
         else:
-            if self.input.time is None:
-                raise ValueError("--time is required with --skymap")
-            value = str(self.input.skymap)
-            if value.lower().startswith(("http://", "https://")):
-                path, provenance = fetch_skymap_url(value, workspace, filename="local_skymap.fits")
-            else:
-                path = Path(value).expanduser().resolve()
-                if not path.is_file():
-                    raise FileNotFoundError(path)
-                import hashlib
+            path = Path(value).expanduser().resolve()
+            info = {"source": str(path), "sha256": sha256_file(path)}
+        return GWEvent("local", scalar_time(job.time), alert_type="LOCAL"), path, info
 
-                digest = hashlib.sha256(path.read_bytes()).hexdigest()
-                provenance = {"source": str(path), "sha256": digest}
-            event = GWEvent("local", scalar_time(self.input.time), alert_type="LOCAL", skymap_source=str(path))
-        if event.status == "retracted":
-            self._context.warnings.append("alert is retracted; the report is retained for provenance only")
-        self._context.event = event
-        self._context.skymap_path = Path(path).expanduser().resolve() if path is not None else None
-        self._context.provenance.update(provenance)
-        return StageResult(data={"event": event.to_dict(), "skymap_path": str(path) if path else None, "provenance": provenance})
+    def _prepare(self, directory, until, resolved):
+        job, cfg, ctx = self.input, self.config, self._context
+        event, sky, info = resolved
+        if (payload := info.pop("payload", None)) is not None:
+            info["notice_content"] = _fingerprint(payload)
+            if event.status != "retracted":
+                sky, source = skymap_from_notice(event, payload, directory, download=not job.offline,
+                                                 allow_proxy_dns=job.allow_proxy_dns)
+                if sky is None:
+                    raise FileNotFoundError("this notice has no available sky map; use --skymap with --time")
+                info.update(source)
+        if event.status == "retracted" and event.event_time is None:
+            prior = self._root / event.superevent_id / "runs_history.json"
+            if prior.is_file():
+                history = json.loads(prior.read_bytes())
+                known = [r for r in history if r.get("event_time_utc") and r.get("notice_created")
+                         and r.get("status") == "active"]
+                if stamp := event.metadata.get("time_created"):
+                    known = [r for r in known if scalar_time(r["notice_created"]) <= scalar_time(stamp)]
+                if known:
+                    last = max(known, key=revision)
+                    event = replace(event, event_time=scalar_time(last["event_time_utc"]),
+                                    metadata=dict(event.metadata, event_time_source=last["coverage_json"]))
+        files = {}
+        if original := info.pop("notice_path", None):
+            files["notice.json"] = Path(original)
+        active = event.status != "retracted"
+        when = scalar_time(job.at if job.at is not None else event.event_time) if active else None
+        if active:
+            files["sky.fits"] = sky
+        else:
+            ctx.warnings.append("Alert withdrawn. No map, coverage or spectra were computed.")
+        if active and until not in ("load_alert", "load_skymap") and job.gbm_cache and job.gbm_mode != "none":
+            from jinwu.fermi.gbm import find_gbm_poshist
+
+            ctx.selection = find_gbm_poshist(
+                when, job.gbm_cache, mode=job.gbm_mode, download=not (job.offline or job.no_download),
+                allow_proxy_dns=job.allow_proxy_dns, max_interpolation_gap=cfg.max_interpolation_gap,
+            )
+            selection = ctx.selection
+            info["poshist"] = selection.to_dict()
+            for src in [selection.path, *selection.period_paths]:
+                if src:
+                    files["poshist/" + src.name] = src
+        ep_data = job.ep_caldb is not None or job.ep_cache is not None or job.ep_archive is not None
+        want_wxt = "WXT" in self.instruments or (job.instruments is None and (job.ep != "observed" or ep_data))
+        automatic = ep_data and job.ep != "planned" and want_wxt
+        crossmatch = active and until not in ("load_alert", "load_skymap", "gbm_coverage")
+        self._uses_wxt = crossmatch and (automatic or want_wxt)
+        self._layer_inputs = []
+        self._plan = None
+        if active:
+            self._layer_inputs = prepare_layers(
+                job, when, directory, self._root, files, info, ctx.warnings,
+                automatic=crossmatch and automatic, want_wxt=crossmatch and want_wxt,
+            )
+        if (crossmatch and want_wxt and job.ep != "observed"
+                and info.get("ep", {}).get("status") != "observed"):
+            from ._inputs import prepare_plan
+
+            self._plan = prepare_plan(job, when, self._root, files, info, ctx.warnings)
+        if crossmatch and self._uses_svom:
+            from ._svom import resolve_svom
+
+            ctx.svom, info["svom"], selected = resolve_svom(job, when, self.instruments, directory)
+            files.update(selected)
+            ctx.warnings.extend(info["svom"]["warnings"])
+        sources = {}
+        for key, src in files.items():
+            # POSHIST, exposure and event files live in user-owned mission caches.
+            # Keep their paths and hashes. Snapshot the alert, map and layer JSON.
+            sources[key] = {"sha256": sha256_file(src)}
+            if key.startswith("poshist/"):
+                from jinwu.fermi.gbm.urls import generate_download_url
+                from jinwu.time import Time
+
+                # HEASARC location can be reconstructed for conventionally named
+                # cache files, regardless of whether this run downloaded them.
+                match = re.fullmatch(r"glg_poshist_all_(\d{6})_v\d+\.fit(?:s)?(?:\.gz)?", src.name)
+                if match:
+                    day = Time.strptime(match[1], "%y%m%d")
+                    sources[key]["archive_url"] = generate_download_url(day) + "/" + src.name
+            if not src.is_relative_to(directory):
+                sources[key]["path"] = str(src)
+        if active and sources["sky.fits"]["sha256"] != info["sha256"]:
+            raise RuntimeError("map changed during acquisition")
+        if "wxt-plan.json" in sources and info["ep_plan"]["sha256"] != sources["wxt-plan.json"]["sha256"]:
+            raise RuntimeError("WXT plan changed during acquisition")
+        if original and sources["notice.json"]["sha256"] != info["notice_sha256"]:
+            raise RuntimeError("notice changed during acquisition")
+        if info.get("ep", {}).get("status") in {"observed", "telemetry_only"}:
+            prefix = "layers/wxt/0/" if info["ep"]["status"] == "observed" else "ep-telemetry/"
+            for key, digest in info["ep"]["sha256"].items():
+                if sources[prefix + key]["sha256"] != digest:
+                    raise RuntimeError("EP telemetry changed after validation")
+        if self._layer_inputs:
+            info["layers_fingerprint"] = _fingerprint({k: v for k, v in sources.items()
+                                                       if k.startswith(("layers", "ep-"))})
+        from jinwu.plotting.plotstyle import get_style
+
+        settings = dict(theme=get_style()["name"], order_start=cfg.moc_order, order_max=cfg.max_moc_order, tolerance=cfg.probability_tolerance,
+                        max_gap_s=float(cfg.max_interpolation_gap.to_value(u.s)), formats=job.formats,
+                        gbm_mode=job.gbm_mode, instruments=job.instruments,
+                        gbm_detectors=self._gbm_detectors, ep=job.ep)
+        if job.edge is not None and crossmatch:
+            if job.instruments is not None and not want_wxt:
+                raise ValueError("an EP reference requires WXT in the instrument selection")
+            settings["edge"] = _epedge(job.edge, when)
+        versions = {name: version(name) for name in (
+            "astropy", "astropy-healpix", "mocpy", "ligo.skymap", "ligo-gracedb", "numpy", "scipy",
+            "matplotlib", "healpy", "astro-gdt", "astro-gdt-fermi", "astropy-iers-data", "reproject", "cartopy",
+        )}
+        self._wxt_files_used = any(k.startswith(("layers/wxt/", "ep-telemetry/")) for k in sources)
+        self._uses_wxt = self._uses_wxt or self._wxt_files_used
+        if self._uses_svom and active:
+            from importlib.metadata import PackageNotFoundError
+            try:
+                versions["sgp4"] = version("sgp4")
+            except PackageNotFoundError:
+                versions["sgp4"] = None
+        code = {stage.name: self._stage_code_fingerprint(stage) for stage in self.stages}
+        identity = dict(files=sources, event=event.superevent_id, notice_version=event.notice_version,
+                        event_gps=float(event.event_time.gps) if event.event_time is not None else None,
+                        target_gps=float(when.gps) if active else None, map_url=info.get("source_url"),
+                        notice_url=info.get("notice_url"), map_version=info.get("map_version"),
+                        selection=info.get("selection"), settings=settings, versions=versions, code=code)
+        if "notice_content" in info:
+            identity["notice_content"] = info["notice_content"]
+        if "ep" in info:
+            identity["ep"] = info["ep"]
+        if "ep_plan" in info:
+            identity["ep_plan"] = {k: v for k, v in info["ep_plan"].items() if k != "downloaded_at"}
+        if ctx.selection:
+            identity["poshist"] = {k: v for k, v in info["poshist"].items() if k not in {"diagnostics", "downloaded"}}
+        self._identity = identity
+        ctx.event = event
+        ctx.provenance.update(info, inputs=sources, stage_code=code, versions=versions, settings=settings,
+                              display_time_utc=when.utc.isot if active else None, offline=job.offline)
+        return files
+
+    def run(self, *, until=None, resume=None, skip_older=False):
+        """Refresh sources and reuse verified runs. skip_older ignores out-of-order deliveries."""
+        import fcntl
+        from contextlib import nullcontext
+
+        self.validate_input()
+        self._context = _GWContext()
+        self._root.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=self._root) as folder:
+            resolved = self._resolve(Path(folder))
+            root = self._root / resolved[0].superevent_id
+            root.mkdir(parents=True, exist_ok=True)
+            with (root / ".lock").open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                migrate_flat(self._root, root)
+                if skip_older and until is None and self.input.notice_version is None:
+                    latest = newer_product(root, resolved[0])
+                    if latest is not None:
+                        self._context.skymap_path = Path(latest.skymap_source) if latest.skymap_source else None
+                        return latest
+                files = self._prepare(Path(folder), until, resolved)
+                self._open_run(root, files, self.config.execution.resume if resume is None else resume)
+                # Do not let coordinate conversions silently reach IERS in offline mode.
+                iers_context = iers.conf.set_temp("auto_download", False) if self.input.offline else nullcontext()
+                with iers_context:
+                    result = super().run(until=until, resume=self._reuse)
+                if "coverage_json" in result.output_paths:
+                    if not self._sealed:
+                        sums = {str(p.relative_to(self.workspace)): sha256_file(p)
+                                for p in self.workspace.rglob("*") if p.is_file()}
+                        write_json(self.workspace / "checksums.json", sums)
+                    current, changed = publish(root, result)
+                    result = replace(result, current_run_id=current, changed=changed, reused=self._sealed)
+                return result
+
+    def _open_run(self, root, files, resume):
+        digest = self._input_fingerprint()
+        runs = root / "runs"
+        folder = runs / digest[:20]
+        self._sealed = False
+        # A damaged historical result is evidence too. Never overwrite it.
+        for attempt in range(1, 10000):
+            seal = folder / "checksums.json"
+            if not folder.exists():
+                break
+            if seal.exists():
+                if sealed(folder):
+                    self._sealed = True
+                    break
+            elif resume and not (folder / "coverage.json").exists():
+                break
+            folder = runs / f"{digest[:20]}-{attempt}"
+        else:
+            raise RuntimeError("no available GW run directory")
+        self._reuse = self._sealed or resume
+        self._previous_gbm = self._previous = None
+        if not self._sealed and resume and self._context.event.status == "active":
+            self._previous_gbm, self._previous = reusable_geometry(root, self._identity)
+        self.workspace = folder
+        self._manifest_dir = folder / ".pipeline"
+        inputs = folder / "inputs"
+        ctx = self._context
+        if not self._sealed:
+            inputs.mkdir(parents=True, exist_ok=True)
+            for key, src in files.items():
+                if "/" not in key:
+                    shutil.copyfile(src, inputs / key)
+                    if sha256_file(inputs / key) != ctx.provenance["inputs"][key]["sha256"]:
+                        raise RuntimeError(f"input changed while archiving {src}")
+            write_json(inputs / "sources.json", self._identity)
+        ctx.provenance["run_id"] = folder.name
+        ctx.provenance["fingerprint"] = digest
+        if ctx.event.status != "retracted":
+            ctx.skymap_path = inputs / "sky.fits"
+            ctx.event = replace(ctx.event, skymap_source=str(ctx.skymap_path))
+
+    def execute_stage(self, stage, context):
+        if self._sealed:
+            raise RuntimeError(f"archived {stage.name} manifest failed validation; refusing to overwrite")
+        self._hydrate_context(context)
+        return getattr(self, f"_stage_{stage.name}")()
+
+    def _stage_load_alert(self):
+        ctx = self._context
+        return StageResult(outputs={"inputs": str(self.workspace / "inputs")},
+                           data={"event": ctx.event.to_dict(), "provenance": ctx.provenance.copy()})
 
     def _stage_load_skymap(self) -> StageResult:
         if self._context.skymap_path is None:
@@ -331,7 +562,8 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
             "normalized_total_probability": self._context.skymap.total_probability,
         }
         stats_with_moc = {str(level): credible_region_stats(self._context.skymap, level) for level in (0.5, 0.9)}
-        self._context.credible_mocs = {key: item["moc"] for key, item in stats_with_moc.items()}
+        for key, item in stats_with_moc.items():
+            self._context.masks[f"GW_{round(100 * float(key))}"] = item["moc"]
         stats = {key: {name: value for name, value in item.items() if name != "moc"} for key, item in stats_with_moc.items()}
         self._context.credible_regions = stats
         return StageResult(data={"source": str(self._context.skymap_path), "total_probability": self._context.skymap.total_probability, "credible_regions": stats})
@@ -348,8 +580,13 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
             self._context.probabilities["GBM_geometric"] = None
             self._context.probabilities["GBM_state"] = None
             return StageResult(data=coverage.to_dict())
-        when = scalar_time(self.input.at or self._context.event.event_time)
-        if self._context.skymap is None:
+        when = scalar_time(self.input.at if self.input.at is not None else self._context.event.event_time)
+        if self._previous_gbm is not None:
+            folder = self._previous_gbm
+            row = json.loads((folder / ".pipeline/gbm_coverage.json").read_bytes())["result"]["data"]["coverages"][0]
+            coverage = restore_coverage(row, folder)
+            self._context.provenance["gbm_reused_from"] = folder.name
+        elif self._context.skymap is None:
             coverage = CoverageResult("GBM", "unknown", None, target_time=when, reasons=("skymap_unavailable",))
         elif self.input.gbm_mode == "none":
             coverage = CoverageResult("GBM", "unknown", None, target_time=when, reasons=("disabled",))
@@ -358,7 +595,8 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
         else:
             coverage = gbm_coverage_for_skymap(
                 self._context.skymap, when, self.input.gbm_cache,
-                mode=self.input.gbm_mode, download=not self.input.no_download,
+                mode=self.input.gbm_mode, download=False, selection=self._context.selection,
+                max_interpolation_gap=self.config.max_interpolation_gap,
                 order_start=self.config.moc_order,
                 order_max=self.config.max_moc_order,
                 tolerance=self.config.probability_tolerance,
@@ -367,155 +605,244 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
         self._context.probabilities["GBM"] = coverage.probability
         self._context.probabilities["GBM_geometric"] = coverage.geometric_probability
         self._context.probabilities["GBM_state"] = coverage.state_probability
-        return StageResult(data=coverage.to_dict())
+        return self._snapshot_regions("gbm")
 
-    def _stage_crossmatch(self) -> StageResult:
-        assert self._context.event is not None
-        if self._context.skymap is None:
-            return StageResult(data={"probabilities": dict(self._context.probabilities), "layers": [], "moc_refinement": {}})
-        when = scalar_time(self.input.at or self._context.event.event_time)
-        if self.input.layers is not None:
-            self._context.layers = [layer for layer in load_layers(self.input.layers, max_depth=self.config.moc_order) if layer.applies_at(when)]
-        combined = None
-        instrument_unions: dict[str, Any] = {}
-        for layer in self._context.layers:
-            is_localization = layer.kind.strip().lower() in {"localization", "localisation"}
-            if layer.source is None:
-                self._context.probabilities[layer.name] = None
-                self._context.coverages.append(CoverageResult(
-                    layer.name, "display_only", None, layer, source=None, target_time=when,
-                    reasons=("missing_source",), metadata=layer.to_dict(),
-                ))
-                continue
-            self._context.probabilities[layer.name] = self._integrate_footprint(layer)
-            if is_localization:
-                self._context.coverages.append(CoverageResult(
-                    layer.name, "localization", None, layer, source=layer.source, target_time=when,
-                    reasons=("excluded_from_instrument_coverage",), metadata=layer.to_dict(),
-                ))
-                continue
-            combined = layer.moc if combined is None else combined.union(layer.moc)
-            instrument = str(
-                layer.metadata.get("instrument")
-                or layer.metadata.get("mission")
-                or layer.name
-                or layer.kind
-            ).upper()
-            instrument_unions[instrument] = (
-                layer.moc
-                if instrument not in instrument_unions
-                else instrument_unions[instrument].union(layer.moc)
+    def _stage_crossmatch(self):
+        ctx = self._context
+        if ctx.skymap is None:
+            return StageResult(data={"status": "skipped_retraction"})
+        if self._previous is None:
+            self._integrate_fields(ctx)
+        else:
+            restore_geometry(ctx, self._previous)
+        if self._uses_wxt:
+            ctx.probabilities.setdefault("WXT", None)
+            ctx.probabilities.setdefault("GBM_and_WXT", None)
+        if ctx.probabilities.get("WXT") is not None:
+            if self.input.ep == "planned":
+                raise ValueError("choose measured WXT fields or a scheduled field at the display time")
+            ctx.provenance.pop("ep_plan", None)
+        elif self._plan is not None:
+            from .skymap import probability_in_footprint
+
+            ctx.masks["WXT_plan"] = self._plan.as_moc()
+            ctx.provenance["ep_plan"]["probability"] = probability_in_footprint(ctx.skymap, self._plan)
+        if ctx.svom is not None:
+            from ._svom import integrate_svom
+
+            integrate_svom(ctx, self.instruments, self.config)
+        for key, item in ctx.moc_refinement.items():
+            if item["converged"] is False:
+                message = f"{key}: not converged at MOC order {item['order']}"
+                if message not in ctx.warnings:
+                    ctx.warnings.append(message)
+        return self._snapshot_regions("masks")
+
+    def _integrate_fields(self, ctx):
+        when = scalar_time(self.input.at if self.input.at is not None else ctx.event.event_time)
+        if self._layer_inputs:
+            ctx.layers = [field for path in self._layer_inputs
+                          for field in load_layers(path, max_depth=self.config.moc_order,
+                                                   at=when, warnings=ctx.warnings)]
+            if len({field.name for field in ctx.layers}) != len(ctx.layers):
+                raise ValueError("duplicate manual and automatic layer names")
+            for key, source in ctx.provenance["inputs"].items():
+                if key.startswith("layers") and sha256_file(source["path"]) != source["sha256"]:
+                    raise RuntimeError(f"layer input changed during integration: {key}")
+        roles = [layer_role(layer, when) for layer in ctx.layers]
+        fields = [layer for layer, (status, _) in zip(ctx.layers, roles) if status == "provided"]
+        gbm = ctx.coverages[0]
+        if fields:
+            if self._uses_svom and any(f.instrument.upper() in {"GRM", "ECLAIRS"} for f in fields):
+                raise ValueError("choose automatic SVOM or supplied SVOM footprints, not both")
+            masks, sums, gbm = integrate_layers(
+                ctx.skymap, fields, gbm, order_start=self.config.moc_order,
+                order_max=self.config.max_moc_order, tolerance=self.config.probability_tolerance,
             )
-            self._context.coverages.append(CoverageResult(layer.name, "provided", self._context.probabilities[layer.name], layer, source=layer.source, target_time=when, metadata=layer.to_dict()))
-        for instrument, moc in instrument_unions.items():
-            self._context.probabilities[instrument] = self._integrate_footprint(
-                SkyFootprint(f"{instrument} union", moc, kind="instrument_union")
-            )
-        gbm = next((item for item in self._context.coverages if item.instrument == "GBM"), None)
-        if gbm is not None and gbm.footprint is not None:
-            if combined is not None:
-                self._context.probabilities["GBM_and_layers"] = self._integrate_footprint(
-                    SkyFootprint(
-                        "GBM and supplied layers",
-                        gbm.footprint.moc.intersection(combined),
-                        kind="intersection",
-                    )
-                )
-            for instrument, moc in instrument_unions.items():
-                self._context.probabilities[f"GBM_and_{instrument}"] = self._integrate_footprint(
-                    SkyFootprint(
-                        f"GBM and {instrument}",
-                        gbm.footprint.moc.intersection(moc),
-                        kind="intersection",
-                    )
-                )
-        return StageResult(data={"probabilities": dict(self._context.probabilities), "layers": [layer.to_dict() for layer in self._context.layers], "moc_refinement": dict(self._context.moc_refinement)})
+            ctx.coverages[0] = gbm
+            ctx.masks.update(masks)
+            for name, integral in sums.items():
+                ctx.moc_refinement[name] = integral.to_dict()
+                if not name.startswith("field:"):
+                    ctx.probabilities[name] = integral.value
+                    if gbm.probability is None:
+                        ctx.probabilities[f"GBM_and_{name}"] = None
+        ctx.probabilities.setdefault("EP", None)
+        ctx.probabilities.setdefault("GBM_and_EP", None)
+        for name, attr, tag in (("GBM", "footprint", "detector"), ("GBM_state", "state_footprint", "state"),
+                                ("GBM_geometric", "geometry_footprint", "geometry")):
+            region = getattr(gbm, attr)
+            if region is not None:
+                ctx.masks[name] = region.as_moc()
+                ctx.moc_refinement[name] = gbm.metadata[f"{tag}_integral"]
+        for index, (layer, (status, reason)) in enumerate(zip(ctx.layers, roles)):
+            value = None
+            if status == "provided":
+                key = "field:" + layer.name
+                value = ctx.moc_refinement[key]["value"]
+                method = ctx.moc_refinement[key].get("geometry_method")
+                meta = dict(layer.metadata, geometry_method=method) if method else layer.metadata
+                layer = replace(layer, moc=ctx.masks[key], metadata=meta)
+                ctx.layers[index] = layer
+                # Only provide backward-compatible per-field aliases if they
+                # cannot replace an instrument or a joint probability.
+                if layer.name not in ctx.probabilities:
+                    ctx.probabilities[layer.name] = value
+                    ctx.masks[layer.name] = layer.moc
+            elif status == "localization":
+                ctx.localizations.append(layer.to_dict())
+                ctx.masks["localization:" + layer.name] = layer.as_moc()
+            ctx.coverages.append(CoverageResult(
+                layer.name, status, value, layer, source=layer.source, target_time=when,
+                reasons=(reason,) if reason else (), metadata={"instrument": layer.instrument},
+            ))
 
-    def _integrate_footprint(self, footprint: SkyFootprint) -> float:
-        native_order = int(getattr(footprint.moc, "max_order", self.config.max_moc_order))
+    def _snapshot_regions(self, stage):
+        """Save the actual region objects as FITS, including empty masks."""
+        ctx = self._context
+        folder = self.workspace / ("masks" if stage == "masks" else ".pipeline/gbm")
+        folder.mkdir(parents=True, exist_ok=True)
+        saved, paths = {}, {}
 
-        def build(order: int) -> SkyFootprint:
-            record = dict(footprint.metadata)
-            if record.get("shape") == "circle" or any(
-                key in record for key in ("radius_deg", "error_radius_deg", "error_radius", "radius")
-            ):
-                ra_value = record.get("ra_deg", record.get("ra"))
-                dec_value = record.get("dec_deg", record.get("dec"))
-                radius_value = record.get(
-                    "radius_deg",
-                    record.get("error_radius_deg", record.get("error_radius", record.get("radius", 0.0))),
-                )
-                return footprint_from_circle(
-                    footprint.name,
-                    ra_deg=float(ra_value),
-                    dec_deg=float(dec_value),
-                    radius=float(radius_value),
-                    source=footprint.source,
-                    valid_at=footprint.valid_at.utc.isot if footprint.valid_at is not None else None,
-                    kind=footprint.kind,
-                    max_depth=order,
-                    metadata=record,
-                )
-            ra_value = record.get("ra_deg", record.get("ra"))
-            dec_value = record.get("dec_deg", record.get("dec"))
-            if isinstance(ra_value, list) and isinstance(dec_value, list):
-                return footprint_from_polygon(
-                    footprint.name,
-                    ra_deg=ra_value,
-                    dec_deg=dec_value,
-                    source=footprint.source,
-                    valid_at=footprint.valid_at.utc.isot if footprint.valid_at is not None else None,
-                    kind=footprint.kind,
-                    max_depth=order,
-                    metadata=record,
-                )
-            vertices = record.get("vertices") or record.get("polygon")
-            if vertices and isinstance(vertices, list) and isinstance(vertices[0], (list, tuple)):
-                return footprint_from_polygon(
-                    footprint.name,
-                    ra_deg=[pair[0] for pair in vertices],
-                    dec_deg=[pair[1] for pair in vertices],
-                    source=footprint.source,
-                    valid_at=footprint.valid_at.utc.isot if footprint.valid_at is not None else None,
-                    kind=footprint.kind,
-                    max_depth=order,
-                    metadata=record,
-                )
-            moc = footprint.moc
-            if order < native_order:
-                moc = moc.degrade_to_order(order)
-            return SkyFootprint(footprint.name, moc, kind=footprint.kind)
+        def store(key, moc):
+            if id(moc) not in saved:
+                path = folder / f"{len(saved):02d}_{safe_filename_token(key)}.fits"
+                moc.save(path, format="fits", overwrite=True)
+                saved[id(moc)] = str(path)
+            paths[key] = saved[id(moc)]
+            return str(Path(paths[key]).relative_to(self.workspace))
 
-        integral = refined_probability(
-            self._context.skymap,
-            build,
-            order_start=self.config.moc_order,
-            order_max=self.config.max_moc_order,
-            tolerance=self.config.probability_tolerance,
-        )
-        self._context.moc_refinement[footprint.name] = integral.to_dict()
-        return integral.value
+        if stage == "masks":
+            for key, moc in ctx.masks.items():
+                store(key, moc)
+        rows = []
+        for i, result in enumerate(ctx.coverages):
+            row = result.to_dict()
+            for attr in ("footprint", "geometry_footprint", "state_footprint"):
+                region = getattr(result, attr)
+                if region is not None:
+                    row[attr]["file"] = store(f"{attr}_{i}", region.as_moc())
+            rows.append(row)
+        if stage == "masks":
+            ctx.area_deg2 = areas_deg2(ctx.probabilities, ctx.masks)
+            ctx.provenance["masks"] = {k: str(Path(v).relative_to(self.workspace)) for k, v in paths.items()}
+        return StageResult(outputs={str(i): path for i, path in enumerate(saved.values())},
+                           data=jsonable(dict(coverages=rows, probabilities=ctx.probabilities.copy(),
+                                             warnings=ctx.warnings, localizations=ctx.localizations,
+                                             svom=ctx.provenance.get("svom"),
+                                             ep_plan=ctx.provenance.get("ep_plan"),
+                                             gbm_reused_from=ctx.provenance.get("gbm_reused_from"),
+                                             geometry_reused_from=ctx.provenance.get("geometry_reused_from"),
+                                             area_deg2=ctx.area_deg2,
+                                             moc_refinement=ctx.moc_refinement, masks=ctx.provenance.get("masks", {}))))
+
+    def _hydrate_context(self, context):
+        """Restore snapshots on resume without downloading or recomputing geometry."""
+        ctx = self._context
+        if "load_skymap" in context and ctx.skymap is None and ctx.skymap_path is not None:
+            if "report" in context:
+                ctx.credible_regions = context["report"].data["credible_regions"]
+            else:
+                self._stage_load_skymap()
+        stage = "crossmatch" if "crossmatch" in context else "gbm_coverage"
+        if stage in context and not ctx.coverages:
+            data = context[stage].data
+            if ctx.event.status == "retracted":
+                self._stage_gbm_coverage()
+            else:
+                loaded = {}
+                ctx.coverages = [restore_coverage(row, self.workspace, masks=loaded) for row in data["coverages"]]
+                if data.get("gbm_reused_from"):
+                    ctx.provenance["gbm_reused_from"] = data["gbm_reused_from"]
+                ctx.layers = [c.footprint for c in ctx.coverages[1:]]
+                ctx.probabilities = dict(data["probabilities"])
+                ctx.moc_refinement = dict(data["moc_refinement"])
+                ctx.area_deg2 = dict(data["area_deg2"])
+                ctx.localizations = data["localizations"]
+                ctx.warnings = data["warnings"]
+                if stage == "crossmatch":
+                    if data.get("geometry_reused_from"):
+                        ctx.provenance["geometry_reused_from"] = data["geometry_reused_from"]
+                    ctx.provenance["masks"] = data["masks"]
+                    if data.get("ep_plan") is not None:
+                        ctx.provenance["ep_plan"] = data["ep_plan"]
+                        if self._plan is not None:
+                            ctx.masks["WXT_plan"] = self._plan.as_moc()
+                    else:
+                        ctx.provenance.pop("ep_plan", None)
+                    if ctx.svom is not None:
+                        from mocpy import MOC
+
+                        ctx.provenance["svom"] = data["svom"]
+                        for key in ("ECLAIRs", "ECLAIRs_fov", "ECLAIRs_fully_coded_fov"):
+                            if key in data["masks"]:
+                                ctx.masks[key] = MOC.from_fits(self.workspace / data["masks"][key])
+        for key in ("plot", "report"):
+            if key in context:
+                ctx.output_paths.update(context[key].outputs)
+        if "report" in context:
+            report = context["report"].data
+            ctx.provenance = report["provenance"]
+            ctx.event = replace(ctx.event, notice_source=report["event"].get("notice_source"),
+                                metadata=report["event"]["metadata"])
 
     def _stage_plot(self) -> StageResult:
         assert self._context.event is not None
         if self._context.skymap is None:
             return StageResult(data={"status": "skipped_no_skymap"})
-        when = scalar_time(self.input.at or self._context.event.event_time)
-        credible_layers = [
-            SkyFootprint(f"GW {float(level) * 100:.0f}% credible", moc, kind="credible")
-            for level, moc in sorted(self._context.credible_mocs.items(), key=lambda item: float(item[0]))
-        ]
+        ctx = self._context
+        result = self._result_from_context()
+        overlays = _report_overlays(result, ctx.masks)
         plots = plot_allsky(
-            self._context.skymap,
-            output=self.workspace / "sky_map",
-            event_label=self._context.event.superevent_id,
-            footprints=tuple(credible_layers) + tuple(self._context.layers),
-            coverages=self._context.coverages,
-            title_suffix=f" @ {when.utc.isot}",
+            ctx.skymap, output=self.workspace / "sky_map", formats=self.input.formats,
+            gbm_detectors=self._gbm_detectors, **overlays,
         )
+        from .report import _save_png
+
+        tracks = dict(ctx.svom.tracks) if ctx.svom is not None else {}
+        wxt = [f for f in overlays["footprints"] if f.kind == "wxt_geometry"]
+        if wxt:
+            from jinwu.ep.wxt import plot_wxt_fields
+
+            for n, source in enumerate(dict.fromkeys(f.source for f in wxt), start=1):
+                selected = [f for f in wxt if f.source == source]
+                fig, _ = plot_wxt_fields(selected, skymap=self._context.skymap, event_label=overlays["event_label"])
+                stem = "wxt_pointing" if n == 1 else f"wxt_pointing_{n}"
+                plots[stem + "_png"] = _save_png(fig, self.workspace / stem)
         gbm = next((item for item in self._context.coverages if item.instrument == "GBM"), None)
-        if gbm is not None:
-            plots.update(plot_gbm_diagnostic(self._context.skymap, gbm, output=self.workspace / "gbm_diagnostic", event_label=self._context.event.superevent_id))
+        if gbm is not None and (self.input.instruments is None or "GBM" in self.instruments):
+            plots.update(
+                plot_gbm_diagnostic(
+                    self._context.skymap, gbm, output=self.workspace / "gbm_diagnostic",
+                    event_label=overlays["event_label"], formats=self.input.formats,
+                    footprints=[f for f in overlays["footprints"] if f.kind == "credible"],
+                )
+            )
+            if gbm.status in {"observed", "predicted_30_orbit"}:
+                from jinwu.fermi.gbm import plot_gbm_earth
+
+                fig, _, tracks["GBM"] = plot_gbm_earth(gbm, return_track=True)
+                plots["gbm_earth_png"] = _save_png(fig, self.workspace / "gbm_earth")
+        rows = saa_status(result)
+        if "WXT" in rows:
+            frame = _wxt_frame(result) or {}
+            mkf = frame.get("sources", {}).get("mkf", {}).get("path")
+            if not mkf and ctx.provenance.get("ep", {}).get("status") == "telemetry_only":
+                mkf = ctx.provenance["inputs"]["ep-telemetry/mkf"]["path"]
+            if mkf:
+                from jinwu.ep.attitude import mkf_ground_track
+
+                tracks["WXT"] = mkf_ground_track(mkf, ctx.provenance["display_time_utc"])
+        tracks = {k: v for k, v in tracks.items() if k in rows and len(v)}
+        if tracks:
+            import numpy as np
+
+            path = self.workspace / "ground_tracks.npz"
+            np.savez_compressed(path, **tracks)
+            plots["ground_tracks"] = str(path)
+        if tracks or any(row["reference_utc"] for row in rows.values()):
+            fig, _ = plot_earthmap(result, tracks=tracks)
+            plots["earthmap_png"] = _save_png(fig, self.workspace / "earthmap")
         self._context.output_paths.update(plots)
         return StageResult(outputs=plots, data=plots)
 
@@ -525,118 +852,37 @@ class GWPipeline(InstrumentPipeline[GWPipelineInput, GWRunResult]):
         return GWRunResult(
             self._context.event,
             str(self._context.skymap_path) if self._context.skymap_path else None,
-            self._context.output_paths,
+            dict(self._context.output_paths),
             tuple(self._context.coverages),
             self._context.probabilities,
             warnings=tuple(self._context.warnings),
             provenance=self._context.provenance,
             credible_regions=self._context.credible_regions,
             moc_refinement=self._context.moc_refinement,
+            area_deg2=self._context.area_deg2,
+            localizations=tuple(self._context.localizations),
         )
 
-    def _stage_report(self) -> StageResult:
-        assert self._context.event is not None
-        run_dir = self._run_directory(self._context.event)
-        run_dir.mkdir(parents=True, exist_ok=True)
-        # Plot stages share the manifest workspace.  Snapshot their immutable
-        # artifacts into this source-fingerprinted run directory before the
-        # report points at them, so a later alert cannot overwrite history.
-        for name, value in tuple(self._context.output_paths.items()):
-            source = Path(value)
-            if source.is_file() and source.parent != run_dir:
-                target = run_dir / source.name
-                shutil.copy2(source, target)
-                self._context.output_paths[name] = str(target)
-        json_path = run_dir / "coverage.json"
-        rows = [item.to_dict() for item in self._context.coverages]
-        if rows:
-            table = Table(rows=rows)
-            ecsv_path = run_dir / "coverage.ecsv"
-            table.write(ecsv_path, format="ascii.ecsv", overwrite=True)
-            self._context.output_paths["coverage_ecsv"] = str(ecsv_path)
-        self._context.output_paths["coverage_json"] = str(json_path)
-        report = self._result_from_context()
-        json_path.write_text(json.dumps(report.to_dict(), indent=2, default=str) + "\n", encoding="utf-8")
-        self._archive_run(report)
-        # Include every archived artifact, not only the tabular report: when
-        # the core pipeline hydrates a completed stage it must replace the
-        # temporary plot-workspace paths with immutable run paths as well.
-        return StageResult(outputs=dict(self._context.output_paths), data=report.to_dict())
+    def _stage_report(self):
+        ctx = self._context
+        for item in ctx.provenance["inputs"].values():
+            if "path" in item and sha256_file(item["path"]) != item["sha256"]:
+                raise RuntimeError(f"input changed mid-run: {item['path']}")
+        json_path = self.workspace / "coverage.json"
+        ecsv_path = self.workspace / "coverage.ecsv"
+        ctx.output_paths.update(coverage_ecsv=str(ecsv_path), coverage_json=str(json_path))
+        result = self._result_from_context()
+        ctx.provenance["saa"] = saa_status(result)
+        coverage_table(result).write(ecsv_path, format="ascii.ecsv", overwrite=True)
+        payload = jsonable(result.to_dict())
+        write_json(json_path, payload)
+        return StageResult(outputs=dict(ctx.output_paths), data=payload)
 
-    def _run_directory(self, event: GWEvent) -> Path:
-        """Return the immutable artifact directory for this resolved input set."""
-        provenance = dict(self._context.provenance)
-        # Retrieval time is audit metadata, rather than a scientific input.
-        # Excluding it lets an unchanged alert/map source reuse its archive.
-        provenance.pop("notice_downloaded_at_utc", None)
-        payload = {
-            "event": event.to_dict(),
-            "provenance": provenance,
-            "display_time": self.input.at,
-            "layers": str(self.input.layers) if self.input.layers else None,
-            "gbm_mode": self.input.gbm_mode,
-            "config": self.config,
-        }
-        digest = hashlib.sha256(
-            json.dumps(payload, sort_keys=True, default=str, separators=(",", ":")).encode("utf-8")
-        ).hexdigest()[:16]
-        return self.workspace / event.superevent_id / "runs" / digest
-
-    @staticmethod
-    def _atomic_json(path: Path, payload: Any) -> None:
-        """Atomically replace a small JSON pointer or history file."""
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, delete=False) as handle:
-            json.dump(payload, handle, indent=2, default=str)
-            handle.write("\n")
-            temporary = Path(handle.name)
-        temporary.replace(path)
-
-    def _archive_run(self, report: GWRunResult) -> None:
-        """Keep one history entry per alert version and maintain ``current.json``.
-
-        规范：警报更新保留版本；撤回警报生成撤回状态，不继续把旧图作为
-        当前结果。每次运行的完整结果本身已随 ``coverage.json`` 归档，这里
-        追加一条轻量历史记录；撤回运行会移除 ``current.json`` 指针并写入
-        撤回标记，而历史条目永远保留。
-        """
-        event = report.event
-        entry = {
-            "superevent_id": event.superevent_id,
-            "alert_type": event.alert_type,
-            "status": event.status,
-            "notice_version": event.notice_version,
-            "event_time_utc": event.event_time.utc.isot if event.event_time is not None else None,
-            "coverage_json": report.output_paths.get("coverage_json"),
-            "probabilities": dict(report.probabilities),
-        }
-        event_root = self.workspace / event.superevent_id
-        history_path = event_root / "runs_history.json"
-        try:
-            history = json.loads(history_path.read_text(encoding="utf-8")) if history_path.is_file() else []
-        except (OSError, json.JSONDecodeError):
-            history = []
-        if not isinstance(history, list):
-            history = []
-        # Re-running an identical source fingerprint reuses the same archive
-        # entry instead of duplicating history on resume.
-        if not any(item.get("coverage_json") == entry["coverage_json"] for item in history if isinstance(item, dict)):
-            history.append(entry)
-        self._atomic_json(history_path, history)
-        pointer = event_root / "current.json"
-        if event.status == "retracted":
-            # A retraction must not leave a previous alert looking current.
-            pointer.unlink(missing_ok=True)
-            self._atomic_json(event_root / "RETRACTED.json", entry)
-        else:
-            (event_root / "RETRACTED.json").unlink(missing_ok=True)
-            self._atomic_json(pointer, entry)
-
-    def build_result(self, context: dict[str, StageResult]) -> GWRunResult:
+    def build_result(self, context):
         self._hydrate_context(context)
         return self._result_from_context()
 
 
 def run_gw_pipeline(input_data: GWPipelineInput, *, config: GWConfig | None = None) -> GWRunResult:
-    """Run a report with resume disabled by default for fresh source checks."""
-    return GWPipeline(input_data, config=config).run(resume=False)
+    """Resolve sources and run one event using the supplied execution settings."""
+    return GWPipeline(input_data, config=config).run()

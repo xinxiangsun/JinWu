@@ -29,6 +29,7 @@ def plot_coverage_timeline(
     xmode: Literal["relative", "utc"] = "relative",
     ax: Axes | None = None,
     figsize: tuple[float, float] | None = None,
+    colors: Mapping[str, str] | None = None,
     title: str | None = "Observation coverage",
 ) -> tuple[Figure, Axes]:
     """Draw a timeline with one row per instrument and gaps between windows.
@@ -53,6 +54,8 @@ def plot_coverage_timeline(
     figsize
         Size in inches when creating a figure. The default height follows the
         number of instrument rows, or the active JinWu paper layout.
+    colors
+        Optional instrument-to-color mapping, shared with plot_sky_coverage.
     title
         Heading of a standalone timeline outside paper mode. None omits it.
 
@@ -116,9 +119,9 @@ def plot_coverage_timeline(
     else:
         fig = ax.get_figure()
 
-    for row, ranges in enumerate(rows.values()):
+    for row, (name, ranges) in enumerate(rows.items()):
         if ranges:
-            color = series_style(row)["color"]
+            color = (colors or {}).get(name, series_style(row)["color"])
             ax.broken_barh(ranges, (row - 0.16, 0.32), facecolors=color, edgecolors="none")
     ax.set_yticks(range(len(rows)), labels=list(rows))
     ax.set_ylim(len(rows) - 0.5, -0.5)

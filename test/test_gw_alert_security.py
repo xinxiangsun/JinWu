@@ -16,7 +16,6 @@ import socket
 from urllib.parse import urlparse
 
 import pytest
-
 from jinwu.gw.alert import _event_from_notice, _validate_http_url
 from jinwu.gw.gracedb import GraceDBClient
 from jinwu.gw.models import scalar_time
@@ -58,7 +57,7 @@ def test_validate_http_url_accepts_public_host(monkeypatch):
 def test_validate_http_url_rejects_non_public_addresses(monkeypatch, address):
     _fake_resolution(monkeypatch, address)
     with pytest.raises(ValueError, match="non-public"):
-        _validate_http_url(f"https://internal.example.test/sky.fits")
+        _validate_http_url("https://internal.example.test/sky.fits")
 
 
 def test_validate_http_url_rejects_non_http_scheme():
@@ -142,3 +141,138 @@ def test_optional_gwpy_gps_time_interoperates_with_jinwu_time():
     gwpy_time = pytest.importorskip("gwpy.time")
     gps = gwpy_time.to_gps("2024-01-01T00:00:00Z")
     assert scalar_time(gps).to_value("ligo") == pytest.approx(float(gps), abs=1e-6)
+
+
+def test_versioned_gracedb_notices_retry_body_and_reuse_only_verified_bytes(tmp_path):
+    from types import SimpleNamespace
+
+    from urllib3.exceptions import ProtocolError
+
+    sid = "S240101abc"
+    name = sid + "-earlywarning.json"
+    calls = []
+    raw = b'{"superevent_id":"S240101abc","alert_type":"EARLYWARNING","time_created":"2024-01-01T01:00:00Z"}'
+
+    class Stream:
+        @property
+        def data(self):
+            if len(calls) == 1:
+                raise ProtocolError("interrupted")
+            return raw
+
+    def files(event_id, filename=None):
+        assert event_id == sid
+        if not filename:
+            return SimpleNamespace(json=lambda: {name: "alias", name + ",0": "original"})
+        calls.append(filename)
+        return Stream()
+
+    client = GraceDBClient(backend=SimpleNamespace(files=files))
+    for _ in range(2):
+        notices = client.notices(sid, versions_only=True, cache=tmp_path)
+        assert len(notices) == 1 and notices[0].content == raw
+    assert calls == [name + ",0", name + ",0"]
+    next(tmp_path.iterdir()).write_bytes(b"incomplete")
+    assert client.notices(sid, versions_only=True, cache=tmp_path)[0].content == raw
+    assert len(calls) == 3
+
+
+def test_checked_transport_validates_redirects_even_in_official_client(monkeypatch):
+    import requests
+    from jinwu.gw.alert import fetch_http_bytes
+
+    calls = []
+
+    def resolve(host, *args, **kwargs):
+        ip = "93.184.216.34" if host == "gracedb.ligo.org" else "127.0.0.1"
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))]
+
+    def send(self, request, **options):
+        assert options["timeout"] == 30 and options["allow_redirects"] is False
+        calls.append(request.url)
+        response = requests.Response()
+        response.url = request.url
+        response.status_code = 302
+        response._content = b""
+        response._content_consumed = True
+        response.headers["Location"] = "/other" if request.url.endswith("/start") else "https://localhost/a"
+        return response
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(requests.Session, "send", send)
+    url = "https://gracedb.ligo.org/start"
+    with pytest.raises(ValueError, match="non-public"):
+        fetch_http_bytes(url)
+    with pytest.raises(ValueError, match="non-public"):
+        GraceDBClient()._backend.get(url)
+    assert calls == [url, "https://gracedb.ligo.org/other"] * 2
+
+
+def test_proxy_opt_in_is_explicit_and_not_for_literal_addresses(monkeypatch):
+    _fake_resolution(monkeypatch, "198.18.0.1")
+    monkeypatch.setenv("JINWU_GW_ALLOW_PROXY_DNS", "1")
+    with pytest.raises(ValueError, match="non-public"):
+        _validate_http_url("https://example.org")
+    _validate_http_url("https://example.org", allow_proxy_dns=True)
+    with pytest.raises(ValueError, match="non-public"):
+        _validate_http_url("https://198.18.0.1", allow_proxy_dns=True)
+
+
+def test_gracedb_pagination_stops_before_unneeded_pages():
+    from types import SimpleNamespace
+
+    from jinwu.gw.gracedb import normalize_superevent_id
+
+    def rows(**kwargs):
+        assert kwargs["max_results"] == 100
+        yield from ({"index": i} for i in range(100))
+        pytest.fail("requested an unnecessary page")
+
+    assert GraceDBClient(backend=SimpleNamespace(superevents=rows)).search()[-1] == {"index": 99}
+
+    def page(n):
+        return SimpleNamespace(json=lambda: {"superevents": [{"index": n}], "links": {"next": n + 1}})
+
+    backend = SimpleNamespace(superevents=lambda **kw: page(0), get=page)
+    assert GraceDBClient(backend=backend).search(max_results=2) == [{"index": 0}, {"index": 1}]
+    assert normalize_superevent_id("https://gracedb.ligo.org/superevents/S251014cn/view/") == "S251014cn"
+    with pytest.raises(ValueError, match="official"):
+        normalize_superevent_id("https://other.example/superevents/S251014cn/view/")
+
+
+def test_http_retry_limit_and_offline_cache(tmp_path, monkeypatch):
+    import json
+    from types import SimpleNamespace
+
+    import requests
+    from jinwu.gw.alert import fetch_http_bytes
+
+    _fake_resolution(monkeypatch, "93.184.216.34")
+    calls = []
+
+    def get(url, **kw):
+        calls.append(url)
+        if len(calls) == 1:
+            raise requests.Timeout()
+        return SimpleNamespace(url=url, status_code=302, headers={"Location": "/next"},
+                               raise_for_status=lambda: None, close=lambda: None)
+
+    with pytest.raises(requests.TooManyRedirects):
+        fetch_http_bytes("https://example.org", session=SimpleNamespace(get=get))
+    assert len(calls) == 7
+    name = "S251014cn-retraction.json,0"
+    raw = json.dumps(dict(superevent_id="S251014cn", event=None, alert_type="RETRACTION",
+                          time_created="2025-10-14T12:00:00Z")).encode()
+
+    def files(sid, filename=None):
+        return SimpleNamespace(json=lambda: {name: "https://example.org/" + name}, content=raw)
+
+    client = GraceDBClient(backend=SimpleNamespace(files=files))
+    assert client.select_notice("S251014cn", cache=tmp_path).content == raw
+    client._backend.files = lambda *a: pytest.fail("attempted offline HTTP")
+    assert client.select_notice("S251014cn", name, cache=tmp_path, offline=True).content == raw
+    with pytest.raises(ValueError, match="pinned"):
+        client.select_notice("S251014cn", cache=tmp_path, offline=True)
+    next(tmp_path.glob("*.json")).write_bytes(b"corrupted")
+    with pytest.raises(FileNotFoundError, match="verified"):
+        client.select_notice("S251014cn", name, cache=tmp_path, offline=True)

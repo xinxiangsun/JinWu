@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import date, datetime, timedelta, timezone
+import re
+from tempfile import TemporaryDirectory
 import logging
 import math
 from pathlib import Path
@@ -13,28 +15,61 @@ import astropy.units as u
 from astropy.time import TimeDelta
 
 from jinwu.time import Time
+from jinwu.utils.provenance import sha256_file as _sha256
 
 from .products import GBMDataManifest, GBMFlareInterval, _as_scalar_time
 
 logger = logging.getLogger(__name__)
 
 
+def _utc_date(when):
+    """Preserve sub-millisecond instants near midnight, including leap seconds."""
+    return date(*(int(n) for n in tuple(when.utc.ymdhms)[:3]))
+
+
 def _poshist_paths_for_day(cache: Path, when: Time) -> list[Path]:
-    day = when.datetime.date()
+    day = _utc_date(when)
     directory = cache / "daily" / f"{day:%Y/%m/%d}" / "current"
-    return sorted(path for path in directory.glob("glg_poshist_all_*.fit*") if _is_valid_fits(path))
+    return sorted(path for path in directory.glob(f"glg_poshist_all_{day:%y%m%d}_v*.fit*")
+                  if path.name.endswith((".fit", ".fits", ".fit.gz")) and _is_valid_fits(path))
 
 
-def _download_poshist_for_day(cache: Path, when: Time, *, verbose: bool = False) -> list[Path]:
-    """Download only the date-level POSHIST product through GDT's finder."""
-    from gdt.missions.fermi.gbm.finders import ContinuousFinder
+def _download_poshist_for_day(cache: Path, when: Time, *, verbose=False, allow_proxy_dns=False):
+    """Resolve the public daily index and atomically cache a complete POSHIST."""
+    import requests
+    from jinwu.utils.http import public_get
+    from jinwu.utils.provenance import write_json
+    from .urls import generate_download_url
 
-    day = Time(when.datetime.date().isoformat(), format="iso", scale="utc")
-    finder = ContinuousFinder(day)
-    directory = cache / "daily" / f"{day.datetime:%Y/%m/%d}" / "current"
+    day = Time(_utc_date(when).isoformat(), scale="utc")
+    url = generate_download_url(day)
+    directory = cache / "daily" / day.strftime("%Y/%m/%d") / "current"
     directory.mkdir(parents=True, exist_ok=True)
-    paths, _ = _fetch_named_files(finder, finder.ls_poshist(), directory, verbose=verbose)
-    return paths
+    with requests.Session() as session:
+        session.trust_env = False
+        session.auth = lambda request: request
+        with public_get(url + "/", get=session.get, allow_proxy_dns=allow_proxy_dns) as listing:
+            pattern = rf'glg_poshist_all_{day.strftime("%y%m%d")}_v[0-9]+\.fit(?:\.gz)?'
+            names = sorted(set(re.findall(pattern, listing.text)), reverse=True)
+        for name in names:
+            path = directory / name
+            if _is_valid_fits(path):
+                return [path]
+            with TemporaryDirectory(dir=directory) as folder:
+                candidate = Path(folder) / name
+                with public_get(f"{url}/{name}", get=session.get, timeout=60.,
+                                allow_proxy_dns=allow_proxy_dns) as response:
+                    candidate.write_bytes(response.content)
+                if _is_valid_fits(candidate):
+                    candidate.replace(path)
+                    write_json(path.with_suffix(".source.json"), {
+                        "url": response.url, "sha256": _sha256(path),
+                        "downloaded_at_utc": datetime.now(timezone.utc).isoformat(),
+                    })
+                    if verbose:
+                        print(f"GBM POSHIST: {path}")
+                    return [path]
+    return []
 
 
 def fetch_gbm_continuous_products(
@@ -45,6 +80,7 @@ def fetch_gbm_continuous_products(
     products: Sequence[Literal["poshist", "tte", "cspec"]] = ("poshist",),
     context_s: float = 0.0,
     verbose: bool = False,
+    allow_proxy_dns: bool = False,
 ) -> GBMDataManifest:
     """Fetch only continuous GBM products covering an interval.
 
@@ -54,7 +90,7 @@ def fetch_gbm_continuous_products(
     """
     return fetch_gbm_products_for_interval(
         interval.start, interval.stop, destination=destination, detectors=detectors,
-        products=products, context=context_s * u.s, verbose=verbose,
+        products=products, context=context_s * u.s, verbose=verbose, allow_proxy_dns=allow_proxy_dns,
     )
 
 
@@ -67,6 +103,7 @@ def fetch_gbm_products_for_interval(
     products: Sequence[Literal["poshist", "tte", "cspec"]] = ("poshist",),
     context: u.Quantity = 0 * u.s,
     verbose: bool = False,
+    allow_proxy_dns: bool = False,
 ) -> GBMDataManifest:
     """Download continuous GBM products without requiring a sky position.
 
@@ -97,16 +134,16 @@ def fetch_gbm_products_for_interval(
     tte_paths: list[Path] = []
     cspec_paths: list[Path] = []
     for day in _utc_days(start, stop):
-        finder = ContinuousFinder(day)
         day_dir = root / "daily" / day.datetime.strftime("%Y/%m/%d") / "current"
         day_dir.mkdir(parents=True, exist_ok=True)
         if "poshist" in requested:
-            paths, was_downloaded = _fetch_named_files(
-                finder, finder.ls_poshist(), day_dir, verbose=verbose
-            )
+            cached = _poshist_paths_for_day(root, day)
+            paths = _download_poshist_for_day(root, day, verbose=verbose, allow_proxy_dns=allow_proxy_dns)
+            for path in paths:
+                (reused if path in cached else downloaded).append(path)
             poshist_paths.extend(paths)
-            (downloaded if was_downloaded else reused).extend(paths)
         if "cspec" in requested:
+            finder = ContinuousFinder(day)
             names = _filter_detector_filenames(finder.ls_cspec(), detector_names)
             paths, was_downloaded = _fetch_named_files(finder, names, day_dir, verbose=verbose)
             cspec_paths.extend(paths)

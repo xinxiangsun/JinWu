@@ -9,7 +9,7 @@ import subprocess
 import tomllib
 
 from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
+from packaging.specifiers import SpecifierSet
 import pytest
 
 
@@ -95,14 +95,23 @@ def test_publish_wheel_gate_includes_swift_contract_tests():
     assert "packages/jinwu-swift/tests" in script
 
 
-def test_gw_declares_map_plot_dependencies_without_ligo_skymap():
+def test_gw_requires_ligo_skymap_and_shared_sky_dependencies():
     core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
     project = tomllib.loads((ROOT / "packages/jinwu-gw/pyproject.toml").read_text())["project"]
-    # conda-pypi indexes ligo.skymap as ligo-skymap, which conda-forge cannot resolve.
-    names = {canonicalize_name(Requirement(spec).name) for spec in project["dependencies"]}
-    assert "ligo-skymap" not in names
-    assert {"astropy-healpix", "mocpy", "networkx"} <= names
-    assert "0.5.6" not in Requirement(core["optional-dependencies"]["gw"][0]).specifier
+    deps = {r.name: r for r in map(Requirement, project["dependencies"])}
+    # Rattler indexes the conda-forge distribution using the dotted spelling.
+    assert "2.5.4" in deps["ligo.skymap"].specifier
+    assert "2.5.3" not in deps["ligo.skymap"].specifier
+    assert deps["numpy"].specifier == SpecifierSet(">=2")
+    assert deps["jinwu"].extras == {"sky"}
+    extras = project["optional-dependencies"]
+    assert Requirement(extras["svom"][0]).extras == {"svom"}
+    assert Requirement(extras["ep"][0]).extras == {"archive"}
+    sky = core["optional-dependencies"]["sky"]
+    assert {"astropy-healpix", "mocpy", "networkx", "healpy"} <= {Requirement(s).name for s in sky}
+    for key in ("jinwu", "jinwu-fermi"):
+        assert "0.5.7" not in deps[key].specifier
+    assert "0.5.7" not in Requirement(core["optional-dependencies"]["gw"][0]).specifier
 
 
 def test_conda_extra_keeps_the_all_plugins_without_native_rust():
@@ -119,6 +128,8 @@ def test_fermi_allows_the_gdt_pair_for_scipy_1_16_1():
     deps = {r.name: r.specifier for r in map(Requirement, project["dependencies"])}
     assert "2.1.0" in deps["astro-gdt"]
     assert "2.1.1" in deps["astro-gdt-fermi"]
+    assert "2.2.2" not in deps["astro-gdt"] and "2.2.3" in deps["astro-gdt"]
+    assert "2.2.2" in deps["astro-gdt-fermi"]
     # Earlier releases lack ContinuousFinder and TriggerFinder.
     assert "2.1.0" not in deps["astro-gdt-fermi"]
 

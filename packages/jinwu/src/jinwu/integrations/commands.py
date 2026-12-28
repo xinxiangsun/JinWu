@@ -37,11 +37,9 @@ def _candidate_headas_dirs() -> list[_Path]:
     if conda_prefix:
         candidates.append(_Path(conda_prefix) / "heasoft")
     # Fallback: check common conda environments for a 'hea' HEASoft install
-    for _home_base in (_Path.home(), _Path("/home/xinxiang")):
-        _hea_candidate = _home_base / "miniconda3" / "envs" / "hea" / "heasoft"
-        if (_hea_candidate / "bin").exists():
-            candidates.append(_hea_candidate)
-            break
+    candidate = _Path.home() / "miniconda3" / "envs" / "hea" / "heasoft"
+    if (candidate / "bin").exists():
+        candidates.append(candidate)
     return candidates
 
 

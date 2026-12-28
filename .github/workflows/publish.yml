@@ -159,7 +159,7 @@ jobs:
           PYTHON
       - name: Install wheels into a clean environment
         run: |
-          wheel-env/bin/python -m pip install -q dist/*.whl pytest
+          wheel-env/bin/python -m pip install -q dist/*.whl 'jinwu-gw[svom]' pytest
           wheel-env/bin/python -m pip check
       - name: Reject installing the new EP wheel with the old core
         run: |
@@ -189,7 +189,9 @@ jobs:
           import jinwu.swift.bat.survey
           import jinwu.swift.grb.pipeline
           import jinwu.fermi
-          import jinwu.gw
+          from jinwu.gw import GW, GWPipeline
+          import sgp4.api
+          import ligo.skymap.plot
           import jinwu.gecam
           from jinwu.coordination import plot_coverage_timeline
 
@@ -210,7 +212,7 @@ jobs:
       - name: Run offline gate tests against installed wheels
         run: |
           wheel-env/bin/python -m pytest \
-            test/test_quickstart_examples.py test/test_stage_code_deps.py test/test_gr.py packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests packages/jinwu-coordination/tests \
+            test/test_quickstart_examples.py test/test_stage_code_deps.py test/test_gr.py test/test_gw*.py test/test_gbm_poshist_predict.py packages/jinwu-ep/tests packages/jinwu-swift/tests packages/jinwu-gecam/tests packages/jinwu-coordination/tests \
             -p no:cacheprovider -m 'not network and not heasoft and not real_data' -ra
 
   # ── Publish + Release ──────────────────────────────

@@ -10,7 +10,7 @@ from getpass import getuser
 from pathlib import Path
 from typing import Any
 
-from eptools import HostProfile
+from eptools import EPPipelineClient, HostProfile
 from eptools.client import DEFAULT_REMOTE_JOB_ROOTS, _validate_remote_roots
 from eptools.transport import SSHTransport
 
@@ -103,7 +103,8 @@ def _read_settings(config):
     roots = _validate_remote_roots("remote_job_roots", DEFAULT_REMOTE_JOB_ROOTS | roots)
 
     hosts = {}
-    for pipeline, default in zip(PIPELINES, ("epserver", "server")):
+    defaults = EPPipelineClient().hosts
+    for pipeline in PIPELINES:
         fields = overrides.get(pipeline, {})
         if isinstance(fields, str):
             fields = {"alias": fields}
@@ -118,7 +119,7 @@ def _read_settings(config):
         if "key_filename" in fields:
             base = path.parent if path is not None else Path.cwd()
             fields["key_filename"] = str((base / Path(fields["key_filename"]).expanduser()).resolve())
-        fields.setdefault("alias", os.environ.get(f"EPTAT_{pipeline.upper()}_HOST", default))
+        fields.setdefault("alias", os.environ.get(f"EPTAT_{pipeline.upper()}_HOST", defaults[pipeline].alias))
         hosts[pipeline] = HostProfile(**fields)
     return hosts, roots
 

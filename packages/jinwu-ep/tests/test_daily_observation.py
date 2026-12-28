@@ -42,7 +42,7 @@ def wxt_job(monkeypatch):
             nonlocal submitted
             assert isinstance(request, WXTSource)
             submitted = request.to_dict()
-            assert submitted["observations"][0]["obs_id"] == "01709322835"
+            assert submitted["observations"][0]["obs_id"] == "00000000001"
             assert submitted["observations"][0]["cmos_id"] == "1"
             calls["submit"] += 1
             if phase.disconnect:
@@ -62,8 +62,8 @@ def wxt_job(monkeypatch):
 def _connect(output, *, submit=False, job_id=None, **options):
     return daily_remote.observation_job(
         {"observation": {}},
-        {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0, "trigger_time_utc": "2026-11-22T08:59:00"},
-        output, "wxt", ("01709322835",), {"01709322835": "CMOS1"},
+        {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0, "trigger_time_utc": "2025-01-01T00:00:00"},
+        output, "wxt", ("00000000001",), {"00000000001": "CMOS1"},
         job_id=job_id, submit_missing=submit, wait=False, ssh_password=False,
         **options,
     )
@@ -77,7 +77,7 @@ def test_review_and_completion_reattach_to_one_job(tmp_path, wxt_job):
     phase.state = "completed"
     downloaded, status, declared = _connect(tmp_path, submit=True)
     assert status is None
-    assert declared == ("01709322835",)
+    assert declared == ("00000000001",)
     assert downloaded.is_dir()
 
     # Completed products are reused offline even if submission is still opted in.
@@ -95,6 +95,14 @@ def test_disconnected_launch_requires_explicit_job_id(tmp_path, wxt_job):
     phase.state = "completed"
     assert _connect(tmp_path, job_id=job_id)[0].is_dir()
     assert calls["submit"] == 1
+
+
+def test_remote_config_uses_upstream_defaults_without_connecting(monkeypatch):
+    from jinwu.ep import RemoteConfig
+
+    for key in ("EPTAT_WXT_HOST", "EPTAT_FXT_HOST"):
+        monkeypatch.delenv(key, raising=False)
+    assert RemoteConfig.load().hosts == EPPipelineClient().hosts
 
 
 def test_remote_profile_reconnects_and_downloads_with_eptools(tmp_path, monkeypatch):
@@ -121,8 +129,8 @@ def test_remote_profile_reconnects_and_downloads_with_eptools(tmp_path, monkeypa
     assert profile_config == RemoteConfig.load(config_path)
 
     source = EPPipelineClient.parameters(
-        "wxt", name="Target", ra=1.0, dec=2.0, t0="2026-11-22T08:59:00",
-        obs_id="01709322835", cmos_id="1",
+        "wxt", name="Target", ra=1.0, dec=2.0, t0="2025-01-01T00:00:00",
+        obs_id="00000000001", cmos_id="1",
     )
     request = json.dumps({"job_id": job_id, "pipeline": "wxt", "source": source.to_dict()}).encode()
     relative = "artifacts/provenance/request.json"
@@ -168,8 +176,8 @@ def test_remote_profile_reconnects_and_downloads_with_eptools(tmp_path, monkeypa
     monkeypatch.setattr(EPPipelineClient, "_transport", transport)
     output = tmp_path / "observation"
     running = observe(
-        "01709322835", instrument="wxt", ra_deg=1, dec_deg=2, cmos=1, name="Target",
-        trigger_time_utc="2026-11-22T08:59:00", output=output, job_id=job_id,
+        "00000000001", instrument="wxt", ra_deg=1, dec_deg=2, cmos=1, name="Target",
+        trigger_time_utc="2025-01-01T00:00:00", output=output, job_id=job_id,
         cloud=True, wait=False, remote_config=profile_config,
     )
     assert running["pending"][0]["state"] == "running"
@@ -187,7 +195,7 @@ def test_remote_profile_reconnects_and_downloads_with_eptools(tmp_path, monkeypa
 
     phase = "completed"
     destination, status, declared = _connect(output, remote_config=config_path)
-    assert (status, declared) == (None, ("01709322835",))
+    assert (status, declared) == (None, ("00000000001",))
     assert (destination / relative).read_bytes() == request
     assert main(["download", "wxt", job_id, "--remote-config", str(config_path), "--output", str(destination)]) == 0
     assert calls == {"transport": 7, "download": 1}
@@ -212,7 +220,7 @@ def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
     archive.mkdir()
     remote_config = tmp_path / "unused-connection.json"
     api = observe(
-        "01709322835", instrument="wxt", ra_deg=1, dec_deg=2, cmos=1,
+        "00000000001", instrument="wxt", ra_deg=1, dec_deg=2, cmos=1,
         data_root=archive, output=tmp_path / "api", spectral_models="powerlaw_fixed_gal", cloud=False,
         lightcurve_model="broken_powerlaw", observable="flux", remote_config=remote_config,
     )
@@ -222,7 +230,7 @@ def test_observe_and_cli_share_analysis_request(tmp_path, capsys):
     assert json.loads((tmp_path / "api" / "observation_result.json").read_text()) == api
 
     code = main([
-        "observe", "--instrument", "wxt", "--obsid", "01709322835", "--ra", "1", "--dec", "2",
+        "observe", "--instrument", "wxt", "--obsid", "00000000001", "--ra", "1", "--dec", "2",
         "--cmos", "1", "--data-root", str(archive), "--output", str(tmp_path / "cli"),
         "--spectral-model", "powerlaw_fixed_gal", "--lightcurve-model", "broken_powerlaw",
         "--observable", "flux", "--no-cloud", "--remote-config", str(remote_config),
@@ -241,7 +249,7 @@ def test_tapipeline_accepts_named_target_settings(tmp_path):
 
     root = tmp_path / "empty-archive"
     root.mkdir()
-    obsid = "01709322835"
+    obsid = "00000000001"
     pipeline = TApipeline.for_target(
         name="EPexample", ra_deg=1.0, dec_deg=2.0, output=tmp_path / "analysis",
         wxt_obsids=obsid, fxt_obsids=(obsid,), wxt_cmos=1, data_root=root,
@@ -283,7 +291,7 @@ def test_named_analysis_resumes_through_event_file_with_configured_output(tmp_pa
     inputs = tmp_path / "inputs"
     inputs.mkdir()
     output = tmp_path / "output"
-    obsid = "01709322835"
+    obsid = "00000000001"
     pipeline = TApipeline.for_target(
         name="EPexample", ra_deg=1, dec_deg=2, output=output, data_root=inputs,
         wxt_obsids=obsid, lightcurve_model="powerlaw",
@@ -359,10 +367,10 @@ def test_tapipeline_submits_and_attaches_to_the_same_job(tmp_path, wxt_job):
     phase, calls, job_id = wxt_job
     config = {
         "target": {"name": "Target", "ra_deg": 1.0, "dec_deg": 2.0,
-                   "trigger_time_utc": "2026-11-22T08:59:00"},
+                   "trigger_time_utc": "2025-01-01T00:00:00"},
         "observation": {
-            "wxt_obsids": ["01709322835"],
-            "wxt_cmos": {"01709322835": 1},
+            "wxt_obsids": ["00000000001"],
+            "wxt_cmos": {"00000000001": 1},
             "cloud": True,
         },
     }
@@ -398,10 +406,10 @@ def test_remote_dry_run_builds_upstream_request(tmp_path, monkeypatch, capsys, p
 name = "Target"
 ra_deg = 1.0
 dec_deg = 2.0
-trigger_time_utc = "2026-11-22T08:59:00"
+trigger_time_utc = "2025-01-01T00:00:00"
 
 [remote.wxt]
-obs_id = "01709322835"
+obs_id = "00000000001"
 cmos_id = "1"
 
 [remote.wxt.options]
@@ -424,9 +432,9 @@ review_pileup = "always"
     assert request["source"]["name"] == "Target"
     assert request["source"]["ra"] == 1.0
     assert request["source"]["dec"] == 2.0
-    assert request["source"]["t0"] == "2026-11-22T08:59:00"
+    assert request["source"]["t0"] == "2025-01-01T00:00:00"
     if pipeline == "wxt":
-        assert request["source"]["observations"][0]["obs_id"] == "01709322835"
+        assert request["source"]["observations"][0]["obs_id"] == "00000000001"
         assert request["submit_kwargs"] == {"review_regions": True}
     else:
         assert request["submit_kwargs"] == {"review_pileup": "always"}
@@ -441,12 +449,12 @@ def test_cli_cloud_overrides_config_and_preserves_recorded_job(tmp_path, wxt_job
 name = "Target"
 ra_deg = 1.0
 dec_deg = 2.0
-trigger_time_utc = "2026-11-22T08:59:00"
+trigger_time_utc = "2025-01-01T00:00:00"
 output = "results"
 
 [observation]
-wxt_obsids = ["01709322835"]
-wxt_cmos = {"01709322835" = 1}
+wxt_obsids = ["00000000001"]
+wxt_cmos = {"00000000001" = 1}
 cloud = false
 """)
     connection = tmp_path / "connection.json"
@@ -473,7 +481,7 @@ def test_standard_entry_and_ta_have_distinct_default_products(tmp_path):
 
     archive = tmp_path / "empty-archive"
     archive.mkdir()
-    target = dict(name="EPtest", ra_deg=1, dec_deg=2, data_root=archive, wxt_obsids="01709322835")
+    target = dict(name="EPtest", ra_deg=1, dec_deg=2, data_root=archive, wxt_obsids="00000000001")
     standards = EPPipeline.for_target(**target, output=tmp_path / "standard").run()
     assert standards.status == "waiting_for_input"
     saved = json.loads(standards.report.read_text())

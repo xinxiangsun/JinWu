@@ -129,7 +129,7 @@ GBM 原生流程见 :doc:`fermi_gbm`，保留上游分组的成品谱见 :doc:`g
 
 ``fit`` 的 ``emin`` 和 ``emax``、逐谱 ``energy_ranges``，以及
 ``run_bxa_pipeline`` 的同名 ``backend_kwargs`` 都在分组前解析。
-逐谱映射与全局上下限互斥，键与拟合输出一致，例如 ``"06800001128:FXTA"``。
+逐谱映射与全局上下限互斥，键与拟合输出一致，例如 ``"00000000002:FXTA"``。
 ``flux_band_keV`` 单独指定观测者系通量积分范围。
 对 JinWu 已按能段分组的谱，MLE 和 BXA 修改拟合能段后会从原始 PHA
 重新准备独立的 ``regrouped-*`` 目录，保留显式指定的原始道限制。

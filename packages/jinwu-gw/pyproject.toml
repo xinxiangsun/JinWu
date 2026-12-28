@@ -4,23 +4,25 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-gw"
-version = "0.5.9"
+version = "0.6.0"
 description = "Gravitational-wave sky localization and high-energy coverage plots for jinwu."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.5.5,<0.6",
-    "jinwu-fermi>=0.5.0,<0.6",
-    "numpy>=1.23.5",
-    "astropy>=5.3.4",
+    "jinwu[sky]>=0.6.0,<0.7",
+    "jinwu-fermi>=0.6.0,<0.7",
+    "jinwu-coordination>=0.6.0,<0.7",
+    "numpy>=2",
+    "astropy>=6.1",
+    # NumPy 2-compatible HEALPix and HDF5 extensions for the GW stack.
+    "astropy-healpix>=1.0.3",
+    "h5py>=3.11",
     "matplotlib>=3.7",
     "requests>=2.25",
-    "astropy-healpix>=1.0.3",
-    "mocpy>=0.17.1",
-    "networkx>=2.5",  # MOC.get_boundaries() in the coverage plots
-    "healpy>=1.16",
-    "ligo-gracedb>=2.13.2",
+    "ligo-gracedb>=2.11",
+    # 2.5.4 handles removal of _add_newdoc_ufunc in NumPy 2.5.
+    "ligo.skymap>=2.5.4",
 ]
 keywords = ["astrophysics", "gravitational waves", "sky map", "GBM", "Einstein Probe"]
 classifiers = [
@@ -29,6 +31,17 @@ classifiers = [
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
     "Intended Audience :: Science/Research",
+]
+
+[project.optional-dependencies]
+ep = ["jinwu-ep[archive]>=0.6.0,<0.7"]
+svom = ["jinwu-coordination[svom]>=0.6.0,<0.7"]
+# ligo.skymap supplies the LAL bindings (split packages on conda-forge).
+strain = ["gwpy>=3.0.14", "bilby>=2.5", "corner>=2.2.1"]
+followup = [
+    "jinwu-fermi[search]>=0.6.0,<0.7",
+    "gwosc>=0.8",
+    "gwpy>=3.0.14",
 ]
 
 [project.scripts]

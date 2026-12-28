@@ -5,6 +5,43 @@ GECAMTools 接口与流程
 输入/输出指纹与 ``run(until=..., resume=...)``。当前从源码安装；
 GECAMTools ≥ 20240514 从官方发布页另装，不在导入插件时强制加载。
 
+查看警报时刻的 GRD 指向和地球遮挡
+------------------------------------
+
+有 GECAM-B 的 ``posatt`` 文件时可以先检查几何，不需要事件文件。
+以下用 `GRB 210511B 的 GECAM 触发时刻 <https://gcn.nasa.gov/circulars/29990>`_ 演示。
+绘图另装 ``jinwu-coordination``，只读方向和遮挡时无需安装它。
+
+.. code-block:: python
+
+   from jinwu.gecam import read_gecam_b_geometry
+   from jinwu.coordination import plot_sky_coverage
+   from jinwu.localization import Localization
+
+   t0 = "2021-05-11T11:26:40.600"
+   directions, earth = read_gecam_b_geometry("gb_posatt_tn210511_112749_v00.fits", t0)
+   print(earth.valid_at.utc.isot, earth.metadata)
+   fig, ax = plot_sky_coverage(
+       localizations=[Localization(f"GRD {i} axis", directions[i]) for i in (17, 18, 25)],
+       footprints=[earth], at=t0,
+   )
+   fig.savefig("gecam_b.png", dpi=200)
+
+``directions`` 以 GRD 编号 1 至 25 为键，值为赤道系指向。
+采用同一条记录的 Q1–Q4 和以米为单位的 J2000 位置，按 GECAMTools 计算探测器方向和地球角半径。
+查询时间必须在文件范围内，默认只接受相差不超过 1 秒的最近样本。
+``earth.valid_at`` 是实际采样时刻，``sample_offset_s`` 为采样时刻减查询时刻。
+``time_quality`` 保留原始标志。地球圆盘标为 ``occultation``，不会进入实测曝光并集。
+这些方向和轮廓不能给出有效面积、SAA 状态或当时的有效曝光。
+
+查找姿态可从 `公开连续数据 <https://gecam.ihep.ac.cn/dailydatadownload.jhtml>`_ 选择 ``posatt``。
+`视场查看器 <https://gecam.ihep.ac.cn/scck.jhtml>`_ 供人工对照，预览图不能直接用于概率积分。
+没有覆盖 T₀ 的记录时，保留覆盖未知。精确符合分析还要检查
+`GECAM-B 授时公告 <https://gecam.ihep.ac.cn/datadownload.jhtml>`_。
+
+光变和能谱处理
+--------------
+
 .. code-block:: python
 
    import astropy.units as u

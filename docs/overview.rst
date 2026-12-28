@@ -35,6 +35,12 @@
    * - 观测流程
      - WXT pointing、Swift GRB、BAT survey、GBM continuous、targeted search、Haar MVT、GW coverage
      - :doc:`pipelines`
+   * - GW 接警与跟踪
+     - LVK 公告、GBM 30 轨回推与实测复核、目录匹配和条件约束
+     - :doc:`usage/gw_coverage`
+   * - 多仪器协同
+     - 全天覆盖、局部 WCS、GTI 时间轴、固定指向覆盖并集与指向规划
+     - :doc:`usage/visualization`
    * - 绘图与产物
      - 多仪器叠加、panel、光变/谱图、统一样式、JSON/NPZ 与报告辅助
      - :doc:`usage/visualization`

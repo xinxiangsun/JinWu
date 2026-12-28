@@ -11,25 +11,29 @@ geometry snapshot used by both the legacy GBM entry points and ``jinwu.gw``.
 Earth-blocking geometry mirrors GDT's ``SpacecraftFrame.location_visible``
 (``gdt/core/coords/spacecraft/frame.py``): a direction is visible when its
 separation from the geocenter exceeds the Earth angular radius
-``arcsin(R_earth / (R_earth + altitude))``.  Keeping the same formula here
-guarantees that MOC-based region integrals and pixel-wise ``location_visible``
-queries agree at the same instant.
+``arcsin(R_earth / (R_earth + altitude))``.  The ICRS cap is a direction-only approximation.
+Finite HEALPix boundaries and differential aberration can affect pixels at
+the limb. The coverage report also records GDT pixel-center integrals.
 """
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-import warnings
 
 import astropy.units as u
 import numpy as np
-from astropy.coordinates import CartesianRepresentation, SkyCoord
-
+from astropy.coordinates import (
+    CartesianRepresentation,
+    SkyCoord,
+    UnitSphericalRepresentation,
+)
 from jinwu.time import Time
 
 from .archive import _download_poshist_for_day, _poshist_paths_for_day
+from .coverage import _poshist_sample
 from .products import _as_scalar_time
 
 __all__ = [
@@ -48,6 +52,7 @@ def fetch_poshist_for_time(
     *,
     download: bool = True,
     verbose: bool = False,
+    allow_proxy_dns: bool = False,
 ) -> Path:
     """Return a POSHIST file covering the UTC day that contains ``utc``.
 
@@ -57,15 +62,6 @@ def fetch_poshist_for_time(
     """
     when = _as_scalar_time(utc)
     cache_path = Path(cache).expanduser().resolve()
-    if not cache_path.is_dir():
-        if not download:
-            raise FileNotFoundError(
-                f"no POSHIST cached for {when.utc.isot} under {cache_path}; "
-                "pass download=True to fetch it"
-            )
-        cache_path.mkdir(parents=True, exist_ok=True)
-    else:
-        cache_path.mkdir(parents=True, exist_ok=True)
     paths = _poshist_paths_for_day(cache_path, when)
     if not paths:
         if not download:
@@ -73,7 +69,7 @@ def fetch_poshist_for_time(
                 f"no POSHIST cached for {when.utc.isot} under {cache_path}; "
                 "pass download=True to fetch it"
             )
-        paths = _download_poshist_for_day(cache_path, when, verbose=verbose)
+        paths = _download_poshist_for_day(cache_path, when, verbose=verbose, allow_proxy_dns=allow_proxy_dns)
     if not paths:
         raise FileNotFoundError(f"no POSHIST product available for {when.utc.isot}")
     # Keep the newest reprocessed product when several versions are cached for
@@ -87,8 +83,7 @@ class GBMGeometryState:
 
     Positions are geocentric inertial (POSHIST ``POS_*``, metres); the
     Earth angular radius follows GDT's ``SpacecraftFrame.earth_angular_radius``
-    so region integrals built from this state reproduce
-    ``SpacecraftFrame.location_visible`` exactly at this instant.
+    and the ICRS nadir tracks the GCRS spacecraft-to-geocentre direction.
     """
 
     time: Time
@@ -214,50 +209,28 @@ def _read_gbm_geometry_from_history(
     samples = frame.obstime
     met = float(when.to_value("fermi"))
     sample_met = np.asarray(samples.to_value("fermi"), dtype=float)
-    if sample_met.size == 0:
-        raise ValueError("POSHIST contains no time samples")
-    sample_min = float(sample_met.min())
-    sample_max = float(sample_met.max())
-    if met < sample_min or met > sample_max:
-        raise ValueError(
-            f"requested time {when.utc.isot} lies outside POSHIST validity "
-            f"({samples[np.argmin(sample_met)].utc.isot} .. "
-            f"{samples[np.argmax(sample_met)].utc.isot}); extrapolation is not allowed"
-        )
-    gap = u.Quantity(max_interpolation_gap, u.s).to(u.s)
-    if not np.isfinite(gap.value) or gap <= 0 * u.s:
-        raise ValueError("max_interpolation_gap must be a finite positive duration")
-    nearest_gap = float(np.min(np.abs(sample_met - met))) * u.s
-    if nearest_gap > gap:
-        raise ValueError(
-            f"requested time {when.utc.isot} is {nearest_gap.to_value(u.s):.3f} s from the "
-            f"nearest POSHIST sample, exceeding max_interpolation_gap={gap.to_value(u.s):.3f} s"
-        )
+    nearest = _poshist_sample(sample_met, met, max_interpolation_gap)
     # ``SpacecraftFrame.at`` interpolates inside the recorded interval.  Do
     # not clamp an out-of-range request to an endpoint: that would turn a
     # missing attitude sample into an unannounced extrapolation.
     attitude_time = Time(met, format="fermi")
-    state_frame = frame.at(attitude_time) if sample_met.size > 1 else frame
+    if abs(met - sample_met[nearest]) <= max(1.e-9, 2 * abs(np.spacing(met))):
+        state_frame = frame[nearest]
+    else:
+        state_frame = frame.at(attitude_time)
 
     position = state_frame.obsgeoloc
     if not isinstance(position, CartesianRepresentation):
         position = CartesianRepresentation(position)
     radius = float(position.norm().to_value(u.m))
     xyz = tuple(float(value) for value in position.xyz.to_value(u.m))
-    with warnings.catch_warnings():
-        warnings.filterwarnings("ignore", message="transforming other coordinates")
-        # Earth occultation is centred on the spacecraft-to-geocentre vector,
-        # not on a body-fixed spacecraft axis.  Attitude quaternions still
-        # determine detector pointings through ``_detector_pointings``.
-        geocenter = SkyCoord(state_frame.geocenter).transform_to("icrs")
-        if not geocenter.isscalar:
-            geocenter = geocenter.reshape(-1)[0]
-        nadir = SkyCoord(geocenter.ra, geocenter.dec, frame="icrs")
-        zenith = SkyCoord((nadir.ra + 180 * u.deg).wrap_at(360 * u.deg), -nadir.dec, frame="icrs")
-    if not nadir.isscalar:
-        nadir = nadir.reshape(-1)[0]
-    if not zenith.isscalar:
-        zenith = zenith.reshape(-1)[0]
+    # GDT stores -obsgeoloc as a finite GCRS position. Transform only its
+    # line of sight: translating that position to the solar-system barycentre
+    # instead would point the mask approximately along Earth's heliocentric radius.
+    geocenter = state_frame.geocenter
+    direction = geocenter.realize_frame(geocenter.represent_as(UnitSphericalRepresentation))
+    nadir = SkyCoord(direction).icrs.reshape(-1)[0]
+    zenith = SkyCoord(nadir.ra + 180 * u.deg, -nadir.dec, frame="icrs")
     earth_radius_deg = float(state_frame.earth_angular_radius.to_value(u.deg))
     try:
         geodetic = state_frame.earth_location.to_geodetic()
@@ -267,14 +240,11 @@ def _read_gbm_geometry_from_history(
         subpoint_lon = float("nan")
         subpoint_lat = float("nan")
 
-    saa = False
-    good = True
-    if hasattr(history, "get_spacecraft_states"):
-        states = history.get_spacecraft_states()
-        state_met = np.asarray(states.time.to_value("fermi"), dtype=float)
-        index = int(np.argmin(np.abs(state_met - met)))
-        saa = bool(np.asarray(states["saa"])[index])
-        good = bool(np.asarray(states["good"])[index])
+    states = history.get_spacecraft_states()
+    state_met = np.asarray(states.time.to_value("fermi"), dtype=float)
+    index = _poshist_sample(state_met, met, max_interpolation_gap)
+    saa = bool(np.asarray(states["saa"])[index])
+    good = bool(np.asarray(states["good"])[index])
 
     reference = _as_scalar_time(reference_time) if reference_time is not None else None
     return GBMGeometryState(

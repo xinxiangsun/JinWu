@@ -26,7 +26,7 @@ def test_wxt_resume_rechecks_external_regions_and_approval(tmp_path, monkeypatch
     paths = [tmp_path / name for name in ("obs.evt", "obs.exp", "obs.rmf", "obs.arf")]
     for path in paths:
         path.touch()
-    files = wxt.WXTObservationFiles(*paths, "11900560514", "CMOS48", "s1")
+    files = wxt.WXTObservationFiles(*paths, "00000000001", "CMOS48", "s1")
     monkeypatch.setattr(wxt, "discover_wxt_files", lambda *a, **kw: files)
     source, background = tmp_path / "src.reg", tmp_path / "bkg.reg"
     source.write_text("physical\ncircle(10,10,67)\n")
@@ -312,7 +312,7 @@ def test_wxt_fit_fingerprints_grouping_and_fit_option_code(tmp_path, monkeypatch
 
 
 def _catalog(tmp_path):
-    obsid = "11900560514"
+    obsid = "00000000001"
     manifest = Manifest(tmp_path, "EP", "WXT", "test", obsid=obsid, detector="CMOS48")
 
     def product(role, name, source_id=None):
@@ -341,17 +341,17 @@ def test_wxt_catalog_names_preserve_the_legacy_input_and_serialization(tmp_path)
     catalog = _catalog(tmp_path)
     config = WXT()
     coordinates = {"ra_deg": 1, "dec_deg": 2}
-    job = pipeline(config, catalog, target_name="EP260119a",
+    job = pipeline(config, catalog, target_name="EP-example",
                    source_label="s1", **coordinates)
     legacy = WXTPointingPipeline.from_catalog(
-        catalog, config=config, target_id="EP260119a", source_id="s1", **coordinates,
+        catalog, config=config, target_id="EP-example", source_id="s1", **coordinates,
     )
     both = WXTPointingPipeline.from_catalog(
-        catalog, config=config, target_name="EP260119a", target_id="EP260119a",
+        catalog, config=config, target_name="EP-example", target_id="EP-example",
         source_label="s1", source_id="s1", **coordinates,
     )
 
-    assert job.input.target_name == job.input.target_id == "EP260119a"
+    assert job.input.target_name == job.input.target_id == "EP-example"
     assert job.input.source_label == job.input.source_id == "s1"
     assert asdict(job.input) == asdict(legacy.input) == asdict(both.input)
     assert job._input_fingerprint() == legacy._input_fingerprint()
@@ -394,7 +394,7 @@ def test_wxt_catalog_selection_and_response_content_invalidate_discovery(tmp_pat
     def run(source_label):
         job = WXTPointingPipeline.from_catalog(
             catalog.select_source(source_label), config=WXT(detector="CMOS48"),
-            target_name="same-target", ra_deg=1, dec_deg=2, obsid="11900560514",
+            target_name="same-target", ra_deg=1, dec_deg=2, obsid="00000000001",
             output_root=tmp_path / "results",
         )
         return job.run(until="discover", resume=True)
@@ -420,7 +420,7 @@ def test_wxt_catalog_selection_and_response_content_invalidate_discovery(tmp_pat
 
 @pytest.mark.parametrize(("change", "input_options", "message"), [
     ("none", {}, "multiple sources"),
-    ("none", {"detector": "CMOS49"}, "11900560514/CMOS48"),
+    ("none", {"detector": "CMOS49"}, "00000000001/CMOS48"),
     ("selected", {"source_label": "s2"}, "available: s1"),
     ("multiple_cmos", {}, "CMOS48.*CMOS49"),
     ("foreign", {}, "other instruments: FXT"),

@@ -9,7 +9,7 @@ Tutorial-style tests for jinwu.ogip.base and jinwu.time
 
 每个测试函数包含中英双语 docstring 和行内注释，可作为 API 教程阅读。
 所有测试可直接运行：
-    cd /home/xinxiang/research/jinwu && python -m pytest test/test_base_time.py -v
+    python -m pytest test/test_base_time.py -v
 
 --- English ---
 This file has two parts:
@@ -19,7 +19,7 @@ This file has two parts:
 
 Every test function has bilingual (Chinese+English) docstrings and inline
 comments and can be read as an API tutorial.  Run with:
-    cd /home/xinxiang/research/jinwu && python -m pytest test/test_base_time.py -v
+    python -m pytest test/test_base_time.py -v
 """
 
 from __future__ import annotations

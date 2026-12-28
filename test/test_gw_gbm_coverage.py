@@ -18,11 +18,11 @@ Run in the ``hea`` environment::
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-import warnings
 
 import astropy.units as u
 import numpy as np
@@ -30,11 +30,9 @@ import pytest
 from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.time import Time
-
-from jinwu.time import Time as JinwuTime
 from jinwu.gw.coverage import gbm_coverage_for_skymap
 from jinwu.gw.skymap import load_skymap
-
+from jinwu.time import Time as JinwuTime
 
 NADIR_RA_DEG = 0.0
 NADIR_DEC_DEG = 0.0
@@ -153,7 +151,6 @@ class _FakePosHist:
 def offline_gbm(monkeypatch, tmp_path: Path):
     """Patch finder/geometry/poshist so the coverage math runs fully offline."""
     import gdt.missions.fermi.gbm.poshist as gdt_poshist
-    import jinwu.fermi.gbm as fermi_gbm
 
     poshist_file = tmp_path / "glg_poshist_all_240101_v00.fit"
     columns = fits.ColDefs([fits.Column(name="DUMMY", format="D", array=np.zeros(2))])
@@ -164,10 +161,7 @@ def offline_gbm(monkeypatch, tmp_path: Path):
     geometry = _FakeGeometry()
     history = _FakePosHist()
 
-    # ``coverage`` imports the finder from the package and the geometry reader
-    # from the ``poshist`` submodule, so both patch points are required.
-    monkeypatch.setattr("jinwu.fermi.gbm.find_gbm_poshist", lambda *args, **kwargs: selection)
-    monkeypatch.setattr("jinwu.fermi.gbm.read_gbm_geometry", lambda *args, **kwargs: geometry)
+    monkeypatch.setattr("jinwu.fermi.gbm.coverage.find_gbm_poshist", lambda *args, **kwargs: selection)
     monkeypatch.setattr(
         "jinwu.fermi.gbm.poshist.read_gbm_geometry", lambda *args, **kwargs: geometry
     )
@@ -197,21 +191,24 @@ def test_gbm_refined_probabilities_match_analytic_caps(tmp_path: Path, offline_g
     assert masks["geometry"] == pytest.approx(result.geometry_probability, abs=0.15)
 
 
-def test_gbm_state_filter_zeroes_probability_on_saa(tmp_path: Path, offline_gbm):
-    offline_gbm.saa = True
+@pytest.mark.parametrize("saa, good, reason", [(True, True, "saa"), (False, False, "spacecraft_not_good")])
+def test_gbm_state_filter_zeroes_probability(tmp_path: Path, offline_gbm, saa, good, reason):
+    offline_gbm.saa = saa
+    offline_gbm.good = good
     skymap = load_skymap(_uniform_flat_map(tmp_path / "map.fits"))
     result = gbm_coverage_for_skymap(
         skymap, "2024-01-01T12:00:00", tmp_path / "cache", mode="observed", download=False,
     )
     assert result.probability == 0.0
     assert result.state_probability == 0.0
-    assert "saa" in result.reasons
+    assert reason in result.reasons
+    assert result.footprint.moc.sky_fraction == result.state_footprint.moc.sky_fraction == 0
     # The geometric visibility itself is unaffected by the SAA flag.
     assert result.geometry_probability > 0.5
 
 
 def test_gbm_unknown_selection_reports_reason(tmp_path: Path, monkeypatch):
-    import jinwu.fermi.gbm as fermi_gbm
+    from jinwu.fermi.gbm import coverage as fermi_gbm
 
     selection = _FakeSelection(reference_time=None, path=None, reason="target_poshist_missing")
     monkeypatch.setattr(fermi_gbm, "find_gbm_poshist", lambda *args, **kwargs: selection)

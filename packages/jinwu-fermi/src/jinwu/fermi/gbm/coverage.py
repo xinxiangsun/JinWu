@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from contextlib import closing, nullcontext
+from dataclasses import asdict, dataclass, replace
+from datetime import timedelta
+from functools import reduce
 import logging
 import math
 from pathlib import Path
@@ -14,11 +17,13 @@ from astropy.coordinates import SkyCoord
 from astropy.time import TimeDelta
 import numpy as np
 
-from jinwu.time import Time
+from jinwu.time import Time, scalar_time
+from jinwu.utils.provenance import sha256_file
+from jinwu.localization import CoverageResult, SkyFootprint, SkyMapData, refined_probabilities, spherical_cap_moc
 
 from ..detectors import BGO_DETECTORS as _BGO_DETECTORS
 from ..detectors import NAI_DETECTORS as _NAI_DETECTORS
-from .archive import _download_poshist_for_day, _is_valid_fits, _poshist_paths_for_day
+from .archive import _download_poshist_for_day, _is_valid_fits, _poshist_paths_for_day, _utc_date
 from .intervals import _intersect_intervals, _interval_duration, _merge_intervals, _validate_intervals
 from .products import GBMFlareInterval, _as_scalar_time
 
@@ -105,9 +110,9 @@ class GBMPosHistSelection:
     orbit_count: int
     reason: str | None = None
     downloaded: tuple[Path, ...] = ()
-    # 规范要求：只有一天 POSHIST 可用时允许单日估计并记录降级（RapidGBM 的
-    # except 分支同样退化为单日平均），此处显式携带该状态供下游归档。
     degraded: bool = False
+    period_paths: tuple[Path, ...] = ()
+    diagnostics: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -119,15 +124,40 @@ class GBMPosHistSelection:
             "orbit_count": self.orbit_count,
             "reason": self.reason,
             "degraded": self.degraded,
+            "diagnostics": list(self.diagnostics),
+            **({"period_paths": [str(p) for p in self.period_paths]} if self.period_paths else {}),
             "downloaded": [str(path) for path in self.downloaded],
         }
+
+
+def _mean_radius_samples(path: Path) -> tuple[float, int]:
+    """Sum and count usable geocentric radii in metres without concatenating daily arrays."""
+    from astropy.io import fits
+
+    with fits.open(path, memmap=True) as hdul:
+        hdu = hdul[1]
+        if not {"POS_X", "POS_Y", "POS_Z"} <= set(hdu.columns.names):
+            return 0., 0
+        xyz = [np.asarray(hdu.data[key], float) * u.Unit(hdu.columns[key].unit or "m").to(u.m)
+               for key in ("POS_X", "POS_Y", "POS_Z")]
+        radii = np.linalg.norm(xyz, axis=0)
+        valid = radii[np.isfinite(radii) & (radii > 0)]
+        return float(valid.sum()), int(valid.size)
+
+
+def _period(samples):
+    from astropy.constants import GM_earth
+
+    total, count = np.sum(samples, axis=0) if samples else (0, 0)
+    if not count:
+        raise ValueError("POSHIST files contain no usable spacecraft positions")
+    return (2 * np.pi * np.sqrt((total / count * u.m)**3 / GM_earth)).to(u.s)
 
 
 def estimate_gbm_orbit_period(paths: Sequence[str | Path]) -> u.Quantity:
     """Estimate Fermi's orbital period from POSHIST Cartesian positions.
 
-    The estimator follows RapidGBM (Wang et al. 2025;
-    ``external_sources/rapidgbm/base_func/RapidGBM_base_func.py`` ``calc_period``):
+    The estimator follows RapidGBM (Wang et al. 2025, arXiv:2506.20532):
     the mean geocentric radius from the POSHIST ``POS_X/Y/Z`` columns (metres,
     geocentric inertial frame) feeds the circular-orbit relation
     ``T = 2*pi*sqrt(<r>**3 / GM_earth)``.  RapidGBM hard-codes ``G`` and
@@ -135,41 +165,47 @@ def estimate_gbm_orbit_period(paths: Sequence[str | Path]) -> u.Quantity:
     nominal ``astropy.constants.GM_earth`` so the value carries units and a
     defined reference.  Returned units are seconds.
     """
-    from astropy.constants import GM_earth
+    return _period([_mean_radius_samples(Path(p)) for p in paths])
+
+
+def _poshist_sample(times, met, max_gap):
+    """Return the nearest flag index, checking the full interpolation bracket in MET seconds."""
+    gap_s = float(u.Quantity(max_gap, u.s).to_value(u.s))
+    if not np.isfinite(gap_s) or gap_s <= 0:
+        raise ValueError("max_interpolation_gap must be a finite positive duration")
+    if not times.size or not np.isfinite(times).all() or np.any(np.diff(times) <= 0):
+        raise ValueError("POSHIST times must be finite and strictly increasing")
+    # Converting a tabulated MET through Astropy can move it by a few
+    # picoseconds. Resolve those representation round trips at the endpoints.
+    i = int(np.searchsorted(times, met))
+    for slot in (i, i - 1):
+        if 0 <= slot < times.size and abs(times[slot] - met) <= max(1.e-9, 2 * abs(np.spacing(met))):
+            return slot
+    if not times[0] <= met <= times[-1]:
+        raise ValueError("requested time lies outside POSHIST validity; extrapolation is not allowed")
+    width = times[i] - times[i - 1]
+    if width > gap_s + max(1.e-9, 2 * abs(np.spacing(met))):
+        raise ValueError(f"POSHIST interpolation spans {width:.3f} s, exceeding max_interpolation_gap={gap_s:g} s")
+    return i - 1 if met - times[i-1] <= times[i] - met else i
+
+
+def _validate_poshist(path, when, max_gap):
+    """Reject bad time support, invalid position or attitude before calling a product observed."""
     from astropy.io import fits
 
-    radii: list[np.ndarray] = []
-    for value in paths:
-        path = Path(value)
-        with fits.open(path, memmap=True) as hdul:
-            data = hdul[1].data
-            columns = hdul[1].columns
-            names = {str(name).upper(): name for name in data.names or ()}
-            keys = [names.get(key) for key in ("POS_X", "POS_Y", "POS_Z")]
-            if any(key is None for key in keys):
-                continue
-            coordinates = []
-            for key in keys:
-                values = np.asarray(data[key], dtype=float)
-                unit = getattr(columns[key], "unit", None)
-                coordinates.append(values * (u.Unit(str(unit)) if unit else u.m))
-            radius_values = np.sqrt(sum(value**2 for value in coordinates)).to_value(u.m)
-            radii.extend(np.asarray(radius_values, dtype=float).tolist())
-    values = np.asarray(radii, dtype=float)
-    values = values[np.isfinite(values) & (values > 0)]
-    if values.size == 0:
-        raise ValueError("POSHIST files contain no usable spacecraft positions")
-    radius = np.mean(values) * u.m
-    period = 2.0 * np.pi * np.sqrt(radius**3 / GM_earth)
-    return period.to(u.s)
-
-
-def _poshist_time_range(path: Path) -> tuple[Time, Time]:
-    from gdt.missions.fermi.gbm.poshist import GbmPosHist
-
-    with GbmPosHist.open(path) as history:
-        times = history.get_spacecraft_states().time
-        return Time(np.min(times.fermi), format="fermi"), Time(np.max(times.fermi), format="fermi")
+    with fits.open(path, memmap=True) as hdus:
+        rows = hdus[1].data
+        times = np.asarray(rows["SCLK_UTC"], float)
+        met = float(when.to_value("fermi"))
+        i = _poshist_sample(times, met, max_gap)
+        exact = abs(times[i] - met) <= max(1.e-9, 2 * abs(np.spacing(met)))
+        bracket = [i] if exact else [i, i + (1 if times[i] < met else -1)]
+        for keys in (("POS_X", "POS_Y", "POS_Z"), ("QSJ_1", "QSJ_2", "QSJ_3", "QSJ_4")):
+            values = np.array([rows[k][bracket] for k in keys])
+            if not np.isfinite(values).all() or np.any(np.linalg.norm(values, axis=0) == 0):
+                raise ValueError("invalid POSHIST position or quaternion")
+        if not np.isfinite(rows["FLAGS"][bracket]).all():
+            raise ValueError("missing POSHIST flags")
 
 
 def find_gbm_poshist(
@@ -180,6 +216,8 @@ def find_gbm_poshist(
     orbit_count: int = 30,
     download: bool = True,
     verbose: bool = False,
+    max_interpolation_gap: u.Quantity = 5 * u.s,
+    allow_proxy_dns: bool = False,
 ) -> GBMPosHistSelection:
     """Select a real or 30-orbit historical POSHIST without source coordinates.
 
@@ -192,106 +230,74 @@ def find_gbm_poshist(
         raise ValueError("mode must be auto, observed, predicted, or none")
     if mode == "none":
         return GBMPosHistSelection("unknown", target, None, None, None, orbit_count, "disabled")
-    if not cache_path.is_dir():
-        if not download:
-            return GBMPosHistSelection("unknown", target, None, None, None, orbit_count, "cache_missing")
-        try:
-            cache_path.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return GBMPosHistSelection(
-                "unknown", target, None, None, None, orbit_count,
-                f"cache_unwritable:{exc}",
-            )
-    else:
-        try:
-            cache_path.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return GBMPosHistSelection(
-                "unknown", target, None, None, None, orbit_count,
-                f"cache_unwritable:{exc}",
-            )
+    gap = u.Quantity(max_interpolation_gap, u.s).to_value(u.s)
+    if not np.isfinite(gap) or gap <= 0 or orbit_count < 1:
+        raise ValueError("max_interpolation_gap and orbit_count must be positive")
+    downloaded = []
+    by_day = {}
+    errors = []
 
-    downloaded: list[Path] = []
-    target_paths = _poshist_paths_for_day(cache_path, target)
-    if not target_paths and download:
-        try:
-            target_paths = _download_poshist_for_day(cache_path, target, verbose=verbose)
-            downloaded.extend(target_paths)
-        except Exception as exc:
-            logger.info("unable to download target POSHIST: %s", exc)
-    if target_paths and mode in {"auto", "observed"}:
-        # A day can contain several reprocessed versions; lexicographic
-        # ordering puts the highest ``vNN`` product last, which is the latest
-        # public attitude file for that UTC day.  When the FITS time range is
-        # readable, require the target itself to be inside it so an observed
-        # result never relies on attitude extrapolation.
-        for path in reversed(target_paths):
+    def products(when):
+        day = _utc_date(when)
+        if day not in by_day:
+            paths = _poshist_paths_for_day(cache_path, when)
+            if download and (not paths or day == _utc_date(target)):
+                try:
+                    latest = _download_poshist_for_day(cache_path, when, verbose=verbose,
+                                                       allow_proxy_dns=allow_proxy_dns)
+                    downloaded.extend(path for path in latest if path not in paths)
+                    paths = sorted(set(paths).union(latest))
+                except (OSError, ValueError, RuntimeError) as exc:
+                    errors.append(f"{day}: {exc}")
+                    logger.info("unable to refresh POSHIST: %s", exc)
+            by_day[day] = list(reversed(paths))
+        return by_day[day]
+
+    def covering(when):
+        for path in products(when):
             try:
-                start, stop = _poshist_time_range(path)
-            except KeyError:
-                # Keep the legacy selection contract for lightweight cached
-                # products/test doubles that do not expose a readable time
-                # range.  A real GDT history with a malformed FITS structure
-                # raises OSError/ValueError and is skipped below.
-                return GBMPosHistSelection("observed", target, target, path, None, orbit_count, downloaded=tuple(downloaded))
-            except (OSError, ValueError, TypeError):
-                # A non-empty file can still be a truncated or structurally
-                # invalid FITS product.  Do not label it observed; auto mode
-                # may still fall back to a valid historical product.
+                _validate_poshist(path, when, max_interpolation_gap)
+                return path
+            except (KeyError, IndexError, OSError, ValueError, TypeError) as exc:
+                errors.append(f"{path.name}: {exc}")
+        return None
+
+    def result(status, reason, *, reference=None, path=None, period=None, samples=()):
+        return GBMPosHistSelection(
+            status, target, reference, path, period, orbit_count, reason, tuple(downloaded),
+            len(samples) == 1, tuple(samples), tuple(errors),
+        )
+
+    if mode != "predicted":
+        if path := covering(target):
+            return result("observed", None, reference=target, path=path)
+        if mode == "observed":
+            return result("unknown", "target_poshist_missing")
+
+    # Calendar days, including across a leap second. Use only one valid version
+    # from each of the two preceding days. No substitution from an older orbit.
+    today = _utc_date(target)
+    samples = {}
+    for offset in (1, 2):
+        day = Time((today - timedelta(days=offset)).isoformat(), scale="utc")
+        for path in products(day):
+            try:
+                radii = _mean_radius_samples(path)
+            except (KeyError, IndexError, OSError, TypeError, ValueError) as exc:
+                errors.append(f"{path.name}: {exc}")
                 continue
-            if start <= target <= stop:
-                return GBMPosHistSelection("observed", target, target, path, None, orbit_count, downloaded=tuple(downloaded))
-    if mode == "observed":
-        return GBMPosHistSelection("unknown", target, None, None, None, orbit_count, "target_poshist_missing", tuple(downloaded))
-
-    candidates: list[Path] = []
-    candidate_days: set[str] = set()
-    # Keep one (latest) product per UTC day for the period estimate.  A cache
-    # can contain several reprocessed vNN files; counting two versions from
-    # one day as the two-day RapidGBM baseline would overweight that day.
-    day_products: dict[str, Path] = {}
-    # RapidGBM estimates the period from the two UTC days immediately before
-    # the target.  Do not search older, unrelated days merely to fill a
-    # missing sample: that would conceal a missing predictive input.
-    for offset in range(1, 3):
-        day_time = target - TimeDelta(float(offset * 86400.0), format="sec")
-        paths = _poshist_paths_for_day(cache_path, day_time)
-        if not paths and download:
-            try:
-                paths = _download_poshist_for_day(cache_path, day_time, verbose=verbose)
-                downloaded.extend(paths)
-            except Exception as exc:
-                logger.info("unable to download historical POSHIST: %s", exc)
-        if paths:
-            day_key = day_time.datetime.date().isoformat()
-            candidate_days.add(day_key)
-            latest = sorted(paths)[-1]
-            day_products[day_key] = latest
-            candidates.extend(paths)
-    if not candidates:
-        return GBMPosHistSelection("unknown", target, None, None, None, orbit_count, "historical_poshist_missing", tuple(downloaded))
-    candidates = sorted(candidates, key=lambda path: str(path), reverse=True)
-    try:
-        period_paths = [day_products[key] for key in sorted(day_products, reverse=True)[:2]]
-        period = estimate_gbm_orbit_period(period_paths)
-        degraded = len(candidate_days) < 2
-    except (OSError, ValueError, TypeError) as exc:
-        return GBMPosHistSelection("unknown", target, None, None, None, orbit_count, f"orbit_period_failed:{exc}", tuple(downloaded))
-    reference = target - TimeDelta(float(orbit_count) * period.to_value(u.s), format="sec")
-    for path in candidates:
-        try:
-            start, stop = _poshist_time_range(path)
-        except (OSError, ValueError, TypeError):
-            continue
-        if start <= reference <= stop:
-            return GBMPosHistSelection(
-                "predicted_30_orbit", target, reference, path, float(period.to_value(u.s)), orbit_count,
-                "target_poshist_missing", tuple(downloaded), degraded,
-            )
-    return GBMPosHistSelection(
-        "unknown", target, reference, None, float(period.to_value(u.s)), orbit_count,
-        "reference_time_outside_available_poshist", tuple(downloaded), degraded,
-    )
+            if radii[1]:
+                samples[path] = radii
+                break
+    if not samples:
+        return result("unknown", "historical_poshist_missing")
+    period = _period(list(samples.values()))
+    reference = target - orbit_count * period
+    path = None if mode == "predicted" and _utc_date(reference) == today else covering(reference)
+    reason = "prediction_requested" if mode == "predicted" else "target_poshist_missing"
+    return result("predicted_30_orbit" if path else "unknown",
+                  reason if path else "reference_time_outside_available_poshist",
+                  reference=reference, path=path, period=period.to_value(u.s), samples=samples)
 
 
 def check_gbm_coverage(
@@ -531,3 +537,194 @@ def _detector_angles(frame: Any, coordinate: SkyCoord, valid_mask: np.ndarray) -
             # FIX(M9): use median instead of mean for detector angles, robust against attitude jumps
             angles[detector.name] = float(np.nanmedian(direction.separation(coordinate).to_value(u.deg)))
     return angles
+
+
+def gbm_regions_at(state, order, *, max_nai_angle=60., max_bgo_angle=90.):
+    """Build geometric, state and detector MOCs and record the cap methods.
+
+    Supply a serialized GBMGeometryState, a HEALPix order and angular cuts
+    in degrees. The state gate uses POSHIST flags, never a TTE exposure.
+    """
+    from mocpy import MOC
+
+    if not (0 < max_nai_angle <= 180 and 0 < max_bgo_angle <= 180):
+        raise ValueError("detector angles must be in (0, 180] degrees")
+    methods = {}
+
+    def cap(name, ra, dec, radius):
+        center = SkyCoord(ra, dec, unit="deg", frame="icrs")
+        moc, methods[name] = spherical_cap_moc(center, radius * u.deg, max_depth=order)
+        return moc
+
+    visible = cap("Earth", state["nadir_ra_deg"], state["nadir_dec_deg"],
+                  state["earth_angular_radius_deg"]).complement()
+    if state["good"] and not state["saa"]:
+        if not state["detector_pointings"]:
+            raise ValueError("no detector pointings")
+        cones = (cap(name, ra, dec, max_nai_angle if name.startswith("n") else max_bgo_angle)
+                 for name, (ra, dec) in state["detector_pointings"].items())
+        detectors = reduce(MOC.union, cones).intersection(visible)
+        usable = visible
+    else:
+        detectors = usable = MOC.new_empty(max_depth=order)
+    return {"GBM_geometric": visible, "GBM_state": usable, "GBM": detectors}, methods
+
+
+def gbm_footprint(geometry, *, order=10, max_nai_angle=60.0, max_bgo_angle=90.0):
+    """Build a GBM footprint without a GW map. Cuts are in degrees."""
+    state = geometry.to_dict()
+    masks, methods = gbm_regions_at(state, order, max_nai_angle=max_nai_angle, max_bgo_angle=max_bgo_angle)
+    return SkyFootprint(
+        "GBM", masks["GBM"], kind="gbm_detectors", source=str(geometry.poshist_path or geometry.source),
+        valid_at=geometry.reference_time if geometry.reference_time is not None else geometry.time,
+        metadata=dict(state, predicted=geometry.source == "predicted", geometry_methods=methods,
+                      max_nai_angle_deg=max_nai_angle, max_bgo_angle_deg=max_bgo_angle),
+    )
+
+
+def with_gbm_integrals(result, masks, integrals, methods):
+    """Bind all three reported probabilities to the same final GBM masks.
+
+    Used both in the stand-alone calculation and when a joint boundary
+    requires more refinement than GBM alone.
+    """
+    predicted = result.status == "predicted_30_orbit"
+
+    def region(key, label, kind):
+        info = dict(instrument="GBM", moc_order=integrals[key].order, integral=integrals[key].to_dict(),
+                    predicted=predicted, reference_time_utc=result.reference_time.utc.isot)
+        if key == "GBM":
+            info.update(detector_centers=result.metadata["detector_centers"],
+                        angles_deg=result.metadata["detector_angles_deg"])
+        return SkyFootprint(label, masks[key], kind=kind, source=result.source,
+                            valid_at=result.target_time, metadata=info)
+
+    return replace(
+        result, probability=integrals["GBM"].value,
+        geometric_probability=integrals["GBM_geometric"].value,
+        geometry_probability=integrals["GBM_geometric"].value,
+        state_probability=integrals["GBM_state"].value,
+        footprint=region("GBM", "GBM detector visibility", "gbm_detectors"),
+        geometry_footprint=region("GBM_geometric", "GBM geometric visibility", "gbm_geometry"),
+        state_footprint=region("GBM_state", "GBM state-filtered visibility", "gbm_state"),
+        metadata=dict(result.metadata, geometry_methods=methods,
+                      geometry_integral=integrals["GBM_geometric"].to_dict(),
+                      state_integral=integrals["GBM_state"].to_dict(),
+                      detector_integral=integrals["GBM"].to_dict()),
+    )
+
+
+def _pixel_check(skymap, frame, state, nai, bgo):
+    """Independent GDT comparison on the native map centers, never a substitute integral."""
+    coords = skymap.skycoord
+    angles = {}
+    mask = np.zeros(len(coords), dtype=bool)
+    with warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="transforming other coordinates")
+        visible = np.asarray(frame.location_visible(coords), dtype=bool)
+        for name in state["detector_pointings"]:
+            values = np.asarray(frame.detector_angle(name, coords).to_value(u.deg))
+            angles[name] = float(values.min())
+            mask |= values <= (nai if name.startswith("n") else bgo)
+    usable = visible & bool(state["good"] and not state["saa"])
+    checks = {k: float(skymap.pixel_probability[m].sum()) for k, m in
+              (("geometry", visible), ("state", usable), ("detector", usable & mask))}
+    return checks, angles, int(visible.sum())
+
+
+def gbm_coverage_for_skymap(
+    skymap: SkyMapData,
+    target_time: Any,
+    cache: str | Path,
+    *,
+    mode: Literal["auto", "observed", "predicted", "none"] = "auto",
+    download: bool = True,
+    max_nai_angle: float = 60.0,
+    max_bgo_angle: float = 90.0,
+    order_start: int = 10,
+    order_max: int = 13,
+    tolerance: float = 1e-3,
+    max_interpolation_gap: u.Quantity = 5 * u.s,
+    selection: GBMPosHistSelection | None = None,
+    allow_proxy_dns: bool = False,
+) -> CoverageResult:
+    """Integrate a normalized HEALPix map at target_time over state-filtered GBM MOCs.
+
+    Angular cuts are in degrees. The interpolation limit is a time Quantity.
+    A caller that has already resolved a target-day or 30-orbit POSHIST can
+    supply the selection to avoid a second download. Return geometry-only,
+    state-gated and detector probabilities with GDT pixel-center checks.
+    """
+    from gdt.missions.fermi.gbm.poshist import GbmPosHist
+
+    from .poshist import read_gbm_geometry
+
+    if not np.isclose(skymap.total_probability, 1., atol=1e-10, rtol=0):
+        raise ValueError("require a normalized sky map")
+    target = scalar_time(target_time)
+    if selection is None:
+        selection = find_gbm_poshist(target, cache, mode=mode, download=download,
+                                     max_interpolation_gap=max_interpolation_gap, allow_proxy_dns=allow_proxy_dns)
+    elif abs((target - selection.target_time).sec) > 1e-6:
+        raise ValueError("POSHIST selection is for a different target time")
+    reference = selection.reference_time
+    poshist = selection.to_dict()
+    result = CoverageResult("GBM", "unknown", None, source=str(selection.path) if selection.path else None,
+                            reference_time=reference, target_time=target,
+                            metadata={"poshist": poshist, "coverage_basis": "unknown"})
+    if selection.path is None or reference is None:
+        return replace(result, reasons=(selection.reason or "poshist_missing",))
+    try:
+        poshist["sha256"] = sha256_file(selection.path)
+        predicted = selection.status == "predicted_30_orbit"
+        if predicted:
+            poshist["assumption"] = "Repeat historical attitude, Earth and SAA after 30 orbits; no maneuver or rocking change."
+            poshist["period_sha256"] = {
+                str(p): poshist["sha256"] if p == selection.path else sha256_file(p)
+                for p in selection.period_paths
+            }
+        history = GbmPosHist.open(selection.path)
+        with closing(history) if hasattr(history, "close") else nullcontext(history):
+            geometry = read_gbm_geometry(history, reference, source="predicted" if predicted else "real",
+                                         reference_time=reference, max_interpolation_gap=max_interpolation_gap)
+            centers = {k: [float(ra), float(dec)] for k, ra, dec in geometry.detector_pointings}
+            state = dict(geometry.to_dict(), detector_pointings=centers, good=geometry.good, saa=geometry.saa,
+                         nadir_ra_deg=float(geometry.nadir.ra.deg), nadir_dec_deg=float(geometry.nadir.dec.deg),
+                         earth_angular_radius_deg=geometry.earth_angular_radius_deg, poshist_path=str(selection.path))
+            states = history.get_spacecraft_states()
+            index = int(np.argmin(abs(states.time.fermi - reference.fermi)))
+            state_sample = states.time[index].utc
+            state_sample.precision = 6
+            state.update(saa_sample_utc=state_sample.isot, saa_offset_s=float((state_sample - reference).sec))
+            change = np.flatnonzero(np.asarray(states["saa"])[index + 1:] != geometry.saa)
+            next_saa = None
+            if change.size:
+                end = index + 1 + int(change[0])
+                offsets = (states.time[end - 1:end + 1] - reference).sec
+                next_saa = {"saa": not geometry.saa, "reference_offsets_s": offsets.tolist()}
+            frame = history.get_spacecraft_frame().at(reference)
+            checks, angles, count = _pixel_check(skymap, frame, state, max_nai_angle, max_bgo_angle)
+
+        methods = {}
+
+        def regions(order):
+            masks, current = gbm_regions_at(state, order, max_nai_angle=max_nai_angle, max_bgo_angle=max_bgo_angle)
+            methods.update(current)
+            return masks
+
+        masks, integrals = refined_probabilities(
+            skymap, regions, order_start=order_start, order_max=order_max, tolerance=tolerance,
+        )
+    except (OSError, ValueError, KeyError, TypeError, IndexError, AttributeError, RuntimeError) as exc:
+        return replace(result, reasons=(f"geometry_failed:{exc}",))
+    reasons = tuple(reason for reason, applies in (
+        ("earth_occulted", count < len(skymap.uniq)), ("saa", geometry.saa),
+        ("spacecraft_not_good", not geometry.good)) if applies)
+    metadata = dict(
+        poshist=poshist, state_index=index, next_saa_transition=next_saa, coverage_basis="poshist_geometry_only",
+        earth_visible_pixels=count, detector_centers=centers, detector_angles_deg=angles, geometry_state=state,
+        earth_center="GCRS direction transformed to ICRS", mask_probabilities=checks, refinement_notes=[],
+        max_nai_angle_deg=max_nai_angle, max_bgo_angle_deg=max_bgo_angle,
+    )
+    return with_gbm_integrals(replace(result, status=selection.status, metadata=metadata, reasons=reasons),
+                              masks, integrals, methods)

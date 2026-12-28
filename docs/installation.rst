@@ -46,12 +46,18 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
    * - GECAM GRD EVT
      - ``jinwu-gecam`` / ``jinwu[gecam]`` （源码新增）
      - 官方 GECAMTools ≥ 20240514 另装；响应生成还需 CALDB
-   * - GW coverage
-     - ``jinwu-gw``
-     - HEALPix / MOC；GBM 几何另需 POSHIST
-   * - 多仪器观测时段
+   * - GW 接警与覆盖
+     - ``jinwu-gw`` / ``jinwu[gw]``
+     - 保留 Fermi 依赖。``jinwu-gw[followup]`` 增加目录、应变、联合搜索与后随报告
+   * - 观测时段与天图
      - ``jinwu-coordination`` / ``jinwu[coordination]``
-     - 使用 Astropy 时间和 Matplotlib，见 :doc:`usage/visualization`
+     - 基础定位、圆、多边形与 FITS 背景，见 :doc:`usage/visualization`
+   * - 天区概率与掩膜
+     - ``jinwu-coordination[sky]`` / ``jinwu[sky]``
+     - HEALPix、MOC 和曝光图。单独使用 Fermi 几何可装 ``jinwu-fermi[sky]``
+   * - EP 公开归档
+     - ``jinwu-ep[archive]``
+     - Astroquery 的 ESA Einstein Probe 模块，见 :doc:`usage/ep_wxt_fxt`
    * - BXA / UltraNest
      - ``jinwu[bxa]``
      - 可导入的 PyXspec；源码要求 BXA ≥ 5
@@ -65,17 +71,17 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
 安装发布版
 ----------
 
-核心与仪器插件为独立发行包。以下以 0.5.9 为例，按需选择插件。
+核心与仪器插件为独立发行包。以下以 0.6.0 为例，按需选择插件。
 
 .. code-block:: bash
 
-   python -m pip install 'jinwu==0.5.9'
+   python -m pip install 'jinwu==0.6.0'
    # 按需选择仪器插件和 Rust 扩展
-   python -m pip install 'jinwu-ep==0.5.9'
-   python -m pip install 'jinwu-swift[ukssdc,survey]==0.5.9'
-   python -m pip install 'jinwu-fermi[search,rsp]==0.5.9'
-   python -m pip install 'jinwu-gw==0.5.9'
-   python -m pip install 'jinwurs==0.5.9'
+   python -m pip install 'jinwu-ep==0.6.0'
+   python -m pip install 'jinwu-swift[ukssdc,survey]==0.6.0'
+   python -m pip install 'jinwu-fermi[search,rsp]==0.6.0'
+   python -m pip install 'jinwu-gw==0.6.0'
+   python -m pip install 'jinwurs==0.6.0'
 
 PyPI 的实际文件决定可安装版本与平台。``jinwurs`` 的发布目标为 Linux x86_64 与
 macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展。
@@ -89,15 +95,15 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
 .. code-block:: bash
 
    # 只装四个插件及其依赖
-   conda install 'jinwu-gw>=0.5.7' jinwu-fermi jinwu-gecam jinwu-coordination
+   conda install 'jinwu-gw>=0.6.0' jinwu-fermi jinwu-gecam jinwu-coordination
    # 安装日常分析、星表、聚类、BXA 和文档依赖
-   conda install 'jinwu=0.5.9[extras=conda]'
+   conda install 'jinwu=0.6.0[extras=conda]'
 
 新版本发布后，由于索引同步需要时间，若暂时找不到，请先检查频道中是否已有该版本。
 Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免 zsh 展开方括号。
 与 pip 的 ``jinwu[all]`` 相比，这个组只少了 ``jinwurs``。
 ``conda-pypi`` 只索引纯 Python wheel，无法直接提供 Rust 扩展。需要加速时，
-完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.5.9'``。
+完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.6.0'``。
 两个组都不自动安装 Swift。
 
 从 0.5.7 起，``jinwu-fermi`` 可使用 ``astro-gdt 2.1.0`` 和 ``astro-gdt-fermi 2.1.1``。
@@ -105,10 +111,36 @@ Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免
 这组旧版 GDT 来自 ``conda-pypi``。使用严格频道优先级时，
 可在本次命令中显式指定 ``conda-pypi::astro-gdt=2.1.0``。
 ``astro-gdt 2.2.3`` 自身要求 SciPy ≥ 1.16.3。
+排除存在单区间背景构造问题的 ``astro-gdt 2.2.2``，任务包 ``astro-gdt-fermi 2.2.2`` 仍可用。
 
 旧版 ``jinwu-gw`` 在 ``conda-pypi`` 索引中要求 ``ligo-skymap``。
 即使装有 conda-forge 的 ``ligo.skymap``，求解器也可能找不到该依赖。
-从 0.5.7 起，GW 覆盖报告无需安装 ``ligo.skymap``。
+0.5.7 至 0.5.9 的 GW 覆盖报告没有该依赖。0.6.0使用 ``numpy>=2`` 和
+``ligo.skymap>=2.5.4`` 进行天球投影与 HEALPix 重投影。
+`NumPy 2.5 <https://numpy.org/doc/stable/release/2.5.0-notes.html>`_ 移除了
+``_add_newdoc_ufunc``。旧环境中若遇到该导入错误，请将 ``ligo.skymap``
+升级至 2.5.4 或更高版本。
+轻量天图读取使用 ``astropy-healpix>=0.7``，区域计算要求 ``mocpy>=0.17``。
+GW 栈使用支持 NumPy 2 的 ``astropy-healpix>=1.0.3``、``astropy>=6.1`` 和
+``h5py>=3.11``。这些是各包允许的下限，实际组合还受 Python ABI 与上游依赖约束。
+应变分析另选 ``jinwu-gw[strain]``。Conda 中的 LAL 绑定可能拆分为
+``python-lal``、``python-lalsimulation``，可直接用 ``import lal, lalsimulation`` 核实。
+
+从源码安装时，可以将同时构建的本地 wheel 放到一个临时频道。下例要求安装支持
+``conda pypi index`` 和 Rattler 的 Conda，使用空的 ``wheel-channel`` 目录。
+候选包来自本地，第三方依赖来自公共频道。
+
+.. code-block:: bash
+
+   mkdir -p wheel-channel/noarch wheel-channel/linux-64 wheel-channel/osx-arm64
+   cp dist/*-py3-none-any.whl wheel-channel/noarch/
+   conda pypi index "$PWD/wheel-channel"
+   conda create -n jinwu-gw-check --solver rattler --override-channels \
+       -c "file://$PWD/wheel-channel" -c conda-forge -c defaults -c conda-pypi \
+       python=3.12 pip jinwu-gw=0.6.0
+   conda run -n jinwu-gw-check python -m pip check
+   conda run -n jinwu-gw-check python -c "import ligo.skymap.plot, jinwu.gw"
+   conda run -n jinwu-gw-check jinwu-gw plot --event S251014cn --output results/
 
 安装当前源码
 --------------
@@ -121,14 +153,16 @@ Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免
    conda activate hea
    python -m pip install -e ./packages/jinwu
    # 日常分析依赖
-   python -m pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam -e ./packages/jinwu-coordination
+   python -m pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam -e ./packages/jinwu-coordination \
+       -e ./packages/jinwu-ep -e ./packages/jinwu-fermi -e ./packages/jinwu-gw
    python -m pip install -e ./packages/jinwu-gecam
    python -m pip install -e ./packages/jinwu-ep
    # 按需选择，extras 必须加引号
    python -m pip install -e './packages/jinwu-swift[ukssdc,survey]'
    python -m pip install -e './packages/jinwu-fermi[search,rsp]'
-   python -m pip install -e ./packages/jinwu-gw
-   python -m pip install -e ./packages/jinwu-coordination
+   python -m pip install -e ./packages/jinwu-fermi -e ./packages/jinwu-coordination -e ./packages/jinwu-gw
+   python -m pip install -e './packages/jinwu-coordination[sky]'
+   python -m pip install -e './packages/jinwu-gw[followup]' -e ./packages/jinwu-fermi -e ./packages/jinwu-coordination
    python -m pip install -e './packages/jinwu[bxa]'
 
 源码安装适用于开发与尚未发布的后续变更；复现发布版时请检出相应版本标签。

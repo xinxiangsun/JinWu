@@ -19,7 +19,6 @@ from pathlib import Path
 
 import numpy as np
 from astropy.io import fits
-
 from jinwu.gw.pipeline import GWPipelineInput, run_gw_pipeline
 
 
@@ -81,6 +80,28 @@ def test_alert_versions_are_retained_and_current_follows_latest(tmp_path: Path):
     assert all((run / "coverage.json").is_file() for run in runs)
 
 
+def test_revised_footprint_at_same_path_keeps_both_reports(tmp_path):
+    import astropy.units as u
+    from mocpy import MOC
+
+    notice = _notice(tmp_path, "v1", time_created="2024-01-01T01:00:00Z")
+    layers = tmp_path / "layers.json"
+    layers.write_text(json.dumps([dict(name="field", moc="field.fits", source="observation", time="2024-01-01T00:00:00Z")]))
+    job = GWPipelineInput(
+        target_id="S240101abc", root=tmp_path, output_root=tmp_path / "workspace",
+        notice=notice, layers=layers, gbm_mode="none", formats=("png",),
+    )
+    reports = []
+    for radius in (10, 30):
+        moc = MOC.from_cone(lon=30*u.deg, lat=10*u.deg, radius=radius*u.deg, max_depth=6)
+        moc.save(tmp_path / "field.fits", format="fits", overwrite=True)
+        report = run_gw_pipeline(job)
+        reports.append(Path(report.output_paths["coverage_json"]))
+    first, second = (json.loads(path.read_text()) for path in reports)
+    assert first["provenance"]["layers_fingerprint"] != second["provenance"]["layers_fingerprint"]
+    assert first["probabilities"]["field"] < second["probabilities"]["field"]
+
+
 def test_retraction_removes_current_pointer_but_keeps_history(tmp_path: Path):
     output = tmp_path / "workspace"
     notice_active = _notice(tmp_path, "active", time_created="2024-01-01T01:00:00Z")
@@ -103,3 +124,89 @@ def test_retraction_removes_current_pointer_but_keeps_history(tmp_path: Path):
     history = json.loads((event_root / "runs_history.json").read_text(encoding="utf-8"))
     assert len(history) == 2
     assert history[-1]["status"] == "retracted"
+
+    # A shift worker can replay the first GCN after a later withdrawal.
+    _run(output, notice_active)
+    assert not (event_root / "current.json").exists()
+    assert json.loads((event_root / "RETRACTED.json").read_text()) == retraction
+
+
+def test_resume_rechecks_inputs_and_never_rewrites_completed_reports(tmp_path, monkeypatch):
+    from jinwu.gw import GWPipeline, pipeline
+    from jinwu.utils.provenance import sha256_file
+
+    v1 = _notice(tmp_path, "first", time_created="2024-01-01T00:01:00")
+    v2 = _notice(tmp_path, "second", time_created="2024-01-01T00:02:00")
+    publications = iter([v1, v1, v2, v2, v2])
+    calls = []
+
+    def resolve(sid, workspace, **kwargs):
+        path = next(publications)
+        event, payload = pipeline.read_notice(path)
+        sky, source = pipeline.skymap_from_notice(event, payload, workspace)
+        calls.append(path)
+        return event, sky, dict(source, notice_path=str(path), notice_sha256=sha256_file(path))
+
+    monkeypatch.setattr(pipeline, "fetch_superevent", resolve)
+    monkeypatch.setattr(GWPipeline, "_stage_plot", lambda self: pipeline.StageResult())
+    job = GWPipelineInput("S240101abc", tmp_path, tmp_path / "out", event="S240101abc", gbm_mode="none")
+    pipe = GWPipeline(job)
+
+    def run():
+        return Path(pipe.run(resume=True).output_paths["coverage_json"])
+
+    first = run()
+    snapshot = (first.stat().st_mtime_ns, sha256_file(first))
+    assert first == run()
+    second = run()
+    assert second != first
+    original = GWPipeline.stage_code_dependencies
+    extra = tmp_path / "implementation.py"
+    extra.write_text("# changed geometry")
+
+    def deps(self, stage):
+        return original(self, stage) + ((extra,) if stage.name == "gbm_coverage" else ())
+
+    monkeypatch.setattr(GWPipeline, "stage_code_dependencies", deps)
+    third = run()
+    assert third not in {first, second}
+    third.write_text("damaged")
+    repaired = run()
+    assert repaired != third and third.read_text() == "damaged"
+    assert (first.stat().st_mtime_ns, sha256_file(first)) == snapshot
+    assert calls == [v1, v1, v2, v2, v2]
+
+
+def test_local_notice_never_replaced_by_different_online_revision(tmp_path, monkeypatch):
+    import pytest
+    from jinwu.gw import pipeline
+
+    path = tmp_path / "notice.json"
+    path.write_text(json.dumps(dict(superevent_id="S240101abc", alert_type="INITIAL",
+                                    time_created="2024-01-01T01:00:00", event=dict(time="2024-01-01T00:00:00"))))
+    monkeypatch.setattr(pipeline, "fetch_superevent", lambda *a, **k: pytest.fail("unrequested revision"))
+    with pytest.raises(FileNotFoundError, match="--skymap"):
+        _run(tmp_path / "out", path)
+
+
+def test_partial_resume_between_gbm_and_crossmatch(tmp_path, monkeypatch):
+    from jinwu.gw import GWPipeline
+
+    notice = _notice(tmp_path, "first", time_created="2024-01-01T01:00:00")
+    layers = tmp_path / "fields.json"
+    layers.write_text(json.dumps([dict(instrument="WXT", radius_deg=15, ra_deg=42, dec_deg=-40,
+                                       source="simulation", time="2024-01-01T00:00:00")]))
+    inputs = GWPipelineInput("S240101abc", tmp_path, tmp_path / "out", notice=notice, gbm_mode="none",
+                             layers=layers, formats=("png",))
+    partial = GWPipeline(inputs).run(until="gbm_coverage", resume=True)
+    monkeypatch.setattr(GWPipeline, "_stage_gbm_coverage", lambda self: (_ for _ in ()).throw(AssertionError()))
+    resumed = GWPipeline(inputs).run(until="crossmatch", resume=True)
+    assert resumed.coverages[0].to_dict() == partial.coverages[0].to_dict()
+    assert resumed.probabilities["EP"] > 0
+
+    complete = GWPipeline(inputs).run(resume=True)
+    from astropy.table import Table
+
+    table = Table.read(complete.output_paths["coverage_ecsv"])
+    assert table[table["instrument"] == "EP"]["convergence"][0] == "converged"
+    assert complete.probabilities == resumed.probabilities

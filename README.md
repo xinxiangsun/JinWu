@@ -41,7 +41,7 @@ python -m pip install "jinwu[ep]"
 启用 Rattler、`conda-forge` 和 `conda-pypi` 后，可以在目标环境中安装日常分析依赖。
 
 ```bash
-conda install 'jinwu=0.5.9[extras=conda]'
+conda install 'jinwu=0.6.0[extras=conda]'
 ```
 
 与 pip 的 `jinwu[all]` 相比，这个组只少了 Rust 加速包 `jinwurs`。两者都不自动安装 Swift。
@@ -95,14 +95,14 @@ from jinwu.ep import FXTDockerRunner, WXTDockerRunner
 workspace = Path("/data/ep_work")
 # 标签以 docker load 的实际输出为准，只需构造所用仪器的 runner。
 fxt = FXTDockerRunner.from_env(workspace, image="fxtsoft:v2.0")
-fxt.run_chain("06800001128", params={"exitstage": 2})
+fxt.run_chain("00000000002", params={"exitstage": 2})
 
 # WXT 示例。换成实际的观测目录、文件名前缀和 CMOS 编号。
 # 多模式观测如需重写共享中间文件，可在独立输出目录下设置 clobber=True。
 wxt = WXTDockerRunner.from_env(workspace, image="wxtdas:R1")
 wxt.run_pipeline(
-    "01709321360",
-    params={"steminputs": "ep01709321360", "stemcmosid": "3"},
+    "00000000001",
+    params={"steminputs": "ep00000000001", "stemcmosid": "3"},
 )
 ```
 
@@ -118,8 +118,8 @@ pip install -e packages/jinwu-ep         # 按需安装仪器包
 pip install -e packages/jinwu-swift      # Swift/BAT（survey 适配器可选依赖）
 pip install -e packages/jinwu-fermi      # Fermi/GBM（响应生成可选依赖）
 pip install -e packages/jinwu-gecam       # GECAMTools 接口，后端另装官方源码
-pip install -e packages/jinwu-gw          # GW 天区与覆盖绘图
-pip install -e packages/jinwu-coordination  # 多仪器观测时段图
+pip install -e packages/jinwu-coordination  # 多仪器天图、观测时段与联合覆盖
+pip install -e packages/jinwu-gw          # GW 天区与覆盖绘图，含 ligo.skymap
 ```
 
 Swift/BAT 单目标 survey 管线位于 `jinwu.swift.bat.survey`，按“本地发现 →
@@ -129,13 +129,18 @@ Swift/BAT 单目标 survey 管线位于 `jinwu.swift.bat.survey`，按“本地�
 [`packages/jinwu-swift/README.md`](packages/jinwu-swift/README.md) 的 Python
 示例和命令行用法。
 
+使用 `jinwu-ep wxt-pointing` 从姿态和 CALDB 重建 [WXT 逐片指向与视场](docs/usage/ep_wxt_fxt.rst)，可选轨道遮挡、源位置和过境查询。`jinwu-gw[ep]` 可以在触发时刻直接读取这类图层。用 `jinwu-gw plot --event S250830bp --ep-auto --output results/` 可[按时间查观测号并取回辅助文件](docs/usage/gw_coverage.rst)，需本机配置 WXT CALDB 和可读的一级归档。
+
+多仪器定位可直接用 [协调包](packages/jinwu-coordination/README.md)。WCS、位置、误差圈和解析视场不要求 GW。用 `jinwu-coordination[sky]` 叠加 HEALPix 与 MOC。用 `jinwu-gw plot --event S251014cn --output results/` 生成全天图、GBM 指向图和覆盖报告，有姿态时另存地理诊断图。接收 LVK 通知后，`jinwu-gw brief --notice alert.json --gbm-mode predicted` 可从历史姿态估算 GBM 几何覆盖，详见 [值班与实测复核](docs/usage/gw_coverage.rst)。
+
 ### 可选依赖 / Optional Extras
 
 当前源码的 `all` 包含日常分析依赖。Swift 相关开发暂缓，安装时需显式选择
 `[swift]`（或 `[all,swift]`）。
 
 ```bash
-pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam -e ./packages/jinwu-coordination
+pip install -e './packages/jinwu[all]' -e ./packages/jinwu-gecam -e ./packages/jinwu-coordination \
+    -e ./packages/jinwu-ep -e ./packages/jinwu-fermi -e ./packages/jinwu-gw
 pip install "jinwu[ep]"          # Einstein Probe 仪器包 (jinwu-ep)
 pip install "jinwu[swift]"       # Swift 仪器包 (jinwu-swift, 含 swiftbat/batanalysis)
 pip install "jinwu[fermi]"       # Fermi 仪器包 (jinwu-fermi, 含 astro-gdt)

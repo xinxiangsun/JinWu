@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu"
-version = "0.5.9"
+version = "0.6.0"
 description = "Joint inference and physical modeling toolkit for high-energy transient light-curve and spectral analysis."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -44,17 +44,19 @@ docs = [
     "sphinx-automodapi>=0.21",
     "myst-parser>=3",
 ]
-rust = ["jinwurs>=0.5.0,<0.6"]
-ep = ["jinwu-ep>=0.5.8,<0.6"]
-swift = ["jinwu-swift>=0.5.0,<0.6"]
-fermi = ["jinwu-fermi>=0.5.8,<0.6"]
-gbm = ["jinwu-fermi>=0.5.8,<0.6"]
-gw = ["jinwu-gw>=0.5.7,<0.6"]
-gecam = ["jinwu-gecam>=0.5.8,<0.6"]
-coordination = ["jinwu-coordination>=0.5.8,<0.6"]
+rust = ["jinwurs>=0.6.0,<0.7"]
+ep = ["jinwu-ep>=0.6.0,<0.7"]
+swift = ["jinwu-swift>=0.6.0,<0.7"]
+fermi = ["jinwu-fermi>=0.6.0,<0.7"]
+gbm = ["jinwu-fermi>=0.6.0,<0.7"]
+gw = ["jinwu-gw>=0.6.0,<0.7"]
+gecam = ["jinwu-gecam>=0.6.0,<0.7"]
+coordination = ["jinwu-coordination>=0.6.0,<0.7"]
 # Pure-data HEALPix sky-map reader (jinwu.localization.skymap); consumed by
 # jinwu-fermi[search-skymap] without pulling in the full jinwu-gw stack.
-skymap = ["astropy-healpix>=1.0"]
+skymap = ["astropy-healpix>=0.7"]
+# Spherical masks and contours are optional. Plain pointing charts use only core.
+sky = ["astropy-healpix>=0.7", "mocpy>=0.17", "networkx>=2.5", "healpy>=1.16"]
 crossmatch = [
     "pandas",
     "astroquery",

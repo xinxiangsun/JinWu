@@ -471,19 +471,16 @@ def test_gw_preserves_probability_ra_left_and_pdf_keys(tmp_path, saved_figures, 
         np.testing.assert_allclose(fig.get_size_inches(), np.array([8, 5]) * render_scale)
         assert kwargs["dpi"] == 300
         ax = fig.axes[0]
-        points = ax.collections[0]
-        assert points.get_cmap().name == plotstyle.get_style()["cmap"]
-        floor = np.percentile((probability / area)[1:], .5)
-        expected = np.ma.masked_where(probability <= 0, np.log10(np.maximum(probability / area, floor)))
-        np.testing.assert_allclose(points.get_array().compressed(), expected.compressed())
-        assert points.norm.vmin == expected.min()
-        assert points.norm.vmax == expected.max()
-        np.testing.assert_allclose(points.get_offsets()[:, 0].compressed(),
-                                   -sky.skycoord.ra.wrap_at(180*u.deg).radian[1:])
-        covered = [line for line in ax.lines if line.get_label().startswith(("GBM (", "EP ("))]
-        assert len(covered) == 2
-        assert covered[0].get_linestyle() != covered[1].get_linestyle()
-        assert all(line.get_linewidth() == mpl.rcParams["lines.linewidth"] for line in covered)
+        image = ax.images[0]
+        assert image.get_cmap().name == plotstyle.get_style()["cmap"]
+        x, y = np.rint(ax.wcs.world_to_pixel(sky.skycoord)).astype(int)
+        values = image.get_array()[y, x]
+        assert np.ma.is_masked(values[0])
+        np.testing.assert_allclose(values[1:], np.log10((probability / area)[1:]))
+        assert ax.wcs.world_to_pixel_values(10, 0)[0] < ax.wcs.world_to_pixel_values(350, 0)[0]
+        assert list(ax.wcs.wcs.ctype) == ["RA---MOL", "DEC--MOL"]
+        keys = {text.get_text(): line for text, line in zip(fig.legends[0].texts, fig.legends[0].get_lines())}
+        assert keys["GBM (observed)"].get_linestyle() != keys["EP (observed)"].get_linestyle()
         # pyplot.close detaches the original renderer on Matplotlib 3.11.
         FigureCanvasAgg(fig).draw()
         renderer = fig.canvas.get_renderer()
@@ -491,14 +488,14 @@ def test_gw_preserves_probability_ra_left_and_pdf_keys(tmp_path, saved_figures, 
         box = map_legend.get_window_extent(renderer)
         assert fig.bbox.contains(*box.p0) and fig.bbox.contains(*box.p1)
         assert not any(box.overlaps(panel.get_tightbbox(renderer)) for panel in fig.axes)
-        assert all(r"$^\circ$" in text.get_text() for text in ax.get_xticklabels())
+        assert ax.coords[0].get_format_unit() == u.deg
         diagnostic_fig, diagnostic_kwargs = saved_figures["diagnostic.png"]
         diagnostic_ax = diagnostic_fig.axes[0]
-        assert diagnostic_ax.collections[0].get_cmap().name == "Greys"
-        np.testing.assert_allclose(diagnostic_ax.collections[0].get_array(), probability)
+        assert diagnostic_ax.images[0].get_cmap().name == "Greys"
+        np.testing.assert_allclose(diagnostic_ax.images[0].get_array()[y, x][1:], values[1:])
         labels = {text.get_text(): text for text in diagnostic_ax.texts if isinstance(text, Annotation)}
         assert set(labels) == set(centers), "each of the 12 NaI and 2 BGO directions needs a direct name"
-        detector_points = {point.get_label(): point for point in diagnostic_ax.collections[1:]}
+        detector_points = {point.get_label(): point for point in diagnostic_ax.collections}
         legends = diagnostic_fig.findobj(Legend)
         assert len(legends) == 1
         legend_names = {text.get_text() for text in legends[0].get_texts()}
@@ -506,7 +503,7 @@ def test_gw_preserves_probability_ra_left_and_pdf_keys(tmp_path, saved_figures, 
         assert {"NaI", "BGO"} <= legend_names
         FigureCanvasAgg(diagnostic_fig).draw()
         for name, (ra, dec) in centers.items():
-            expected_xy = [-np.deg2rad((ra + 180) % 360 - 180), np.deg2rad(dec)]
+            expected_xy = diagnostic_ax.wcs.world_to_pixel_values(ra, dec)
             point, label = detector_points[name], labels[name]
             np.testing.assert_allclose(point.get_offsets(), [expected_xy], atol=1e-14)
             marker = MarkerStyle("^" if name.startswith("n") else "s")
@@ -517,9 +514,9 @@ def test_gw_preserves_probability_ra_left_and_pdf_keys(tmp_path, saved_figures, 
             assert label.xycoords == "data"
             np.testing.assert_allclose(label.xy, expected_xy, atol=1e-14)
             assert label.anncoords == "offset points"
-            offset = .6 * mpl.rcParams["font.size"] * np.array([1, 1 if dec >= 0 else -1])
-            assert label.get_verticalalignment() == ("bottom" if dec >= 0 else "top")
-            np.testing.assert_allclose(label.get_position(), offset)
+            offset = np.asarray(label.get_position())
+            assert all(abs(offset) >= .6 * mpl.rcParams["font.size"] - 1e-6)
+            assert label.get_verticalalignment() == ("bottom" if offset[1] > 0 else "top")
             np.testing.assert_allclose(label.get_transform().transform(label.get_position())
                                        - diagnostic_ax.transData.transform(expected_xy),
                                        offset * diagnostic_fig.dpi / 72)
@@ -579,17 +576,21 @@ def test_gbm_rendered_legend_has_own_space(tmp_path, saved_figures, theme, paper
         assert len(legends) == 1
         legend = legends[0]
         assert {text.get_text() for text in legend.texts} == {
-            "NaI", "BGO", "Earth-visible geometry", "POSHIST state", "GBM (observed)"}
+            "NaI", "BGO", "Earth occultation"}
         assert all(text.get_fontsize() == mpl.rcParams["legend.fontsize"] for text in legend.texts)
         legend_bbox = legend.get_window_extent(renderer)
         assert not legend_bbox.overlaps(ax.get_window_extent(renderer))
         assert not legend_bbox.overlaps(ax.get_tightbbox(renderer))
         assert fig.bbox.contains(*legend_bbox.p0)
         assert fig.bbox.contains(*legend_bbox.p1)
-        tick_boxes = [text.get_window_extent(renderer) for text in ax.get_xticklabels()]
-        assert not any(left.overlaps(right) for left, right in zip(tick_boxes, tick_boxes[1:]))
+        # WCSAxes draws celestial ticks separately from the hidden pixel axes.
+        tick_boxes = [box for coord in ax.coords for box in coord._ticklabels._all_bboxes]
+        assert tick_boxes
+        for i, box in enumerate(tick_boxes):
+            assert fig.bbox.contains(*box.p0) and fig.bbox.contains(*box.p1)
+            assert not any(box.overlaps(other) for other in tick_boxes[:i])
         assert bool(ax.get_title()) == (paper_canvas == "screen")
-        texts = [*ax.get_xticklabels(), *ax.get_yticklabels(), *ax.texts]
+        texts = list(ax.texts)
         if ax.get_title():
             texts.append(ax.title)
         assert len([text for text in texts if isinstance(text, Annotation)]) == 14

@@ -58,6 +58,18 @@ external_sources/
 # === Private analysis, examples and development records ===
 # Ignore rules do not remove already tracked files; use git rm --cached.
 /local_private/
+**/ep-cache/
+**/gbm-cache/
+*.mkf
+*.mkf.gz
+*.att
+*.att.gz
+*.orb
+*.orb.gz
+**/ground_tracks.npz
+**/ep-aux.json
+**/ep-layers.json
+**/wxt-plan.json
 examples/
 example/
 *.ipynb

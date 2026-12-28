@@ -326,3 +326,48 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `read_xray_rows` | `packages/jinwu-ep/src/jinwu/ep/epta/flux_density.py` | 读取 EP 演化记录，供谱密度和历史光变共用 | 是 |
 | `resolve_sky_inputs` / `reuse_sky_inputs` | `packages/jinwu-ep/src/jinwu/ep/epta/sky.py` | 解析天区输入路径并筛选上一版可复用的星表和切图 | 是 |
 | `write_ecsv` | `packages/jinwu/src/jinwu/utils/provenance.py` | 原子写出保留单位与元数据的 Astropy ECSV 表 | 是 |
+| `_write_gbm_spectrum`（内部） | `jinwu.fermi.gbm.pipeline` | 为 `extract_gbm_spectral_products` 统一写出 GDT 2.1 和 2.2 的源谱、背景谱和候选背景谱，保留计数误差和 GTI | 是 |
+| `scalar_time` | `jinwu.time` | 把单个 UTC 字符串、Time 或 GPS 秒整理成标量 UTC 时间 | 是 |
+| `celestial_image` | `jinwu.io.fits` | 从 FITS HDUList 取有效的二维或 RGB 图像、天球 WCS 和有效像元 | 是 |
+| `Localization` / `SkyFootprint` / `CoverageResult` / `footprint_from_circle` / `footprint_from_polygon` / `spherical_cap_moc` / `instrument_unions` / `exposure_moc` | `jinwu.localization.regions` | 仪器无关点位、圆、多边形、MOC、曝光区域与仪器并集 | 是 |
+| `credible_region` / `credible_region_stats` / `probability_in_footprint` / `refined_probability` / `pixel_indices` / `match_positions` | `jinwu.localization.skymap` | 原生 HEALPix 单元、密度排序、可信区积分与批量位置匹配 | 是 |
+| `allsky_xy` / `draw_sky_path` / `draw_moc` / `draw_region` / `draw_position` / `draw_density` / `draw_wcs_image` / `draw_wcs_circle` / `tangent_wcs` | `jinwu.plotting.sky` | 在已有天图或 WCS 轴绘制几何、定位和概率 | 是 |
+| `plot_sky_coverage` / `plot_cumulative_coverage` | `jinwu.coordination.sky` | 多仪器全天、局部及组合天图与累计覆盖图 | 是 |
+| `ExposureField.from_fits` / `coverage_history` / `coverage_at` / `simultaneous_coverage` | `jinwu.coordination.coverage` | 固定指向 GTI、累计覆盖、指定时刻的掩膜与概率并交 | 是 |
+| `plan_followup` / `limit_map` / `detection_probability` | `jinwu.coordination.planning` / `jinwu.coordination.sensitivity` | 目录指向、按原生像元的响应上限和恢复概率 | 是 |
+| `coincidence_ratio` / `time_slide_test` / `fraction_upper_limit` | `jinwu.statistics.coincidence` | 位置与时间符合、时间平移及零探测样本比例上界 | 是 |
+| `pointing_exposure` / `query_pointings` | `jinwu.ep.observation` | 配对 WXT/FXT 原生曝光，并按时刻查询 ESA 公开 EP 观测 | 是 |
+| `gbm_footprint` / `gbm_coverage_for_skymap` | `jinwu.fermi.gbm.coverage` | 从实测或回推姿态构建 GBM 几何掩膜，按需积分天图 | 是 |
+| `inspect_notice` / `event_history` | `jinwu.gw.events` | 单条 LVK 通知的快速判读及历次不可变公告与定位图比较 | 是 |
+| `read_gwtc` / `search_counterparts` / `match_catalog` / `match_target` / `match_positions` | `jinwu.gw.catalog` / `jinwu.gw.counterparts` / `jinwu.gw.skymap` | 从电磁源反查 GWTC、GraceDB 或 GWOSC 并匹配天图 | 是 |
+| `GWObservation` / `search_gbm` | `jinwu.gw.observation` / `jinwu.gw.followup` | GWOSC 时段、天线响应和 ASD，转交 GBM 定向搜索 | 是 |
+| `rank_galaxies` / `luminosity_bounds` / `injection_study` | `jinwu.gw.constraints` | 星系排名、光度距离传播和三维后验注入抽样 | 是 |
+| `event_summary` / `plot_changes` / `plot_matches` / `write_followup` / `circular_draft` | `jinwu.gw.report` | 值班快报、版本与匹配图、跟踪报告与人工复核草稿 | 是 |
+| `shade_moc` | `jinwu.plotting.sky` | 在全天图标记覆盖侧或地球遮挡侧 | 是 |
+| `plot_gbm_earth` | `jinwu.fermi.gbm.plot` | 按参考时刻绘制 GBM 轨迹、SAA 边界及 POSHIST 采样状态条 | 是 |
+| `read_gecam_b_geometry` | `jinwu.gecam.analysis` | 配对 POSATT 的四元数和 J2000 位置，输出 25 个 GRD 轴向和地球遮挡边界 | 是 |
+| `refined_probabilities` | `jinwu.localization.skymap` | 同阶细化球面边界、并集和交集，返回最终 MOC 与积分收敛记录 | 是 |
+| `gbm_regions_at` / `with_gbm_integrals` | `jinwu.fermi.gbm.coverage` | 共用几何、状态及探测器掩膜，将最终积分绑定到 GBM 结果 | 是 |
+| `layer_role` / `integrate_layers` | `jinwu.gw.layers` | 检查时间、来源与定位角色，积分有效仪器视场及其与 GBM 的交集 | 是 |
+| `validate_http_url` / `public_get` | `jinwu.utils.http` | 验证公开下载与逐跳重定向，限制尝试次数和超时 | 是 |
+| `notice_order` / `ordered_notices` | `jinwu.gw.gracedb` | 按公告发布时间及同文件修订号排序，去除未锁定的重复别名 | 是 |
+| `EPAttitude.open` / `at` / `rotation_at` / `EPFrame` | `jinwu.ep.attitude` | 插值 EP 姿态、轨道与可用状态，限制姿态缺口，不外推 | 是 |
+| `EPAttitude.earth_elevation` / `earth_visible` | `jinwu.ep.attitude` | 计算单方向或逐时方向相对 EP 几何地平线的角度和可见性 | 是 |
+| `wxt_teldefs` / `WXTGeometry.from_caldb` / `from_files` / `WXTDetector.from_teldef` | `jinwu.ep.wxt.fov` | 按时间和 CMOS 号选择及加载有效 TELDEF | 是 |
+| `WXTDetector.raw_to_det` / `pixel_to_sky` / `pointing` / `boundary` / `contains` | `jinwu.ep.wxt.fov` | 畸变校正、ICRS 逐片指向、边界及源查询 | 是 |
+| `WXTDetector.footprint` / `WXTField.as_moc` / `WXTGeometry.fields` / `footprint` / `pointing` | `jinwu.ep.wxt.fov` | 构造带时间的逐片及去重阵列视场，可按轨道遮挡细化 | 是 |
+| `WXTGeometry.find_cmos` / `transit_windows` / `plot` / `plot_wxt_fields` | `jinwu.ep.wxt.fov` | 查询命中芯片与过境采样，按模块绘制逐片 WXT 编号、重叠放大图、遮挡和天图 | 是 |
+| `fetch_wxt_auxiliary` / `WXTAuxiliary.layer` | `jinwu.ep.wxt.archive` | 按触发时间查询 EP 候选观测，从本地或 SFTP 取回并验证 ATT、ORB、MKF，生成可复用的 GW 图层 | 是 |
+| `svom_pointing` / `SVOMPointing.grm_centers` / `eclairs_footprint` / `masks` / `svom_earth` | `jinwu.coordination.svom` | 查询 SOQT 实际观测段，计算 GRM 三轴和 ECLAIRs 方形视场，用历史 TLE 与 WGS84 估计几何遮挡 | 是 |
+| `GW.update` / `load` / `credible_region` / `coverage` / `area` / `summary` / `plot` / `InstrumentView` | `jinwu.gw.api` | 单事件按需查询 GBM、WXT、GRM 与 ECLAIRs，增量归档、只读复现，查询指向、交集面积和后验概率 | 是 |
+| `GW.catalog` / `CatalogEvent` / `GW.catalog_skymap` / `GW.reweight` | `jinwu.gw.api`、`jinwu.gw.public_data` | 按 GraceDB 或 GWTC 编号锁定发布数据，选择正式定位图，在固定观测掩膜上重算概率 | 是 |
+| `GW.strain` / `StrainData.read` / `asd` / `whiten` / `q_transform` | `jinwu.gw.strain`、`jinwu.gw.api` | GWOSC 多台站应变、质量与注入筛选、离源噪声和时频分析 | 是 |
+| `GW.posterior` / `read_posterior` / `GWPosterior.summary` / `corner` | `jinwu.gw.posterior`、`jinwu.gw.api` | 读取指定 PESummary 后验、等尾区间与单模型波形配置 | 是 |
+| `matched_filter` / `MatchResult` / `plot_summary` / `plot_snr` | `jinwu.gw.waveform`、`jinwu.gw.strain_plot` | 投影双黑洞样本、网络共同延迟匹配、残差和诊断图 | 是 |
+| `gbm_detector_names` | `jinwu.fermi.detectors` | 按仪器顺序解析 NaI、BGO 或探头名，统一绘图标注 | 是 |
+| `gbm_saa_boundary` / `plot_gbm_earth(return_track=True)` | `jinwu.fermi.gbm.plot` | 选取 GDT 历史边界，复用原 POSHIST 轨迹和 SAA 标志 | 是 |
+| `EPFrame.saa` / `mkf_ground_track` | `jinwu.ep.attitude` | 从匹配的 MKF 行获取 EP 的 SAA 状态与星下点轨迹 | 是 |
+| `fetch_wxt_plan` / `read_wxt_plan` | `jinwu.ep.wxt.plan` | 保存官网滚动计划，按 UTC 时刻选择经网格校验的 WXT 计划视场 | 是 |
+| `svom_saa` / `svom_ground_track` | `jinwu.coordination.svom` | 复用 SVOM 轨道和 SSTOMP 的 GRM、ECLAIRs 规划边界，逐仪器估计 SAA | 是 |
+| `GW.saa` / `GW.earthmap` / `saa_status` / `plot_earthmap` | `jinwu.gw.api`、`jinwu.gw.earth` | 按同一份报告查看各仪器状态、来源、地面轨迹与时间条 | 是 |
+| `saaline(path, at=None)` | `jinwu.ep.attitude`，从 `jinwu.ep` 导入 | 读取本地 EP SAA 开放参考线，东经和纬度带单位，仅供绘图 | 是 |

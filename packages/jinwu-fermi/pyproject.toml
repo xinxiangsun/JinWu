@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-fermi"
-version = "0.5.9"
+version = "0.6.0"
 description = "Fermi/GBM instrument support for the jinwu analysis toolkit."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -13,8 +13,9 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.5.8,<0.6",
-    "astro-gdt>=2.1",
+    "jinwu>=0.6.0,<0.7",
+    # 2.2.2 cannot construct single-interval BackgroundRates for BAK.
+    "astro-gdt>=2.1,!=2.2.2",
     "astro-gdt-fermi>=2.1.1",
     "requests>=2.25",
 ]
@@ -31,11 +32,12 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-search = ["healpy>=1.17", "astropy-healpix>=1.0", "rich>=13", "PyYAML>=6"]
+sky = ["jinwu[sky]>=0.6.0,<0.7"]
+search = ["healpy>=1.17", "jinwu[skymap]>=0.6.0,<0.7", "rich>=13", "PyYAML>=6"]
 # Reuse JinWu's existing flat/multi-order probability-map reader (jinwu.localization.skymap).
 # Only astropy-healpix is needed; no longer depends on jinwu-gw (breaks the
 # former jinwu-fermi <-> jinwu-gw dependency cycle).
-search-skymap = ["astropy-healpix>=1.0"]
+search-skymap = ["jinwu[skymap]>=0.6.0,<0.7"]
 # Pure-Python response generation stack (batteries-free alternative to the
 # official SA_GBM_RSP_Gen.pl).  Install from the xinxiangsun forks checked
 # out under external_sources/ or via git+https:

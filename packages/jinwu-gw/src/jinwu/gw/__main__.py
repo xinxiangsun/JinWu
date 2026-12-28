@@ -1,4 +1,4 @@
-"""CLI entry point: ``python -m jinwu.gw {plot}``."""
+"""CLI entry point: ``python -m jinwu.gw {brief,plot,history,match}``."""
 
 from __future__ import annotations
 

@@ -1,7 +1,8 @@
-"""Translate native GECAM products into the shared one-source analysis inputs."""
+"""Translate native GECAM products into shared sky and source-analysis inputs."""
 from pathlib import Path
 
 import astropy.units as u
+from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.table import Table
 import numpy as np
@@ -9,7 +10,8 @@ import numpy as np
 from jinwu.ogip.channels import ChannelRule
 from jinwu.workflows.source_analysis import LightcurveProduct, SpectralObservation
 from jinwu.spectral.spectrum_prep import prepare_ogip_spectrum
-from jinwu.time import Time
+from jinwu.localization import SkyFootprint
+from jinwu.time import Time, scalar_time
 
 
 def _met_reference(header, telescope, *, allow_mission_epoch=True):
@@ -29,6 +31,74 @@ def _met_reference(header, telescope, *, allow_mission_epoch=True):
     if telescope not in {"GECAM-A", "GECAM-B"}:
         raise ValueError("Expected an explicit GECAM telescope and time reference")
     return Time(0, format="gecam").utc, "assumed GECAM-A/B mission epoch"
+
+
+def read_gecam_b_geometry(
+    posatt: str | Path, at: Time | str, *, max_offset: u.Quantity = 1 * u.s
+) -> tuple[dict[int, SkyCoord], SkyFootprint]:
+    """Return GECAM-B GRD axes (keys 1–25) and the occulted Earth disk.
+
+    Supply a native POSATT FITS and an Astropy Time or UTC timestamp. Use
+    the nearest recorded attitude and J2000 position within max_offset.
+    Halfway ties select the earlier sample as in PosAtt.get_quat.
+    The disk uses GECAMTools' zero-height Earth limb and the sample time.
+    Neither the axes nor the disk establishes live exposure, SAA or sensitivity.
+    """
+    from .backend import _backend
+
+    when = scalar_time(at)
+    tolerance = max_offset.to_value(u.s)
+    if np.ndim(tolerance) or not np.isfinite(tolerance) or tolerance <= 0:
+        raise ValueError("max_offset must be a positive scalar duration")
+    path = Path(posatt).expanduser().resolve()
+    with fits.open(path) as hdus:
+        header = hdus[0].header
+        if header.get("TELESCOP") != "GECAM-B":
+            raise ValueError("expected a GECAM-B POSATT file")
+        epoch, _ = _met_reference(header, "GECAM-B", allow_mission_epoch=False)
+        table = hdus["Orbit_Attitude"]
+        axes = [f"{axis}_J2000" for axis in "XYZ"]
+        if table.columns["TIME"].unit != "s" or any(table.columns[k].unit != "m" for k in axes):
+            raise ValueError("expected POSATT times in seconds and J2000 positions in metres")
+        # Match PosAtt.get_quat's nearest sample in one pass. The upstream
+        # reader exposes the quaternion but not its paired J2000 position.
+        times = table.data["TIME"]
+        # Native files round MJDREFF. A sub-microsecond epoch error can move
+        # an exact midpoint to the next sample or exclude the last sample.
+        met = when.gecam if abs(epoch.gecam) < 1e-6 else (when - epoch).to_value(u.s)
+        if not len(times) or not np.isfinite(times).all() or not np.all(np.diff(times) > 0):
+            raise ValueError("expected strictly increasing finite POSATT times")
+        if not times[0] <= met <= times[-1]:
+            raise ValueError("time outside POSATT interval")
+        index = int(np.argmin(np.abs(times - met)))
+        delta = float(times[index] - met)
+        if abs(delta) > tolerance:
+            raise ValueError("no POSATT sample within max_offset")
+        row = table.data[index]
+        xyz = [float(row[k]) for k in axes]
+        quat = np.array([row[f"Q{i}"] for i in range(1, 5)], dtype=float)
+        if not np.isfinite(xyz).all() or not np.isclose(np.linalg.norm(quat), 1, atol=1e-3):
+            raise ValueError("invalid GECAM-B position or quaternion")
+        quality = int(row["TIME_Quality"])
+
+    _backend()
+    from gecam import coord
+    from gecam.data.detector import GRD
+
+    directions = {}
+    for number in range(1, 26):
+        detector = GRD(number)
+        detector.set_satellite("b")
+        ra, dec = coord.thetaphi_to_radec(*detector.direction, quat, satellite="b")
+        directions[number] = SkyCoord(ra, dec, unit=u.deg)
+    earth = SkyFootprint(
+        "GECAM-B Earth", kind="occultation", source=str(path), valid_at=when + delta * u.s,
+        center=SkyCoord(*coord.geocenter_in_radec(*xyz), unit=u.deg),
+        radius=coord.geo_half_angle(*xyz) * u.deg,
+        metadata=dict(instrument="GECAM-B", requested_utc=when.utc.isot,
+                      sample_offset_s=delta, time_quality=quality),
+    )
+    return directions, earth
 
 
 def prepare_gecam_spectra(source_files, background_files, responses, *, outdir,

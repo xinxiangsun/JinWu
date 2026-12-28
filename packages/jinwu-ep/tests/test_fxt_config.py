@@ -40,7 +40,7 @@ def test_fxt_default_fit_band_is_owned_by_the_preset(tmp_path):
 def test_fxt_rejects_wrong_standard_products_before_fitting(tmp_path):
     root = tmp_path / "raw"
     workspace = tmp_path / "prepared"
-    obsid = "01709322835"
+    obsid = "00000000001"
     source = FXTInput(target_id="target", root=root, ra_deg=1.0, dec_deg=2.0, obsids=(obsid,),
                       intervals={obsid: [(60, 70)]}, response_compatible=True, output_root=tmp_path / "fit")
     report = write_json(workspace / "fxt_products.json", {
@@ -50,7 +50,7 @@ def test_fxt_rejects_wrong_standard_products_before_fitting(tmp_path):
                          count_band_keV=(0.3, 10.0), products={"report": str(report)})
     for changes, reason in [
         ({"output_root": root / "results"}, "outside the input product directory"),
-        ({"obsids": ("01709322836",)}, "requested observation IDs"),
+        ({"obsids": ("00000000002",)}, "requested observation IDs"),
         ({"target_id": "other"}, "requested source"),
         ({"trigger_time_utc": "2026-01-19T00:13:48"}, "intervals changed in mission time"),
     ]:
@@ -74,7 +74,7 @@ def test_fxt_reanchors_prepared_count_plots_without_changing_the_extraction(tmp_
     from jinwu.ep.fxt import pipeline as module
     from jinwu.time import Time
 
-    obsid = "01709322835"
+    obsid = "00000000001"
     trigger = "2026-01-19T00:13:48"
     t0 = float(Time(trigger, scale="utc").ep)
     workspace = tmp_path / "prepared"
@@ -122,7 +122,7 @@ def test_fxt_discovery_prepares_only_the_requested_observation(tmp_path, monkeyp
     from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle
     from jinwu.ep.fxt import pipeline as module
 
-    obsids = ("01709322835", "01709322836")
+    obsids = ("00000000001", "00000000002")
     bundles = []
     for obsid in obsids:
         source = DataFile(tmp_path / f"{obsid}.pha", "source_pha", "test", "EP", "FXT",
@@ -172,7 +172,7 @@ def test_fxt_catalog_selection_preserves_events_and_can_be_reused(tmp_path, monk
     from jinwu.ep.fxt import pipeline as module
     from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle
 
-    obsid = "08500000538"
+    obsid = "00000000003"
     bundles = []
     files = []
     for detector in ("FXTA", "FXTB"):
@@ -211,12 +211,12 @@ def test_fxt_catalog_selection_preserves_events_and_can_be_reused(tmp_path, monk
         job = pipeline(
             config, catalog, ra_deg=10, dec_deg=20, obsids=(obsid,),
             output_root=tmp_path.parent / "results", galactic_nh_1e22=0.1,
-            **{name_keyword: "EP260119a"},
+            **{name_keyword: "EP-example"},
         )
         assert job.input.root == tmp_path and job.galactic_nh == 0.1
-        assert job.input.target_name == "EP260119a"
+        assert job.input.target_name == "EP-example"
         data = asdict(job.input)
-        assert data["target_id"] == "EP260119a"
+        assert data["target_id"] == "EP-example"
         assert "target_name" not in data
         spectra, manifests = job._discover(tmp_path / "results", False)
         assert [item.module for item in spectra] == expected
@@ -234,7 +234,7 @@ def test_fxt_catalog_selection_preserves_events_and_can_be_reused(tmp_path, monk
 def test_fxt_catalog_rejects_ambiguity_and_conflicting_inputs(tmp_path):
     from jinwu.instruments import Catalog, DataFile, Manifest, SpectrumBundle
 
-    obsid = "08500000538"
+    obsid = "00000000003"
     source = DataFile(tmp_path / "source.pha", "source_pha", "test", "EP", "FXT", obsid=obsid)
     bundle = SpectrumBundle(source, None, None, None, "FXTA", obsid)
     manifest = Manifest(tmp_path, "EP", "FXT", "test", bundles=[bundle])
@@ -263,4 +263,4 @@ def test_fxt_catalog_requires_consistent_target_names(tmp_path):
     with pytest.raises(TypeError, match="target_name is required"):
         FXTPipeline.from_catalog(catalog, **options)
     with pytest.raises(ValueError, match="target_name and target_id must agree"):
-        FXTPipeline.from_catalog(catalog, target_name="EP260119a", target_id="other", **options)
+        FXTPipeline.from_catalog(catalog, target_name="EP-example", target_id="other", **options)

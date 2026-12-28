@@ -13,6 +13,8 @@ from astropy.coordinates import SkyCoord
 from astropy.io import fits
 from astropy.wcs import WCS
 
+from jinwu.io.fits import celestial_image
+
 from .catalogs import DR11, NoImageCoverage, _cone, _direct_get, dr11_cutout_request, dr11_rgb
 
 
@@ -38,30 +40,7 @@ def _cutout_image(hdus):
     """Read celestial FITS images with grayscale, CDS RGB(A) or DR11 grz axes."""
     if hdus[0].header.get("VERSION") == "DR11" and hdus[0].header.get("NAXIS") == 3:
         return dr11_rgb(hdus)
-    for hdu in hdus:
-        data = hdu.data
-        if data is None:
-            continue
-        grayscale = data.ndim == 2
-        rgb = data.ndim == 3 and data.shape[0] in (3, 4) and data.dtype == np.uint8 and "CTYPE3" not in hdu.header
-        if not (grayscale or rgb):
-            continue
-        wcs = WCS(hdu.header)
-        if not wcs.has_celestial:
-            continue
-        if grayscale:
-            usable = np.isfinite(data)
-        else:
-            data = np.moveaxis(data, 0, -1)
-            usable = data[..., 3] > 0 if data.shape[-1] == 4 else np.any(data != 0, axis=-1)
-        if not usable.any():
-            raise NoImageCoverage("No usable survey pixels cover this field")
-        if hdu.header.get("INSTRUME") != "ROSAT":
-            visible = data[..., :3] if data.ndim == 3 else data
-            if np.all(np.ptp(visible[usable], axis=0) == 0):
-                raise NoImageCoverage("Blank optical cutout")
-        return data, wcs.celestial, usable
-    raise ValueError("Finding chart requires a celestial WCS FITS image")
+    return celestial_image(hdus, survey=True)
 
 
 def _coverage(wcs, usable, circles, counterparts):

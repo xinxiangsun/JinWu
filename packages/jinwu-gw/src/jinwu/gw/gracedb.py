@@ -7,18 +7,24 @@ and provenance in jinwu's explicit data contracts.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import hashlib
 import json
 import re
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from itertools import islice
+from pathlib import Path
 from typing import Any, Iterable
 from urllib.parse import urlparse
 
-from .models import scalar_time
+import requests
+from jinwu.utils.http import public_get
 
+from .models import scalar_time
 
 _SUPEREVENT_PATTERN = re.compile(r"^(?:MS|TS|S)\d{6}[a-z]+$", re.IGNORECASE)
 _NOTICE_PATTERN = re.compile(
-    r"^(?P<sid>(?:MS|TS|S)\d{6}[a-z]+)-(?P<kind>preliminary|initial|update|retraction)\.json(?:,(?P<version>\d+))?$",
+    r"^(?P<sid>(?:MS|TS|S)\d{6}[a-z]+)-(?P<kind>earlywarning|preliminary|initial|update|retraction)\.json(?:,(?P<version>\d+))?$",
     re.IGNORECASE,
 )
 
@@ -28,6 +34,9 @@ def normalize_superevent_id(value: str) -> str:
     text = str(value).strip()
     parsed = urlparse(text)
     if parsed.scheme:
+        if (parsed.scheme != "https" or parsed.hostname != "gracedb.ligo.org"
+                or parsed.username is not None or parsed.port not in (None, 443)):
+            raise ValueError("expected an official GraceDB superevent URL")
         parts = [part for part in parsed.path.split("/") if part]
         try:
             text = parts[parts.index("superevents") + 1]
@@ -46,6 +55,8 @@ class GraceDBNotice:
     url: str
     payload: dict[str, Any]
     content: bytes
+    downloaded_at: str | None = None
+    map_files: tuple[tuple[str, str], ...] = ()
 
     @property
     def created(self):
@@ -55,6 +66,35 @@ class GraceDBNotice:
         return scalar_time(value)
 
 
+def notice_order(created, alert_type, version):
+    """Return (UTC, stage rank, numeric revision), the public three-item contract."""
+    stages = ("EARLYWARNING", "PRELIMINARY", "INITIAL", "UPDATE", "RETRACTION")
+    stage = str(alert_type).upper()
+    suffix = str(version).partition(",")[2]
+    return (
+        scalar_time(created),
+        stages.index(stage) if stage in stages else -1,
+        int(suffix) if suffix.isdigit() else -1,
+    )
+
+
+def _revision_key(created, alert_type, version):
+    """Compare revision numbers only within the same filename."""
+    time, stage, number = notice_order(created, alert_type, version)
+    filename, sep, _ = str(version).partition(",")
+    return time, stage, filename if sep else "", number
+
+
+def ordered_notices(notices: Iterable[GraceDBNotice]) -> list[GraceDBNotice]:
+    """Keep immutable revisions, ignoring redundant aliases. A tied retraction wins."""
+    notices = list(notices)
+    versioned = {n.filename.partition(",")[0] for n in notices if "," in n.filename}
+    return sorted(
+        (n for n in notices if n.filename not in versioned),
+        key=lambda n: _revision_key(n.created, n.payload.get("alert_type"), n.filename),
+    )
+
+
 class GraceDBClient:
     """Small read-only façade over :class:`ligo.gracedb.rest.GraceDb`.
 
@@ -62,13 +102,32 @@ class GraceDBClient:
     anonymous access is used and no credential discovery is required.
     """
 
-    def __init__(self, *, backend: Any | None = None, max_results: int = 100):
+    def __init__(self, *, backend: Any | None = None, max_results: int = 100,
+                 allow_proxy_dns: bool = False, timeout: float = 30.):
         if backend is None:
             try:
                 from ligo.gracedb.rest import GraceDb
             except ImportError as exc:  # pragma: no cover - package dependency
                 raise RuntimeError("jinwu-gw needs ligo-gracedb for GraceDB access") from exc
-            backend = GraceDb(force_noauth=True, retries=3)
+
+            class AnonymousGraceDb(GraceDb):
+                # GraceDb.request forces redirects on. Use its templates, session,
+                # streaming and response hooks, with explicit per-hop GET policy.
+                def request(self, method, url, **kwargs):
+                    if method.upper() != "GET":
+                        raise ValueError("anonymous GraceDB transport is read-only")
+                    kwargs.pop("allow_redirects", None)
+                    kwargs.pop("timeout", None)
+                    kwargs["auth"] = lambda request: request  # no implicit netrc
+
+                    def get(target, **options):
+                        return requests.Session.request(self, "GET", target, **options)
+
+                    return public_get(url, get=get, allow_proxy_dns=allow_proxy_dns,
+                                      timeout=timeout, **kwargs)
+
+            backend = AnonymousGraceDb(force_noauth=True, retries=0)
+            backend.trust_env = False
         self._backend = backend
         self.max_results = int(max_results)
         if self.max_results <= 0:
@@ -80,15 +139,26 @@ class GraceDBClient:
         if limit <= 0:
             raise ValueError("max_results must be positive")
         response = self._backend.superevents(query=query, max_results=limit)
-        if hasattr(response, "json"):
+        if not hasattr(response, "json"):
+            # The official generator follows links.next. Stop before it fetches
+            # an additional page whose rows would all be discarded.
+            return [dict(row) for row in islice(response, limit)]
+        rows = []
+        visited = set()
+        while len(rows) < limit:
             payload = response.json()
-            if isinstance(payload, dict):
-                rows: Iterable[Any] = payload.get("superevents", payload.get("results", ()))
-            else:
-                rows = payload
-        else:
-            rows = response
-        return [dict(row) for row in rows if isinstance(row, dict)][:limit]
+            if not isinstance(payload, dict):
+                rows.extend(payload)
+                break
+            rows.extend(payload.get("superevents", payload.get("results", ())))
+            url = payload.get("links", {}).get("next") or payload.get("next")
+            if not url or len(rows) >= limit:
+                break
+            if url in visited:
+                raise ValueError("repeated GraceDB pagination URL")
+            visited.add(url)
+            response = self._backend.get(url)
+        return [dict(row) for row in rows[:limit]]
 
     def metadata(self, superevent_id: str) -> dict[str, Any]:
         """Return the public superevent representation."""
@@ -113,44 +183,104 @@ class GraceDBClient:
     def file_bytes(self, superevent_id: str, filename: str) -> bytes:
         """Read one public GraceDB file through the official client."""
         sid = normalize_superevent_id(superevent_id)
-        response = self._backend.files(sid, filename)
-        # ``ligo-gracedb`` returns urllib3's ``HTTPResponse`` for file bytes,
-        # whereas injected clients and older releases expose ``content``.
-        payload = getattr(response, "content", None)
-        if payload is None:
-            payload = getattr(response, "data", None)
-        if payload is None and hasattr(response, "read"):
-            payload = response.read()
-        if payload is None:
-            raise ValueError(f"GraceDB file response for {filename!r} has no byte payload")
-        return bytes(payload)
+        if not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.+-]*(?:,[0-9]+)?", filename):
+            raise ValueError("expected a GraceDB file name, optionally followed by ,version")
+        from urllib3.exceptions import ProtocolError, ReadTimeoutError
 
-    def notices(self, superevent_id: str) -> list[GraceDBNotice]:
-        """Read every public JSON alert notice attached to a superevent."""
+        # GraceDB's retries stop at the HTTP headers. Retry a dropped streamed
+        # body once, reopening the requested immutable file from byte zero.
+        for attempt in range(2):
+            response = self._backend.files(sid, filename)
+            try:
+                payload = getattr(response, "content", None)
+                if payload is None:
+                    payload = getattr(response, "data", None)
+                if payload is None and hasattr(response, "read"):
+                    payload = response.read()
+                if payload is None:
+                    raise ValueError(f"GraceDB file response for {filename!r} has no byte payload")
+                return bytes(payload)
+            except (ProtocolError, ReadTimeoutError) as exc:
+                if attempt:
+                    exc.add_note(f"reading {sid} / {filename}")
+                    raise
+            finally:
+                if hasattr(response, "close"):
+                    response.close()
+
+    def notices(
+        self,
+        superevent_id: str,
+        *,
+        versions_only: bool = False,
+        filename: str | None = None,
+        cache: Path | None = None,
+        offline: bool = False,
+    ) -> list[GraceDBNotice]:
+        """Read public JSON notices, optionally skipping aliases or selecting one filename."""
         sid = normalize_superevent_id(superevent_id)
         result: list[GraceDBNotice] = []
-        for filename, url in self.files(sid).items():
+        if filename is not None:
+            match = _NOTICE_PATTERN.fullmatch(filename)
+            if not match or not match["version"] or normalize_superevent_id(match["sid"]) != sid:
+                raise ValueError("lock a notice with its full filename,version for this event")
+        if offline:
+            if not filename or cache is None:
+                raise ValueError("offline GraceDB requires a pinned --notice-version and a cache")
+            listing = {filename: f"https://gracedb.ligo.org/api/v2/superevents/{sid}/files/{filename}"}
+        else:
+            listing = self.files(sid)
+        maps = tuple((name, url) for name, url in listing.items()
+                     if re.fullmatch(r"[A-Za-z0-9_+.-]+\.multiorder\.fits,\d+", name, re.I))
+        if filename is not None:
+            listing = {filename: listing[filename]} if filename in listing else {}
+        aliases = {name.partition(",")[0] for name in listing if "," in name} if versions_only else set()
+        for filename, url in listing.items():
+            downloaded_at = None
+            if filename in aliases:
+                continue
             match = _NOTICE_PATTERN.fullmatch(filename)
             if match is None or normalize_superevent_id(match.group("sid")) != sid:
                 continue
-            content = self.file_bytes(sid, filename)
+            # Always refresh the listing. Only immutable revisions can be reused.
+            content = None
+            can_cache = cache is not None and match.group("version") is not None
+            if can_cache:
+                for saved in cache.glob(f"{filename}.*.json"):
+                    raw = saved.read_bytes()
+                    if hashlib.sha256(raw).hexdigest() == saved.stem.split(".")[-1]:
+                        content = raw
+                        downloaded_at = datetime.fromtimestamp(saved.stat().st_mtime, timezone.utc).isoformat()
+                        break
+            cached = content is not None
+            if not cached:
+                if offline:
+                    raise FileNotFoundError(f"no verified offline copy of {filename}")
+                content = self.file_bytes(sid, filename)
+                downloaded_at = datetime.now(timezone.utc).isoformat()
             try:
                 payload = json.loads(content.decode("utf-8"))
             except (UnicodeDecodeError, json.JSONDecodeError) as exc:
                 raise ValueError(f"invalid GraceDB notice {filename}") from exc
             if not isinstance(payload, dict):
                 raise ValueError(f"GraceDB notice {filename} is not a JSON object")
-            result.append(GraceDBNotice(filename, url, payload, content))
+            if payload.get("superevent_id") != sid:
+                raise ValueError(f"notice ID mismatch for {filename}")
+            if can_cache and not cached:
+                cache.mkdir(parents=True, exist_ok=True)
+                (cache / f"{filename}.{hashlib.sha256(content).hexdigest()}.json").write_bytes(content)
+            result.append(GraceDBNotice(filename, url, payload, content, downloaded_at, maps))
         return result
 
-    def select_notice(self, superevent_id: str, notice_version: str | None = None) -> GraceDBNotice:
+    def select_notice(self, superevent_id: str, notice_version: str | None = None, *,
+                      cache: Path | None = None, offline: bool = False) -> GraceDBNotice:
         """Choose a requested notice, or the newest by public creation time."""
-        notices = self.notices(superevent_id)
+        notices = self.notices(superevent_id, versions_only=notice_version is None,
+                               filename=notice_version, cache=cache, offline=offline)
         if notice_version is not None:
-            for notice in notices:
-                if notice.filename == notice_version:
-                    return notice
+            if notices:
+                return notices[0]
             raise FileNotFoundError(f"GraceDB notice {notice_version!r} is not available")
         if not notices:
-            raise FileNotFoundError(f"no public JSON notices for {superevent_id}")
-        return max(notices, key=lambda notice: (notice.created, notice.filename))
+            raise FileNotFoundError(f"no supported public JSON notices for {superevent_id}; use --skymap with --time")
+        return ordered_notices(notices)[-1]

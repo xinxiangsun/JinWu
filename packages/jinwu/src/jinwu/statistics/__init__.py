@@ -3,6 +3,9 @@
 from importlib import import_module
 
 _EXPORTS = {
+    "coincidence_ratio": "coincidence",
+    "time_slide_test": "coincidence",
+    "fraction_upper_limit": "coincidence",
     "snr": "significance",
     "li_ma_snr": "significance",
     "OneSidedLevel": "upperlimit",

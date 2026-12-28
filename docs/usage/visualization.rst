@@ -21,6 +21,82 @@
 叠加前核查时间参考、能段、物理单位与背景处理，不能因曲线画在同一张图就直接比较。
 ``LightcurveFitter.plot_fit`` 返回主图/残差图两个 Axes，见 :doc:`lightcurve`。
 
+多仪器天图
+----------
+
+基础图只需 ``jinwu-coordination`` 及其核心依赖。
+位置、误差圈和视场分别用 ``Localization`` 与 ``SkyFootprint`` 表示。
+下面用示意坐标演示跨 0 度的视场。半径是球面角距，置信度由输入提供。
+
+.. code-block:: python
+
+   import astropy.units as u
+   from astropy.coordinates import SkyCoord
+   from jinwu.localization import Localization, SkyFootprint
+   from jinwu.coordination import plot_sky_coverage
+
+   center = SkyCoord(359.9, 20, unit="deg")
+   positions = [
+       Localization("Source A", center, 3*u.arcmin, confidence=0.9),
+       Localization("Source B", SkyCoord(0.12, 20.15, unit="deg"), 8*u.arcmin),
+   ]
+   fields = [
+       SkyFootprint("Camera A", center=center, radius=1*u.deg),
+       SkyFootprint("Camera B", vertices=SkyCoord(
+           [358.7, 0.8, 1.2, 359.0], [19.4, 19.1, 20.4, 20.6], unit="deg")),
+   ]
+   fig, (wide, local) = plot_sky_coverage(
+       view="both", center=center, radius=1.8*u.deg,
+       localizations=positions, footprints=fields,
+   )
+   fig.savefig("pointings.png", dpi=250, bbox_inches=None)
+
+``view="allsky"`` 单独画赤经向左的 Mollweide 图。``central_ra=180*u.deg`` 可把接缝移到零度。
+``view="local"`` 单独画 WCS 图。空白图的 ``radius`` 为 TAN 投影中心到边中点的角距。
+传入 ``background="image.fits"`` 或 ``(image, wcs)`` 时沿用原始 WCS，可省略中心和半径来显示全图。
+传入 ``ax=`` 可复用已有坐标轴，组合图传同一 Figure 的两个轴。
+函数返回 Figure 和轴，不保存或关闭图。使用同一 ``colors={"Camera A": "#0072B2"}``
+可对齐 ``plot_coverage_timeline`` 的颜色。多块探测器可在视场的
+``metadata={"instrument": "WXT"}`` 中指定共同的分组名称。
+
+叠加概率图和曝光
+~~~~~~~~~~~~~~~~
+
+``jinwu-coordination[sky]`` 增加 HEALPix、MOC 和曝光栅格化依赖，无需 GW 或 Fermi。
+给 ``plot_sky_coverage`` 传 ``skymap=load_skymap("map.fits")`` 即可显示概率密度
+与 50%、90% 可信区。使用图像背景时局部图保留可信区轮廓。
+``levels=()`` 关闭轮廓。全天图上的 MOC 轮廓最多显示到 7 阶，局部图基于原始 MOC
+在视窗采样，概率积分始终使用计算用的区域。显示栅格可能看不清很小的区域。
+
+.. code-block:: python
+
+   from jinwu.ep import pointing_exposure
+   from jinwu.coordination import ExposureField, coverage_at, coverage_history
+   from jinwu.localization import load_skymap
+   from jinwu.time import Time
+
+   t0 = Time("2024-09-24T10:32:20", scale="utc")
+   events = "ep00000000001wxt14po_cl.evt"
+   wxt = ExposureField.from_fits("WXT", pointing_exposure(events), events)
+   masks = coverage_at([wxt], time=t0)
+   history, union = coverage_history(None, [wxt], time=t0)
+   fig, ax = plot_sky_coverage(footprints=[wxt], at=t0)
+   fig.savefig("wxt.png", dpi=250, bbox_inches=None)
+
+本例用 ``jinwu-ep`` 从标准事件文件名找配套曝光。也可直接把两份文件路径传给
+``ExposureField.from_fits``。固定指向假设下，``at=`` 按半开 GTI 筛选。
+没有概率图时，``coverage_history`` 返回平方度，概率列保持掩蔽。
+``coverage_at`` 先按仪器求并，再计算当前活跃仪器的并与交。无活跃仪器返回空字典。
+累计曝光图不能还原变指向或转动观测在某一瞬间的视场。
+
+对有实测姿态的 GBM，可用 ``jinwu-fermi[sky]`` 提供的
+``gbm_footprint(read_gbm_geometry(path, t0))`` 直接构造图层。
+有 GW 预警时，可传 :doc:`gw_coverage` 中的 ``gbm.footprint`` 或 ``gbm.geometry_footprint``。
+前者包含状态与角度筛选，后者只扣除地球遮挡。预测图层仅作几何估计。
+在已加载的报告上可用 ``gw.plot(gbm_detectors="NaI")`` 选择探头标注，
+用 ``gw.earthmap()`` 核对 GBM、WXT、GRM 和 ECLAIRs 各自的 SAA 依据及轨迹。
+
+
 多仪器观测时段
 --------------
 
@@ -61,7 +137,7 @@
    from jinwu.plotting.plotstyle import paper_style, save_figure
    from jinwu.time import Time
 
-   t0 = Time("2026-01-19T00:13:08.8249", scale="utc")
+   t0 = Time("2025-01-01T00:00:00", scale="utc")
    windows = {
        "EP/WXT": read_gti("wxt_source.evt"),
        "Swift/BAT": read_gti("bat_survey.dph.gz"),

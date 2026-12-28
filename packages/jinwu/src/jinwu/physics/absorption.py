@@ -4,8 +4,8 @@ Element-resolved neutral X-ray opacity, evaluated in an isolated XSPEC worker.
 
 ``tbabs`` is an ISM effective-opacity model (including its H2/grain assumptions);
 ``atomic`` uses vphabs with Verner photoelectric cross sections, without scattering.
-The decomposition generalizes EP260119a R07's H-baseline subtraction and closure
-check. No target, redshift, column density, response or fit state is implicit.
+The decomposition uses H-baseline subtraction and a closure check.
+No target, redshift, column density, response or fit state is implicit.
 References: Wilms et al. 2000, ApJ 542, 914; Verner et al. 1996, ApJ 465, 487;
 https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/XSmodelTbabs.html
 https://heasarc.gsfc.nasa.gov/docs/software/xspec/manual/XSmodelPhabs.html

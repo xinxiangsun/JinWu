@@ -1,173 +1,30 @@
-"""EP/BAT and other time-tagged sky footprint readers."""
+"""Load sourced fields, select them at one epoch, and integrate joint coverage."""
 
 from __future__ import annotations
 
 import json
-import math
+from dataclasses import replace
+from functools import reduce
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any
 
 import astropy.units as u
-from astropy.coordinates import SkyCoord
-import numpy as np
+from jinwu.localization import (
+    SkyFootprint,
+    footprint_from_circle,
+    footprint_from_polygon,
+    refined_probabilities,
+    spherical_cap_moc,
+)
+from jinwu.time import scalar_time
 
-from .models import SkyFootprint, scalar_time
-
-
-def _adaptive_cap_moc(center: SkyCoord, radius: u.Quantity, max_depth: int):
-    """Rasterize a spherical cap with a conservative nested-HEALPix boundary.
-
-    This is used only when MOCPy's cone wrapper returns an area incompatible
-    with its own pixel-resolution bound (observed for symmetric coordinates
-    with some mocpy/Astropy combinations).  Interior cells are retained at
-    their first wholly-contained level and boundary cells are retained at the
-    requested maximum level.
-    """
-    import healpy as hp
-    from mocpy import MOC
-
-    depth = int(max_depth)
-    cap_radius = float(radius.to_value(u.rad))
-    vector = np.asarray(center.icrs.cartesian.xyz.value, dtype=float).reshape(3)
-    vector /= np.linalg.norm(vector)
-    candidates = np.arange(12, dtype=np.int64)
-    selected_ipix: list[np.ndarray] = []
-    selected_depth: list[np.ndarray] = []
-    for order in range(depth + 1):
-        nside = 2**order
-        x, y, z = hp.pix2vec(nside, candidates, nest=True)
-        dot = np.clip(vector[0] * x + vector[1] * y + vector[2] * z, -1.0, 1.0)
-        distance = np.arccos(dot)
-        pixel_radius = float(hp.max_pixrad(nside))
-        inside = distance + pixel_radius <= cap_radius
-        outside = distance - pixel_radius > cap_radius
-        take = inside if order < depth else ~outside
-        if np.any(take):
-            selected_ipix.append(candidates[take])
-            selected_depth.append(np.full(np.count_nonzero(take), order, dtype=np.uint8))
-        boundary = ~(inside | outside)
-        if order == depth or not np.any(boundary):
-            break
-        candidates = (candidates[boundary, None] * 4 + np.arange(4, dtype=np.int64)).reshape(-1)
-    if not selected_ipix:
-        return MOC.new_empty(max_depth=depth)
-    return MOC.from_healpix_cells(
-        ipix=np.concatenate(selected_ipix),
-        depth=np.concatenate(selected_depth),
-        max_depth=depth,
-    )
+__all__ = ["layer_role", "integrate_layers", "load_layers", "footprint_from_circle", "footprint_from_polygon", "spherical_cap_moc"]
 
 
-def spherical_cap_moc(
-    center: SkyCoord,
-    radius: u.Quantity | float,
-    *,
-    max_depth: int,
-) -> tuple[Any, str]:
-    """Return a cap MOC and the construction method used.
-
-    ``MOC.from_cone`` is preferred.  Its sky fraction is checked against the
-    analytic cap area; an adaptive HEALPix construction replaces only a
-    demonstrably bad cone result, preserving a finite-resolution MOC rather
-    than approximating the cap with a fixed polygon.
-    """
-    from mocpy import MOC
-
-    radius_q = u.Quantity(radius, u.deg).to(u.deg)
-    expected_fraction = (1.0 - math.cos(float(radius_q.to_value(u.rad)))) / 2.0
-    # At order 10, a 1e-4 all-sky fraction is already looser than the cap
-    # boundary discretization in normal operation yet rejects the known
-    # symmetric-coordinate cone failure by orders of magnitude.
-    tolerance = max(1e-6, 1e-4)
-    try:
-        moc = MOC.from_cone(
-            lon=center.icrs.ra,
-            lat=center.icrs.dec,
-            radius=radius_q,
-            max_depth=int(max_depth),
-        )
-        if abs(float(moc.sky_fraction) - expected_fraction) <= tolerance:
-            return moc, "mocpy_from_cone"
-    except (TypeError, ValueError, RuntimeError):
-        pass
-    return _adaptive_cap_moc(center.icrs, radius_q, int(max_depth)), "adaptive_healpix"
-
-
-def footprint_from_circle(
-    name: str,
-    *,
-    ra_deg: float,
-    dec_deg: float,
-    radius: u.Quantity | float,
-    source: str | None = None,
-    valid_at: str | None = None,
-    valid_from: str | None = None,
-    valid_to: str | None = None,
-    kind: str = "localization",
-    max_depth: int = 10,
-    metadata: dict[str, Any] | None = None,
-) -> SkyFootprint:
-    """Create an ICRS circular footprint or localization."""
-    center = SkyCoord(float(ra_deg) * u.deg, float(dec_deg) * u.deg, frame="icrs")
-    radius_q = u.Quantity(radius, u.deg).to(u.deg)
-    if radius_q.ndim or not math.isfinite(float(radius_q.value)) or float(radius_q.value) <= 0:
-        raise ValueError("footprint radius must be a finite positive angle")
-    moc, method = spherical_cap_moc(center, radius_q, max_depth=int(max_depth))
-    return SkyFootprint(
-        name=name,
-        moc=moc,
-        kind=kind,
-        source=source,
-        valid_at=scalar_time(valid_at) if valid_at else None,
-        center=center,
-        metadata={**(metadata or {}), "geometry_method": method, "native_moc_order": int(max_depth)},
-        valid_from=scalar_time(valid_from) if valid_from else None,
-        valid_to=scalar_time(valid_to) if valid_to else None,
-    )
-
-
-def footprint_from_polygon(
-    name: str,
-    *,
-    ra_deg: Iterable[float],
-    dec_deg: Iterable[float],
-    source: str | None = None,
-    valid_at: str | None = None,
-    valid_from: str | None = None,
-    valid_to: str | None = None,
-    kind: str = "footprint",
-    max_depth: int = 10,
-    metadata: dict[str, Any] | None = None,
-) -> SkyFootprint:
-    """Create a footprint from an ICRS polygon."""
-    from mocpy import MOC
-
-    center = SkyCoord(list(ra_deg), list(dec_deg), unit="deg", frame="icrs")
-    if center.size < 3:
-        raise ValueError("a polygon needs at least three vertices")
-    moc = MOC.from_polygon_skycoord(center, max_depth=int(max_depth))
-    # Average unit vectors rather than RA/DEC scalars so a polygon crossing
-    # 0/360 degrees receives a sensible representative center for plots.
-    vector = center.cartesian.xyz.mean(axis=1)
-    representative_cartesian = SkyCoord(
-        x=vector[0], y=vector[1], z=vector[2], unit="", representation_type="cartesian", frame="icrs"
-    ).icrs
-    representative = SkyCoord(
-        representative_cartesian.spherical.lon,
-        representative_cartesian.spherical.lat,
-        frame="icrs",
-    )
-    return SkyFootprint(
-        name=name,
-        moc=moc,
-        kind=kind,
-        source=source,
-        valid_at=scalar_time(valid_at) if valid_at else None,
-        center=representative,
-        metadata=metadata or {},
-        valid_from=scalar_time(valid_from) if valid_from else None,
-        valid_to=scalar_time(valid_to) if valid_to else None,
-    )
+def _isot(value):
+    utc = value.utc.replicate()
+    utc.precision = 9
+    return utc.isot
 
 
 def _footprint_from_record(record: dict[str, Any], *, base: Path, max_depth: int) -> SkyFootprint:
@@ -180,12 +37,42 @@ def _footprint_from_record(record: dict[str, Any], *, base: Path, max_depth: int
     dec_value = record.get("dec_deg", record.get("dec"))
     radius_value = record.get(
         "radius_deg",
-        record.get("error_radius_deg", record.get("error_radius" , record.get("radius"))),
+        record.get("error_radius_deg", record.get("error_radius", record.get("radius"))),
     )
-    default_kind = "localization" if any(
-        key in record for key in ("error_radius", "error_radius_deg", "confidence", "confidence_level")
-    ) else "footprint"
-    kind = str(record.get("kind", default_kind))
+    default_kind = (
+        "localization"
+        if any(
+            key in record for key in ("error_radius", "error_radius_deg", "confidence", "confidence_level")
+        )
+        else "footprint"
+    )
+    kind = str(record.get("kind", default_kind)).strip().lower()
+    if kind == "wxt_geometry":
+        raise ValueError("use kind=wxt_attitude with measured attitude and CALDB")
+    if record.get("frame", "icrs").lower() != "icrs":
+        raise ValueError("input coordinates must be ICRS")
+    confidence = record.get("confidence", record.get("confidence_level", record.get("credible_level")))
+    if confidence is not None and not 0 < float(confidence) <= 1:
+        raise ValueError("confidence must be in (0, 1]")
+    if default_kind == "localization" or "credible_level" in record:
+        kind = "localization"
+        radius_value = record.get("error_radius_deg", record.get("error_radius", radius_value))
+    if "exposure" in record:
+        from jinwu.coordination import ExposureField
+
+        if not record.get("events") or not record.get("instrument"):
+            raise ValueError("exposure layers require a matching events file and instrument")
+        field = ExposureField.from_fits(
+            record["instrument"], base / record["exposure"], base / record["events"],
+            threshold=float(record.get("threshold_s", 0)) * u.s, order=int(record.get("order", 11)),
+            gti_ext=record.get("gti_ext"),
+        )
+        return replace(field.footprint, name=name, source=source, metadata={
+            **record, **field.footprint.metadata, "exposure": str(base / record["exposure"]),
+            "gti_utc": [[_isot(a), _isot(b)]
+                        for a, b in field.intervals],
+            "native_moc_order": int(field.footprint.moc.max_order),
+        })
     if "skymap" in record or "probability_map" in record:
         map_path = Path(record.get("skymap") or record.get("probability_map"))
         if not map_path.is_absolute():
@@ -193,12 +80,16 @@ def _footprint_from_record(record: dict[str, Any], *, base: Path, max_depth: int
         from .skymap import credible_region, load_skymap, sky_map_footprint
 
         localization_map = load_skymap(map_path)
-        confidence = float(record.get("credible_level", record.get("confidence", 0.9)))
-        moc = credible_region(localization_map, confidence, max_depth=max_depth) if confidence < 1.0 else sky_map_footprint(localization_map)
+        confidence = 0.9 if confidence is None else float(confidence)
+        moc = (
+            credible_region(localization_map, confidence, max_depth=max_depth)
+            if confidence < 1.0
+            else sky_map_footprint(localization_map)
+        )
         return SkyFootprint(
             name=name,
             moc=moc,
-            kind=kind if kind != "footprint" else "localization",
+            kind="localization",
             source=source or str(map_path),
             valid_at=scalar_time(valid_at) if valid_at else None,
             valid_from=scalar_time(valid_from) if valid_from else None,
@@ -213,18 +104,18 @@ def _footprint_from_record(record: dict[str, Any], *, base: Path, max_depth: int
 
         moc = MOC.from_fits(path)
         return SkyFootprint(
-            name=name, moc=moc, kind=kind, source=source or str(path),
+            name=name,
+            moc=moc,
+            kind=kind,
+            source=source,
             valid_at=scalar_time(valid_at) if valid_at else None,
             valid_from=scalar_time(valid_from) if valid_from else None,
             valid_to=scalar_time(valid_to) if valid_to else None,
-            metadata={key: value for key, value in record.items() if key not in {"name", "kind", "source", "time", "valid_at", "valid_from", "valid_to", "start_time", "stop_time", "moc", "path"}},
+            metadata={**record, "native_moc_order": int(moc.max_order)},
         )
-    if (
-        not (record.get("vertices") or record.get("polygon"))
-        and (
-            any(key in record for key in ("radius_deg", "error_radius_deg", "error_radius", "radius"))
-            or record.get("shape") == "circle"
-        )
+    if not (record.get("vertices") or record.get("polygon")) and (
+        any(key in record for key in ("radius_deg", "error_radius_deg", "error_radius", "radius"))
+        or record.get("shape") == "circle"
     ):
         return footprint_from_circle(
             name,
@@ -238,6 +129,16 @@ def _footprint_from_record(record: dict[str, Any], *, base: Path, max_depth: int
             kind=kind,
             max_depth=max_depth,
             metadata=record,
+        )
+    if kind in {"position", "pointing", "candidate", "localization"} and ra_value is not None and dec_value is not None:
+        from astropy.coordinates import SkyCoord
+        from mocpy import MOC
+
+        # A direction by itself supplies no aperture or uncertainty area.
+        return SkyFootprint(
+            name, MOC.new_empty(max_depth=max_depth), kind=kind,
+            center=SkyCoord(ra_value, dec_value, unit=u.deg), source=source, metadata=record,
+            valid_at=valid_at, valid_from=valid_from, valid_to=valid_to,
         )
     vertices = record.get("vertices") or record.get("polygon")
     if vertices and isinstance(vertices, list) and isinstance(vertices[0], (list, tuple)):
@@ -276,12 +177,49 @@ def _footprint_from_record(record: dict[str, Any], *, base: Path, max_depth: int
     raise ValueError(f"unsupported footprint record for {name!r}")
 
 
-def load_layers(path: str | Path, *, max_depth: int = 10) -> list[SkyFootprint]:
+def _wxt_files(record, base, when):
+    """Resolve the exact auxiliary files and calibration versions used by this epoch."""
+    try:
+        from jinwu.ep.wxt import wxt_teldefs
+    except ImportError as exc:
+        raise ImportError("WXT attitude layers require jinwu-gw[ep]") from exc
+    if not record.get("attitude") or not record.get("caldb"):
+        raise ValueError("wxt_attitude requires attitude and caldb")
+    if str(record.get("instrument", "WXT")).upper() != "WXT":
+        raise ValueError("wxt_attitude is a WXT geometry layer")
+    if set(record) & {"skymap", "error_radius", "error_radius_deg", "confidence", "moc", "exposure", "vertices"}:
+        raise ValueError("supply localizations and other fields in separate layers")
+    files = {key: (base / Path(record[key]).expanduser()).resolve(strict=True)
+             for key in ("attitude", "orbit", "mkf", "caldb") if record.get(key)}
+    root = files.pop("caldb")
+    index, detectors = wxt_teldefs(root, time=when, cmos=record.get("cmos"))
+    return files, index, detectors
+
+
+def _wxt_layers(record, base, when):
+    from jinwu.ep import EPAttitude
+    from jinwu.ep.wxt import WXTGeometry
+
+    files, index, paths = _wxt_files(record, base, when)
+    att = files.pop("attitude")
+    attitude = EPAttitude.open(att, **files, max_gap=float(record.get("max_gap_s", 2.0)) * u.s)
+    frame = attitude.at(when)
+    geometry = WXTGeometry.from_files(index, paths)
+    prefix = record.get("name", "WXT")
+    fields = geometry.fields(frame, visible_only=frame.position is not None)
+    return [replace(f, name=f"{prefix} {f.name}",
+                    metadata=dict(f.metadata, simulated=bool(record.get("simulated", False))))
+            for f in fields]
+
+
+def load_layers(path: str | Path, *, max_depth: int = 10, at=None, warnings=None) -> list[SkyFootprint]:
     """Load a JSON layer list.
 
     Records may point to a MOC FITS file, describe a circle using
     ``ra_deg/dec_deg/radius_deg``, or describe a polygon using coordinate
-    lists.  A top-level ``{"layers": [...]}`` wrapper is also accepted.
+    lists. WXT attitude records require a target epoch (at or time in the record).
+    Pass a list as warnings to omit out-of-range WXT telemetry with a diagnostic.
+    A top-level ``{"layers": [...]}`` wrapper is also accepted.
     """
     path = Path(path).expanduser().resolve()
     with path.open(encoding="utf-8") as handle:
@@ -289,4 +227,131 @@ def load_layers(path: str | Path, *, max_depth: int = 10) -> list[SkyFootprint]:
     records = payload.get("layers", payload) if isinstance(payload, dict) else payload
     if not isinstance(records, list):
         raise ValueError("layers JSON must be a list or contain a 'layers' list")
-    return [_footprint_from_record(dict(record), base=path.parent, max_depth=max_depth) for record in records]
+    fields = []
+    for record in records:
+        if record.get("kind") == "wxt_attitude":
+            when = at if at is not None else record.get("time")
+            if when is None:
+                raise ValueError("supply at= or time for a WXT attitude layer")
+            try:
+                from jinwu.ep import EPTimeError
+            except ImportError as exc:
+                raise ImportError("WXT attitude layers require jinwu-gw[ep]") from exc
+            try:
+                fields.extend(_wxt_layers(record, path.parent, when))
+            except EPTimeError as exc:
+                if warnings is None:
+                    raise
+                warnings.append(f"WXT pointing unavailable at {when}: {exc}")
+            continue
+        field = _footprint_from_record(dict(record), base=path.parent, max_depth=max_depth)
+        if any(item.name == field.name for item in fields):
+            if record.get("name"):
+                raise ValueError(f"duplicate layer name {field.name!r}")
+            # Unnamed multiple fields from the same instrument are common.
+            field = replace(field, name=f"{field.name} #{len(fields) + 1}")
+        fields.append(field)
+    if len({f.name for f in fields}) != len(fields):
+        raise ValueError("duplicate layer names; supply distinct names for WXT observations")
+    if warnings is not None:
+        wxt = [f for f in fields if f.kind == "wxt_geometry"]
+        if wxt:
+            warnings.append("WXT attitude yields geometry only; per-CMOS live exposure is unknown.")
+            if any(not f.metadata["visible_only"] for f in wxt):
+                warnings.append("WXT orbit unavailable: Earth occultation was not applied to those fields.")
+    return fields
+
+
+def layer_role(field, when):
+    """Classify a field once for the brief, history and full report."""
+    if field.kind in {"localization", "localisation", "candidate", "position", "credible", "credible_region"}:
+        return "localization", "excluded_from_instrument_coverage"
+    # A time-tagged direction or model outline must not follow a new --at.
+    if field.kind in {"pointing", "display_only", "planned", "prediction"} and not field.applies_at(when):
+        return "inactive", "outside_interval"
+    if field.kind == "pointing" and field.radius is None and field.vertices is None and field.moc.sky_fraction == 0:
+        return "display_only", "pointing_without_boundary"
+    if not field.is_coverage or field.metadata.get("predicted"):
+        return "display_only", "not_observed"
+    if not str(field.source or "").strip():
+        return "display_only", "missing_source"
+    if field.kind == "integrated_exposure":
+        if field.metadata.get("fixed_pointing") is not True or not field.metadata.get("gti_utc"):
+            return "display_only", "requires_fixed_pointing_and_gti"
+        from jinwu.coordination import ExposureField
+
+        intervals = tuple((scalar_time(a), scalar_time(b)) for a, b in field.metadata["gti_utc"])
+        if not ExposureField(field, intervals).active_at(scalar_time(when)):
+            return "inactive", "outside_gti"
+    elif field.valid_at is None and (field.valid_from is None or field.valid_to is None):
+        return "display_only", "incomplete_time"
+    if not field.applies_at(when):
+        return "inactive", "outside_interval"
+    return "provided", None
+
+
+def integrate_layers(skymap, fields, gbm=None, *, order_start=10, order_max=13, tolerance=1e-3):
+    """Integrate selected fields, instrument unions and joint GBM masks at a common order.
+
+    Pass fields already selected with layer_role(field, when) == ("provided", None).
+    Native MOCs remain at input precision. Return final MOCs keyed by field
+    (field:name), instrument and intersection, integrals and the updated GBM result.
+    """
+    fields = tuple(fields)
+    if len({item.name for item in fields}) != len(fields):
+        raise ValueError("use distinct field names for integration")
+    if any(not item.is_coverage or item.metadata.get("predicted") for item in fields):
+        raise ValueError("only observed field boundaries can enter an instrument union")
+    groups = {}
+    native = set()
+    for field in fields:
+        name = field.instrument.upper()
+        if name in {"GBM", "GBM_GEOMETRIC", "GBM_STATE"} or name.startswith("GBM_AND_"):
+            raise ValueError("supply GBM localization as a localization layer, not an instrument field")
+        groups.setdefault(name, []).append(field)
+        if field.radius is None and field.vertices is None:
+            native.add("field:" + field.name)
+    if any(k in {"WXT", "FXT"} for k in groups):
+        groups["EP"] = [f for k in ("WXT", "FXT", "EP") for f in groups.get(k, ())]
+    for key, members in groups.items():
+        if all("field:" + f.name in native for f in members):
+            native.add(key)
+
+    have_gbm = gbm is not None and gbm.footprint is not None
+    methods = {}
+    field_methods = {}
+
+    def build(order):
+        masks = {}
+        for item in fields:
+            key = "field:" + item.name
+            if item.radius is not None:
+                masks[key], field_methods[key] = spherical_cap_moc(item.center, item.radius, max_depth=order)
+            else:
+                masks[key] = item.as_moc() if key in native else item.as_moc(order)
+        for name, members in groups.items():
+            masks[name] = reduce(lambda x, y: x.union(y), (masks["field:" + f.name] for f in members))
+        if have_gbm:
+            from jinwu.fermi.gbm.coverage import gbm_regions_at
+
+            state = gbm.metadata["geometry_state"]
+            regions, current = gbm_regions_at(state, order, max_nai_angle=gbm.metadata["max_nai_angle_deg"],
+                                               max_bgo_angle=gbm.metadata["max_bgo_angle_deg"])
+            methods.update(current)
+            masks.update(regions)
+            for name in groups:
+                masks[f"GBM_and_{name}"] = regions["GBM"].intersection(masks[name])
+            if groups:
+                combined = reduce(lambda x, y: x.union(y), (masks[k] for k in groups))
+                masks["GBM_and_layers"] = regions["GBM"].intersection(combined)
+        return masks
+
+    masks, integrals = refined_probabilities(skymap, build, native=native, order_start=order_start,
+                                            order_max=order_max, tolerance=tolerance)
+    for key, method in field_methods.items():
+        integrals[key] = replace(integrals[key], geometry_method=method)
+    if have_gbm:
+        from jinwu.fermi.gbm.coverage import with_gbm_integrals
+
+        gbm = with_gbm_integrals(gbm, masks, integrals, methods)
+    return masks, integrals, gbm

@@ -39,7 +39,7 @@ import astropy.units as u
 
 __all__ = [
     # Core Time entry point
-    'Time',
+    'Time', 'scalar_time',
     # Mission time formats
     'TimeFermi', 'TimeEP', 'TimeLEIA', 'TimeGECAM', 'TimeHXMT', 'TimeSwift', 'TimeSVOM',
     'TimeGrid', 'TimeMAXI', 'TimeLIGO', 'TimeSuzaku', 'TimeNewton', 'TimeXRISM','TimeAstroSat',
@@ -730,6 +730,37 @@ def time_from_mission_seconds(mission: str | None, seconds: float) -> Time | Non
 # 注：在 astropy 5.0+ 中，TimeFromEpoch 的子类在定义时自动注册
 # 无需显式调用 register_class
 # ============================================================================
+
+
+def scalar_time(value: Time | str | float) -> Time:
+    """Parse one scalar UTC time without silently accepting an array.
+
+    A number denotes GPS seconds. Pass a Time with an explicit format for
+    other mission clocks. GWpy's optional ``LIGOTimeGPS`` scalar exposes ``gpsSeconds`` and a
+    numeric conversion; accepting that protocol keeps public GW times in the
+    jinwu core time type without making GWpy a runtime dependency.
+    """
+    from datetime import datetime, timezone
+
+    if isinstance(value, Time):
+        result = value.utc
+    elif isinstance(value, (int, float, np.integer, np.floating)) or hasattr(value, "gpsSeconds"):
+        # GraceDB's compact superevent representation uses GPS seconds in
+        # ``t_0``; JSON notices normally carry an ISO-8601 string.
+        result = Time(float(value), format="ligo", scale="utc")
+    else:
+        text = str(value).strip()
+        try:
+            # Astropy preserves leap seconds and sub-microsecond precision.
+            result = Time(text, format="isot", scale="utc")
+        except ValueError:
+            parsed = datetime.fromisoformat(text)
+            if parsed.tzinfo is not None:
+                parsed = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+            result = Time(parsed, scale="utc")
+    if not result.isscalar or result.mask:
+        raise ValueError("times must be scalar and unmasked")
+    return result
 
 
 def extract_time_interval(

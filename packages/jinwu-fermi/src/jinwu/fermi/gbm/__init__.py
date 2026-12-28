@@ -43,6 +43,8 @@ from .pipeline import (
     single_response,
     tte_coverage,
 )
+from .coverage import gbm_footprint, gbm_coverage_for_skymap
+from .plot import gbm_saa_boundary, plot_gbm_earth
 from .poshist import GBMGeometryState, fetch_poshist_for_time, read_gbm_geometry
 
 
@@ -70,6 +72,10 @@ __all__ = [
     'GBMPipelineResult',
     'GBMSpectralProducts',
     'GBMGeometryState',
+    'plot_gbm_earth',
+    'gbm_saa_boundary',
+    'gbm_footprint',
+    'gbm_coverage_for_skymap',
     'background_windows',
     'check_gbm_coverage',
     'estimate_gbm_orbit_period',

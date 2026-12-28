@@ -10,7 +10,7 @@ from .remote_config import RemoteConfigInput
 from .daily_common import target_config
 from .daily_service import run_config
 
-__all__ = ["observe"]
+__all__ = ["observe", "pointing_exposure", "query_pointings"]
 
 
 def observe(
@@ -90,3 +90,54 @@ def observe(
         config, output=output, cloud=cloud, submit_missing=submit_missing,
         wait=wait, ssh_password=ssh_password, resume=resume, remote_config=remote_config,
     ).observation
+
+
+def pointing_exposure(events: str | Path, *, corrected: bool = False) -> Path:
+    """Locate the matching native WXT/FXT exposure beside a cleaned pointing event file.
+
+    WXT defaults to .exp, or .expcorr when explicitly requested. FXT uses
+    the same module, mode and grade suffix as the input .fits. Nonstandard
+    layouts require supplying the exposure path directly to the consumer.
+    """
+    path = Path(events).expanduser().resolve(strict=True)
+    name = path.name.removesuffix(".gz")
+    if name.endswith("po_cl.evt"):
+        stem = name.removesuffix("po_cl.evt")
+        filename = stem + (".expcorr" if corrected else ".exp")
+    elif "_po_cl_" in name and name.endswith(".fits") and not corrected:
+        filename = name.removesuffix(".fits").replace("_po_cl_", "_po_") + ".expo"
+    else:
+        raise ValueError("expected WXT po_cl.evt or FXT _po_cl_*.fits (corrected is WXT-only)")
+    matches = [path.with_name(n) for n in (filename, filename + ".gz") if path.with_name(n).is_file()]
+    if not matches:
+        raise FileNotFoundError(path.with_name(filename))
+    if len(matches) > 1:
+        raise ValueError(f"multiple exposure files for {path}")
+    return matches[0]
+
+
+def query_pointings(at, *, client=None):
+    """Query public Einstein Probe archive records overlapping one UTC instant.
+
+    Parameters
+    ----------
+    at
+        Scalar Astropy Time, ISO UTC timestamp or GPS seconds. The archive
+        query uses the half-open interval t_min <= UTC MJD < t_max.
+    client
+        Optional Astroquery EinsteinProbe client. The public ESA service
+        requires no data-centre or SSH credentials.
+
+    Returns
+    -------
+    astropy.table.Table
+        Original observation rows, including any published footprint metadata.
+        These records cannot establish a GTI or contemporaneous exposure.
+        An empty or unavailable archive gives no evidence of non-coverage.
+    """
+    from jinwu.time import scalar_time
+
+    mjd = float(scalar_time(at).utc.mjd)
+    if client is None:
+        from astroquery.esa.emds.einsteinprobe import EinsteinProbe as client
+    return client.get_observations(t_min=("<=", mjd), t_max=(">", mjd))

@@ -8,6 +8,83 @@ WXT normal-pointing 提供从官方事件、响应和曝光产品到报告的可
 FXT 提供目录扫描和 L2/L3 后随分析流程，使用已配对的谱和响应完成逐观测分析。
 WXT slew 的运动曝光与响应需要专门验证，不能直接套用 pointing 假设。
 
+.. _wxt-instantaneous:
+
+由姿态重建 WXT 瞬时视场
+----------------------------
+
+从观测目录的 ``auxil/`` 读取星敏感器姿态，配合 WXT CALDB 即可计算指向。
+全阵列无需下载 48 份事件文件。独立命令依赖 ``jinwu-ep[sky]``。
+以下使用示范参数，请替换为自己的文件、时间和坐标。输出目录必须是新目录。
+
+.. code-block:: bash
+
+   jinwu-ep wxt-pointing --attitude auxil/ep00000000001.att \
+     --orbit auxil/ep00000000001.orb --mkf auxil/ep00000000001.mkf \
+     --caldb /path/to/wxtcaldb --ep-seconds 150000000.0 \
+     --source 120.0 20.0 --track --output pointing/
+
+也可用 ``--time 2024-10-02T02:40:00Z`` 传入 UTC。默认读取全部 48 块，
+可重复 ``--cmos 3 --cmos 4`` 限定子集。``pointings.ecsv`` 给出每块 CMOS 的 DET 中心、
+校正后的 RAW 中心和面积，``wxt.moc.fits`` 保存去重后的并集，``wxt_pointing.png``
+显示每片独立编号和地球边缘。每连续四个 CMOS 编号为一个模块，子集沿用全阵列配色。
+两片的中心互落在对方标定边界内时，编号以引线错开。总览之外另绘重叠区放大图，
+虚线框标出放大范围。若只选择重叠芯片则直接放大主图。
+参见 `EP 技术手册图 3-1 <https://ep.bao.ac.cn/ep/cms/files/Cycle1/EP%20Technical%20Handbook.pdf>`_。
+``pointing.json`` 记录时间、四元数、原始状态、文件摘要和源命中情况。
+地球遮挡由可选的 ``.orb`` 计算。没有轨道时，``visible_cmos`` 留空，只报告名义视场。
+
+.. code-block:: python
+
+   from astropy.coordinates import SkyCoord
+   from jinwu.ep import EPAttitude
+   from jinwu.ep.wxt import WXTGeometry
+   from jinwu.time import Time
+
+   att = EPAttitude.open("auxil/ep00000000001.att", orbit="auxil/ep00000000001.orb",
+                         mkf="auxil/ep00000000001.mkf")
+   t = Time(150000000.0, format="ep")
+   frame = att.at(t)
+   wxt = WXTGeometry.from_caldb("/path/to/wxtcaldb", time=t)
+   source = SkyCoord(120.0, 20.0, unit="deg")
+   axis = wxt[3].pointing(frame)
+   corners = wxt[3].boundary(frame)
+   chip = wxt[3].footprint(frame, order=12)
+   field = wxt.footprint(frame, order=12, visible_only=True)
+   hits = wxt.find_cmos(frame, source, visible_only=True)
+   crossings = wxt.transit_windows(att, source, visible_only=True)
+   fig, ax = wxt.plot(frame, source=source)
+
+``field.moc`` 可以与同时刻的 GBM 可见区求交。安装协调包后可以直接将
+``field`` 和 ``gbm_footprint(...)`` 传给 ``jinwu.coordination.coverage_at``。
+``find_cmos`` 查询连续像面边界，保留重叠芯片；空元组表示没有命中。
+``transit_windows`` 给出每段首末命中采样的时间，遇到姿态缺口即分段。
+短于采样间隔的过境可能漏掉。几何命中无法证明某片已开机或具有有效曝光。
+
+**时间与标定约定**
+
+* 姿态按 XYZW 四元数做球面线性插值，轨道按各自的时间轴插值。超出范围或样本间隔
+  超过 ``max_gap`` （默认 2 秒）时禁止外推。``.mkf`` 仅提供最近采样的可用状态。
+  对 ``WXT2FITS V1.1`` 所写 ``TIMEZERO=-1`` 的 ATTITUDE 和 ORBIT 表，按 WXTDAS
+  和 HEASoft 实测约定使用 TIME 列原值。其他产品使用 FITS 时间偏移，采用值写入来源记录。
+* 指定 ``time`` 时按 CALDB 的生效时间、ONLINE 和质量 0 选择各片 TELDEF，省略时间时选最新有效版本。
+  从 RAW 半像素外边界沿 NONLINEAR 网格取样，按 HEASoft 的双线性畸变、DET 偏移、焦距和 ALIGNM
+  转到星敏感器坐标，再转到 ICRS。``pixel_to_sky`` 使用从 1 开始的 RAW 或 DET 像素，
+  与 ``aberration=no`` 的处理结果比较。逐片指向取 DET 中心，阵列 ``pointing`` 取所选
+  DET 轴的单位向量均值，不能用来推定 FXT 光轴。
+* 地球采用 J2000 惯性系位置和半径 6378.137 km 的球体，与 HEASoft prefilter 约定一致。
+  ``earth_elevation`` 返回相对几何地平线的角距。没有额外施加大气、坏像素或曝光筛选。
+
+``from jinwu.ep import saaline`` 后调用 ``saaline("edge.csv")``，读取用户提供的开放参考线。
+文件无表头，每行依次为东经、纬度，单位度。传入 ``at=`` 可按展示时刻排除
+`EP 发射前 <https://www.esa.int/ESA_Multimedia/Images/2024/01/Einstein_Probe_lifts_off_on_a_mission_to_monitor_the_X-ray_sky>`_
+的地图（返回 ``None``）。发行包不含 EP 遥测或边界表。
+用 ``EPFrame.saa`` 读取实际过区标志，有效曝光另查 GTI。
+
+参考 `EP Technical Handbook <https://ep.bao.ac.cn/ep/cms/files/Cycle1/EP%20Technical%20Handbook.pdf#page=24>`_
+和 `HEASoft coordinator <https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/help/coordinator.html>`_。
+与 WXTDAS 的一致性只检验坐标转换，绝对定位精度需要独立天体参考。
+
 WXT 输入与最小运行
 ------------------
 
@@ -294,7 +371,7 @@ Docker 中运行官方 Level-1 处理
        context='desktop-linux',  # Linux Engine 等环境可省略，使用 Docker 当前 context
    )
    command = fxt.chain_command(
-       root / '06800001128',  # 默认输出 root / '06800001128_fxtchain'
+       root / '00000000002',  # 默认输出 root / '00000000002_fxtchain'
        exitstage=2, module='a', expr='DEFAULT',
        srcffregion=Path('regions/source.reg'),
        bkgffregion=Path('regions/background.reg'),
@@ -310,14 +387,14 @@ Docker 中运行官方 Level-1 处理
    )
    # steminputs 与观测号匹配；其他参数依照相应镜像中的官方任务帮助设置。
    result = wxt.run_pipeline(
-       root / '01709321360',  # 默认输出 root / '01709321360_wxtpipeline'
-       params={'steminputs': 'ep01709321360', 'stemcmosid': '3', 'clobber': True},
+       root / '00000000001',  # 默认输出 root / '00000000001_wxtpipeline'
+       params={'steminputs': 'ep00000000001', 'stemcmosid': '3', 'clobber': True},
        log_path=root / 'wxtpipeline.log',
    )
 
 ``outdir`` 可省略，默认在输入目录同一母目录下创建 ``<input.name>_fxtchain`` 或
-``<input.name>_wxtpipeline``。例如 ``fxt.run_chain(root / '06800001128')`` 的输出为
-``root / '06800001128_fxtchain'``。需要其他位置时显式传入第二个参数或
+``<input.name>_wxtpipeline``。例如 ``fxt.run_chain(root / '00000000002')`` 的输出为
+``root / '00000000002_fxtchain'``。需要其他位置时显式传入第二个参数或
 ``outdir=root / 'custom_output'``。输入路径先解析相对路径与符号链接，再计算默认输出。
 
 输入目录必须存在；输入输出必须位于 workspace 内且不能互相包含。
@@ -402,3 +479,54 @@ FXT 为 ``/caldb/caldb.config``；可通过 ``env={'JINWU_CALDB_CONFIG': ...}`` 
 
 官方参数与任务定义以所用镜像的 ``$HEADAS/help/wxtpipeline.html`` 和
 ``$HEADAS/help/fxtchain.html`` 为准。
+
+按警报时刻查找公开归档
+----------------------
+
+``jinwu-ep[archive]`` 按需使用
+`Astroquery 的 Einstein Probe Space Archive 接口 <https://docs.astropy.org/projects/astroquery/en/stable/esa/emds/einsteinprobe/einsteinprobe.html>`_。
+公开查询无需 SSH 或 EP 数据中心账号。归档的可用性见
+`ESA 科学数据中心 <https://www.cosmos.esa.int/web/esdc>`_。
+
+.. code-block:: python
+
+   from jinwu.ep import query_pointings
+   from astroquery.esa.emds.einsteinprobe import EinsteinProbe
+
+   at = "2024-09-24T10:32:20Z"
+   rows = query_pointings(at)
+   print(rows["obs_id", "instrument_name", "s_ra", "s_dec", "t_min", "t_max"])
+   if len(rows):
+       products = EinsteinProbe.get_products(observation_id=str(rows["obs_id"][0]))
+       print(products)
+
+若已有 WXT 一级归档的读取权限，可直接按时刻查找并取回三份辅助文件。
+归档目录结构为 ``<root>/<ObsID>/auxil/ep<ObsID>.{att,orb,mkf}``。
+``archive`` 接受挂载路径或 SSH 别名加绝对路径。使用已有 SSH 配置和已知主机密钥。
+整个过程不申请数据、不提交处理作业。
+
+.. code-block:: bash
+
+   jinwu-ep wxt-aux --time 2025-08-30T10:24:18.852Z \
+     --archive archive.example:/path/to/obs --cache ./ep-cache
+
+.. code-block:: python
+
+   from jinwu.ep import EPAttitude, fetch_wxt_auxiliary
+
+   t = "2025-08-30T10:24:18.852Z"
+   aux = fetch_wxt_auxiliary(t, "ep-cache", archive="archive.example:/path/to/obs")
+   print(aux.obs_id, aux.manifest)
+   frame = EPAttitude.open(aux.attitude, orbit=aux.orbit, mkf=aux.mkf).at(t)
+   layer = aux.layer("/path/to/wxtcaldb")
+
+该接口复用 ``query_pointings``。本地时段表可通过 ``index=`` 传入 CSV 或 Astropy Table，
+其 ``obs_id`` 列保留前导零，``t_min``、``t_max`` 为 UTC MJD。已知观测号时可直接传 ``obs_id=``。
+这两个入口均不访问 ESA。``offline=True`` 只使用已完整校验的缓存，无法唯一确定时抛出
+``WXTDataUnavailable``。传入 ``archive`` 会限定缓存来源。缓存按文件内容分目录保存，
+首次获取后保留历史文件。若已知上游重处理同一 ObsID，可用新缓存目录取回新版本。
+
+查询使用 UTC MJD 的半开时间区间。先核对产品的观测号、仪器、可用性和边界信息。
+指向中心不能直接代表有效视场。尚未公开、查询空表、服务不可用都不能推出 T₀ 没有观测。
+本地已有清洗事件时可用 ``pointing_exposure(events)`` 查找配套曝光，
+按 :doc:`visualization` 复核 GTI 和 WCS。该接口不会提交远程处理或数据申请。

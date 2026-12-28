@@ -40,20 +40,44 @@ print(field["lightcurves"].get("plot"), field["report"])
 
 已有 `TApipeline.for_target` 工作目录时，在同一目标上调用 `ta.update(sky=sky)` 即可补查。若原来关闭了天区分析，需在 `sky` 中设 `enabled=True`。`mode="both"` 同时查宿主。巡天测光与 EP 拟合分开保存，详见[使用说明](../../docs/usage/transient_analysis.rst)。
 
+## 从触发时间查找 WXT 辅助文件
+
+安装 `jinwu-ep[archive]`，运行 `jinwu-ep wxt-aux --time 2025-08-30T10:24:18.852Z --archive archive.example:/path/to/obs --cache ./ep-cache`。程序按 UTC 时间查询 ESA 的候选观测，再从有权限的一级归档取回 ATT、ORB、MKF。挂载目录可以直接替代 SSH 地址。`--index` 接受含 `obs_id,t_min,t_max` 的 UTC MJD 表，`--obs-id` 可指定 11 位观测号，`--offline` 只读已校验的缓存。[接口说明](../../docs/usage/ep_wxt_fxt.rst)
+
+## WXT 瞬时视场
+
+安装 `jinwu-ep[sky]` 后可直接使用姿态和标定计算 48 块 CMOS 的几何视场。
+`.orb` 用于扣除地球遮挡，`.mkf` 提供原始状态。时间可以改用 `--time` 和 UTC 字符串。
+
+```bash
+jinwu-ep wxt-pointing --attitude auxil/ep00000000001.att \
+  --orbit auxil/ep00000000001.orb --mkf auxil/ep00000000001.mkf \
+  --caldb /path/to/wxtcaldb --ep-seconds 150000000.0 \
+  --source 120.0 20.0 --track --output pointing/
+```
+
+输出每块 CMOS 的 DET 中心、畸变修正后的 RAW 中心、去重的视场 MOC、编号图和来源摘要。
+示例坐标仅用于演示查询。过境窗口取首末命中采样点，不能替代 GTI 或逐片曝光记录。
+Python 入口见 [WXT 姿态与几何](../../docs/usage/ep_wxt_fxt.rst)。
+`from jinwu.ep import saaline` 后，用 `saaline("edge.csv")` 读取自备的东经、纬度两列参考线（无表头，单位度）。
+该线仅供绘图。单时刻状态使用 `EPFrame.saa`。发行包不含观测数据或边界表。
+
 ## 标准观测产品
+
+下文的观测编号、坐标、时刻和时窗均为示例，请换成获授权的本地输入。
 
 ```python
 from jinwu.ep import EPPipeline
 from jinwu.ep.epta import TApipeline
 
 ep = EPPipeline.for_target(
-    name="EP261122b", ra_deg=17.802, dec_deg=1.8008,
-    fxt_obsids="01709322835", fxt_data_root="input/fxt",
-    output="analysis/EP261122b_products",
+    name="EP-example", ra_deg=120.0, dec_deg=20.0,
+    fxt_obsids="00000000002", fxt_data_root="input/fxt",
+    output="analysis/EP-example_products",
 )
 products = ep.run()
 print(products.status, products.report)
-ta = TApipeline(products, output="analysis/EP261122b_ta")
+ta = TApipeline(products, output="analysis/EP-example_ta")
 result = ta.run()
 print(result.summary_zh)
 ```
@@ -83,12 +107,12 @@ python -m pip install -e ./packages/jinwu -e ./packages/jinwu-ep
 from jinwu.ep import observe
 
 result = observe(
-    "01709322835",
+    "00000000001",
     instrument="wxt",
-    ra_deg=17.796,
-    dec_deg=1.79,
+    ra_deg=120.0,
+    dec_deg=20.0,
     data_root="/path/to/archive",
-    output="analysis/EP261122b",
+    output="analysis/EP-example",
     spectral_models=["powerlaw_fixed_gal", "powerlaw_free_nh"],
     lightcurve_model="broken_powerlaw",
     observable="flux",
@@ -101,8 +125,8 @@ result["status"], result["products"], result["temporal_fits"]
 在终端用同一流程执行同样的分析时，使用另一个输出目录：
 
 ```bash
-jinwu-ep observe --instrument wxt --obsid 01709322835 --ra 17.796 --dec 1.79 \
-  --data-root /path/to/archive --output analysis/EP261122b_cli \
+jinwu-ep observe --instrument wxt --obsid 00000000001 --ra 120.0 --dec 20.0 \
+  --data-root /path/to/archive --output analysis/EP-example_cli \
   --spectral-model powerlaw_fixed_gal --spectral-model powerlaw_free_nh \
   --lightcurve-model broken_powerlaw --observable flux
 ```
@@ -141,15 +165,15 @@ WXT 转动段涉及多个 CMOS 时，可按下方远端示例明确写出观测�
 ```json
 {
   "target": {
-    "name": "EP261122b",
-    "ra_deg": 17.796,
-    "dec_deg": 1.79,
-    "trigger_time_utc": "2026-11-22T09:01:06",
-    "output": "analysis/EP261122b"
+    "name": "EP-example",
+    "ra_deg": 120.0,
+    "dec_deg": 20.0,
+    "trigger_time_utc": "2025-01-01T00:00:00",
+    "output": "analysis/EP-example"
   },
   "observation": {
     "data_root": "input",
-    "wxt_obsids": ["01709322835"],
+    "wxt_obsids": ["00000000001"],
     "group_min": 2
   },
   "fit": {
@@ -173,11 +197,11 @@ WXT 转动段涉及多个 CMOS 时，可按下方远端示例明确写出观测�
 from jinwu.ep.epta import TApipeline
 
 pipeline = TApipeline.for_target(
-    name="EP261122b", ra_deg=17.796, dec_deg=1.79,
-    trigger_time_utc="2026-11-22T08:59:07.850",
-    wxt_obsids="01709322835", fxt_obsids="01709322835",
+    name="EP-example", ra_deg=120.0, dec_deg=20.0,
+    trigger_time_utc="2025-01-01T00:00:00",
+    wxt_obsids="00000000001", fxt_obsids="00000000002",
     wxt_data_root="data/wxt", fxt_data_root="data/fxt",
-    output="analysis/EP261122b", lightcurve_model="powerlaw",
+    output="analysis/EP-example", lightcurve_model="powerlaw",
 )
 result = pipeline.run(cloud=False)
 print(result["summary_zh"])
@@ -238,15 +262,15 @@ profile Δstat=1，记录误差状态和触边诊断。比较表保留 AIC、AIC
 
 使用已准备好的 Larry ZIP 或目录时，可直接运行 `products`。
 
-以 Larry 导出的 `EP261122b.zip` 为例，将文件放在当前目录：
+以 Larry 导出的 `EP-example.zip` 为例，将文件放在当前目录：
 
 ```bash
-jinwu-ep products EP261122b.zip -o analysis/EP261122b
+jinwu-ep products EP-example.zip -o analysis/EP-example
 ```
 
 也可传入已解压的目录。流程查找同一目标的 `results.csv`、`spec_new` 和
 `lc_data_new`，核对 T100 源谱、背景、RMF、ARF 和光变有效覆盖。
-档案有多个目标时加 `--target EP261122b`。可用 `--segment all`、`--segment peak`
+档案有多个目标时加 `--target EP-example`。可用 `--segment all`、`--segment peak`
 或 `--segment split_001` 比较档案中的另一时段，等价的 T100 谱只运行一轮模型比较。
 所有拟合与分组使用新输出目录中的副本。
 
@@ -271,7 +295,7 @@ jinwu-ep products EP261122b.zip -o analysis/EP261122b
 `native_light_curve.npz`，无需调用 XSPEC 或重读 ZIP：
 
 ```bash
-jinwu-ep replot analysis/EP261122b -o analysis/EP261122b_10s \
+jinwu-ep replot analysis/EP-example -o analysis/EP-example_10s \
   --bin-seconds 10 --flux-bin-seconds 10 --trigger-offset 0
 ```
 
@@ -281,14 +305,14 @@ jinwu-ep replot analysis/EP261122b -o analysis/EP261122b_10s \
 ## 用 WXT 源区和背景区事件抽取分段谱
 
 将所选事件、同区域的参考 PHA 和相容的响应放到 `event.json` 旁的 `input/`。
-下面以 EP260119a 的 T90、T100 为示例，按实际文件名修改路径。
+请用实测的 T90、T100 窗口替换下方示意值，并按实际文件名修改路径。
 
 ```json
 {
   "target": {
-    "name": "EP260119a",
-    "trigger_time_utc": "2026-01-19T00:13:08.8249",
-    "output": "analysis/EP260119a_event"
+    "name": "EP-example",
+    "trigger_time_utc": "2025-01-01T00:00:00",
+    "output": "analysis/EP-example_event"
   },
   "events": {
     "source_event": "input/source.evt",
@@ -299,10 +323,10 @@ jinwu-ep replot analysis/EP261122b -o analysis/EP261122b_10s \
     "arf": "input/source.arf",
     "response_compatible": true,
     "time_basis": "trigger",
-    "nh_1e22": 0.0145,
+    "nh_1e22": 0.02,
     "intervals": {
-      "T90": [7.047505, 133.902595],
-      "T100": [0.0, 140.950100]
+      "T90": [5.0, 95.0],
+      "T100": [0.0, 100.0]
     }
   }
 }
@@ -423,7 +447,7 @@ jinwu-ep download wxt "$JOB_ID" --output analysis/remote_wxt
 用审核后的 CSV 恢复任务。若需验证码，先下载最新验证码图片，再运行
 `jinwu-ep captcha fxt "$JOB_ID"`。
 
-SSH 使用本地 SSH 配置和密钥。默认别名为 `epserver`（WXT）和 `server`（FXT），可用
+SSH 使用本地 SSH 配置和密钥。默认别名沿用 eptools，可用
 `EPTAT_WXT_HOST`、`EPTAT_FXT_HOST` 指定自己的别名。也可将 SSH 连接与服务器任务目录保存为 `connections.json`。
 
 ```json

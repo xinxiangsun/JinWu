@@ -1,5 +1,6 @@
 """Good-time intervals from high-energy FITS products."""
 
+from contextlib import nullcontext
 from pathlib import Path
 
 import astropy.units as u
@@ -14,8 +15,13 @@ class MissingGTI(ValueError):
     """No usable GTI extension was supplied in a readable FITS file."""
 
 
+def _time_unit(value):
+    # WXTDAS STDGTI files use the legacy "sec" spelling in TUNITn.
+    return u.s if str(value).strip().lower() == "sec" else u.Unit(value)
+
+
 def read_gti(
-    path: str | Path,
+    path: str | Path | fits.HDUList,
     *,
     ext: int | str | tuple[str, int] | None = None,
     time_format: str | None = None,
@@ -29,7 +35,7 @@ def read_gti(
     Parameters
     ----------
     path
-        Local FITS observation or extracted product, optionally gzip compressed.
+        FITS path or open HDUList. An existing handle remains open.
     ext
         Extension index, name, or (name, version). By default the file must
         contain exactly one GTI, STDGTI, or HDUCLAS1=GTI table.
@@ -56,8 +62,10 @@ def read_gti(
 
 def read_gti_with_header(path, *, ext=None, time_format=None):
     """Return absolute good time pairs plus their inherited FITS clock metadata."""
-    path = Path(path).expanduser()
-    with fits.open(path) as hdus:
+    opened = isinstance(path, fits.HDUList)
+    with nullcontext(path) if opened else fits.open(Path(path).expanduser()) as hdus:
+        if opened:
+            path = hdus.filename() or "<open FITS>"
         if ext is None:
             candidates = [
                 index for index, hdu in enumerate(hdus)
@@ -100,13 +108,13 @@ def read_gti_with_header(path, *, ext=None, time_format=None):
                 values = np.asarray(hdu.data[name], dtype=float)
                 if values.ndim != 1 or not np.isfinite(values).all():
                     raise ValueError(f"{name} must contain finite scalar values")
-                unit = u.Unit(hdu.columns[name].unit or default_unit)
+                unit = _time_unit(hdu.columns[name].unit or default_unit)
                 seconds.append((values * unit).to_value(u.s))
             starts, stops = seconds
             if np.any(stops <= starts):
                 raise ValueError("STOP must be later than START in every row")
 
-            time_unit = u.Unit(default_unit)
+            time_unit = _time_unit(default_unit)
             offset_keys = ("TIMEOFFS", "TIMEZERO", "TIMEZERI", "TIMEZERF")
             offset_header = hdu.header if any(key in hdu.header for key in offset_keys) else primary
             if "TIMEOFFS" in offset_header:

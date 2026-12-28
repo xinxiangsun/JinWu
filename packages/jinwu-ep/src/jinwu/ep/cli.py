@@ -159,6 +159,106 @@ def register_remote_parsers(subparsers):
         parser.add_argument("--remote-config", type=Path, help="JSON file with SSH profiles and remote job roots")
 
 
+def _fetch_wxt(args):
+    from .wxt import fetch_wxt_auxiliary
+
+    result = fetch_wxt_auxiliary(
+        args.time, args.cache, archive=args.archive, obs_id=args.obs_id,
+        index=args.index, offline=args.offline,
+    )
+    print(f"ObsID {result.obs_id}   {result.provenance['time_utc']} UTC")
+    for path in (result.attitude, result.orbit, result.mkf, result.manifest):
+        print(path)
+
+
+def _wxt_pointing(args):
+    """Write a self-contained geometry snapshot without touching the mission files."""
+    from functools import reduce
+
+    import numpy as np
+    import astropy.units as u
+    import matplotlib.pyplot as plt
+    from astropy.coordinates import SkyCoord
+    from astropy.table import QTable
+
+    from jinwu.plotting.plotstyle import save_figure
+    from jinwu.time import Time, scalar_time
+    from jinwu.utils.provenance import sha256_file, write_json
+    from .attitude import EPAttitude
+    from .wxt import WXTGeometry, plot_wxt_fields
+
+    when = Time(args.ep_seconds, format="ep") if args.ep_seconds is not None else scalar_time(args.time)
+    attitude = EPAttitude.open(args.attitude, orbit=args.orbit, mkf=args.mkf, max_gap=args.max_gap * u.s)
+    frame = attitude.at(when)
+    wxt = WXTGeometry.from_caldb(args.caldb, time=when, cmos=args.cmos)
+    fields = wxt.fields(frame, visible_only=frame.position is not None)
+    paths = [Path(meta["path"]) for meta in frame.sources.values()] + [wxt.index, *(wxt[i].teldef for i in wxt)]
+    result = frame.to_dict()
+    result["sha256"] = {str(path): sha256_file(path) for path in paths}
+    result.update(order=args.order, max_gap_s=args.max_gap, cmos=list(wxt), earth_cut=frame.position is not None)
+    point = wxt.pointing(frame)
+    result["mean_det_axis_deg"] = [point.ra.deg, point.dec.deg]
+    source = SkyCoord(*args.source, unit="deg") if args.source else None
+    if args.track and source is None:
+        raise ValueError("--track requires --source RA DEC")
+    if source is not None:
+        result["source"] = dict(ra_deg=float(source.ra.deg), dec_deg=float(source.dec.deg),
+                                cmos=wxt.find_cmos(frame, source),
+                                visible_cmos=wxt.find_cmos(frame, source, visible_only=True) if args.orbit else None)
+        if args.track:
+            windows = wxt.transit_windows(attitude, source, visible_only=bool(args.orbit))
+            result["sampled_windows"] = [dict(cmos=n, first_utc=start.utc.isot, last_utc=stop.utc.isot)
+                                         for n, start, stop in windows]
+    output = args.output.expanduser().resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    rows, masks = [], []
+    for field in fields:
+        n = field.metadata["cmos"]
+        raw = wxt[n].pixel_to_sky(frame, *wxt[n].center)
+        mask = field.as_moc(args.order)
+        masks.append(mask)
+        rows.append((n, field.center.ra.deg, field.center.dec.deg, raw.ra.deg, raw.dec.deg,
+                     mask.sky_fraction * 4 * np.pi, wxt[n].teldef.name))
+    combined = reduce(lambda a, b: a.union(b), masks)
+    combined.save(output / "wxt.moc.fits", format="fits")
+    result["area_deg2"] = (combined.sky_fraction * 4 * np.pi * u.sr).to_value(u.deg**2)
+    tab = QTable(rows=rows, names=("cmos", "ra", "dec", "raw_center_ra", "raw_center_dec", "area", "teldef"))
+    for name in ("ra", "dec", "raw_center_ra", "raw_center_dec"):
+        tab[name] = tab[name] * u.deg
+    tab["area"] = (tab["area"] * u.sr).to(u.deg**2)
+    tab.meta.update(time_utc=result["time_utc"], order=args.order, earth_cut=result["earth_cut"],
+                    live_exposure="unknown", basis="WXT geometry only")
+    tab.write(output / "pointings.ecsv")
+    fig, _ = plot_wxt_fields(fields, source=source)
+    try:
+        save_figure(fig, output / "wxt_pointing", formats=("png",), dpi=220)
+    finally:
+        plt.close(fig)
+    write_json(output / "pointing.json", result)
+    print(f"WXT   {result['time_utc']} UTC   {len(wxt)} CMOS   {result['area_deg2']:.3f} deg²")
+    if source is not None:
+        print("Source:", result["source"])
+    print(output / "pointing.json")
+
+
+def _register_wxt_pointing(subparsers):
+    parser = subparsers.add_parser("wxt-pointing", help="Reconstruct EP/WXT geometry from ATT and CALDB")
+    parser.add_argument("--attitude", type=Path, required=True, help="WXT ATTITUDE FITS")
+    parser.add_argument("--caldb", type=Path, required=True, help="WXT CALDB root")
+    parser.add_argument("--orbit", type=Path, help="EP J2000 orbit for Earth occultation")
+    parser.add_argument("--mkf", type=Path, help="optional filter telemetry")
+    clock = parser.add_mutually_exclusive_group(required=True)
+    clock.add_argument("--time", help="ISO UTC instant")
+    clock.add_argument("--ep-seconds", type=float, help="EP mission seconds")
+    parser.add_argument("--source", type=float, nargs=2, metavar=("RA", "DEC"), help="ICRS degrees")
+    parser.add_argument("--track", action="store_true", help="list sampled source transits across the ATT interval")
+    parser.add_argument("--cmos", type=int, action="append", help="repeat for a subset, default all 48")
+    parser.add_argument("--max-gap", type=float, default=2., help="max interpolation interval in seconds")
+    parser.add_argument("--order", type=int, choices=range(1, 15), default=12, help="MOC order")
+    parser.add_argument("--output", "-o", type=Path, required=True, help="new output folder")
+    parser.set_defaults(handler=_wxt_pointing)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(prog="jinwu-ep", description="Einstein Probe daily analysis")
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -167,6 +267,16 @@ def main(argv=None):
     run.add_argument("--output", type=Path)
     run.set_defaults(handler=_run)
     _add_acquisition_arguments(run)
+    fetch = subparsers.add_parser("wxt-aux", help="find WXT telemetry at one UTC epoch")
+    fetch.add_argument("--time", required=True, help="ISO UTC instant")
+    fetch.add_argument("--archive", help="local L1 obs root or SSH-alias:/path/to/obs")
+    fetch.add_argument("--cache", type=Path, required=True)
+    fetch.add_argument("--offline", action="store_true", help="verified cache only")
+    select = fetch.add_mutually_exclusive_group()
+    select.add_argument("--obs-id", help="pin an 11-digit ObsID")
+    select.add_argument("--index", type=Path, help="CSV (obs_id, t_min, t_max in UTC MJD) instead of ESA")
+    fetch.set_defaults(handler=_fetch_wxt)
+    _register_wxt_pointing(subparsers)
     _register_observe(subparsers)
     register_products_parser(subparsers)
     register_remote_parsers(subparsers)

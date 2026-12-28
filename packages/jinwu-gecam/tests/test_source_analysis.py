@@ -20,12 +20,12 @@ from jinwu.workflows.source_analysis import (
 from jinwu.spectral.spectrum_prep import PreparedSpectrum
 
 
-T0 = "2026-01-19T00:13:08.8249"
+T0 = "2025-01-01T00:13:08.1250"
 
 
 def test_lightcurve_rebasing_resume_and_zero_error(tmp_path):
     path = tmp_path / "lc.ecsv"
-    ref = "2026-01-19T00:14:08.8249"
+    ref = "2025-01-01T00:14:08.1250"
     table = Table({
         "time_start": [0, 1] * u.min, "time_stop": [1, 2] * u.min,
         "value": [6, 0] * u.ct / u.min, "error": [1, 0] * u.ct / u.s,
@@ -97,15 +97,15 @@ def test_source_pipeline_bin_average_uses_exposure_and_reports_fit(tmp_path, mon
 
 @pytest.mark.parametrize(
     "first_stop, second_stop, tolerance",
-    [("18.8249", "18.8249", 0.001), ("09.8249", "10.8249", 2.0)],
+    [("18.1250", "18.1250", 0.001), ("09.1250", "10.1250", 2.0)],
     ids=["mismatched-bounds", "no-shared-time"],
 )
 def test_joint_epoch_rejects_mismatched_bounds_before_loading_xspec(tmp_path, first_stop, second_stop, tolerance):
     spec = PreparedSpectrum("FXT", "1", "FXTA", None, "extraction", None, "a.pha", None, None,
                             "a.rmf", 1, (0.3, 10.0))
-    first = SpectralObservation(spec, T0, f"2026-01-19T00:13:{first_stop}", "cstat", "prompt")
-    second = replace(first, start_utc="2026-01-19T00:13:09.8249",
-                     stop_utc=f"2026-01-19T00:13:{second_stop}",
+    first = SpectralObservation(spec, T0, f"2025-01-01T00:13:{first_stop}", "cstat", "prompt")
+    second = replace(first, start_utc="2025-01-01T00:13:09.1250",
+                     stop_utc=f"2025-01-01T00:13:{second_stop}",
                      spectrum=replace(spec, module="FXTB", grouped_pha="b.pha"))
     data = SourceAnalysisInput("target", tmp_path, spectra=(first, second), reference_utc=T0)
     with pytest.raises(ValueError, match="different time intervals"):
@@ -121,13 +121,13 @@ def test_joint_and_noncontemporaneous_routing(tmp_path, monkeypatch):
 
     spec = PreparedSpectrum("FXT", "1", "FXTA", None, "extraction", None, "a.pha", None, None,
                             "a.rmf", 1, (0.3, 10.0))
-    stop = "2026-01-19T00:13:18.8249"
+    stop = "2025-01-01T00:13:18.1250"
     first = SpectralObservation(spec, T0, stop, "cstat", "prompt")
     second = replace(first, statistic="pgstat", spectrum=replace(
         spec, instrument="GECAM", obsid="other", module="GRD17", grouped_pha="b.pha", rmf="b.rmf",
         energy_range_keV=(40.0, 100.0),
     ))
-    third = replace(first, start_utc=stop, stop_utc="2026-01-19T00:13:28.8249", epoch="afterglow",
+    third = replace(first, start_utc=stop, stop_utc="2025-01-01T00:13:28.1250", epoch="afterglow",
                     spectrum=replace(spec, obsid="2", grouped_pha="c.pha", rmf="c.rmf"))
 
     data = SourceAnalysisInput("target", inputs, tmp_path / "out", (first, second, third), (), T0)

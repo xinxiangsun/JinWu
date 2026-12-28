@@ -19,7 +19,7 @@ from jinwu.ftools import ftgrouppha
 
 CHANNELS = [1, 2, 3, 4]
 ENERGY_EDGES = [0.2, 0.5, 1.0, 4.0, 6.0]
-IDENTITY = {"TELESCOP": "EP", "INSTRUME": "WXT", "DETNAM": "CMOS1", "OBS_ID": "01709322835"}
+IDENTITY = {"TELESCOP": "EP", "INSTRUME": "WXT", "DETNAM": "CMOS1", "OBS_ID": "00000000001"}
 SOURCE_LINKS = {"BACKFILE": "background.pha", "RESPFILE": "response.rmf", "ANCRFILE": "area.arf"}
 
 

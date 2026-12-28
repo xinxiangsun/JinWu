@@ -446,3 +446,42 @@ def _write_series(
 def guess_ogip_kind(path: str | Path) -> OgipKind:
     """Guess a FITS product kind, using HDU count and area metadata for responses."""
     return _guess_ogip_kind(path)
+
+
+def celestial_image(hdus: fits.HDUList, *, survey=False):
+    """Return image, celestial WCS and usable-pixel mask for grayscale or CDS RGB(A) FITS.
+
+    With survey=True reject blank optical cutouts and report missing survey
+    pixels via NoImageCoverage. A uniform ROSAT image may still be valid.
+    """
+    from astropy.wcs import WCS
+
+    for hdu in hdus:
+        data = hdu.data
+        if data is None:
+            continue
+        grayscale = data.ndim == 2
+        rgb = data.ndim == 3 and data.shape[0] in (3, 4) and data.dtype == np.uint8 and "CTYPE3" not in hdu.header
+        if not (grayscale or rgb):
+            continue
+        wcs = WCS(hdu.header)
+        if not wcs.has_celestial:
+            continue
+        if grayscale:
+            usable = np.isfinite(data)
+        else:
+            data = np.moveaxis(data, 0, -1)
+            usable = data[..., 3] > 0 if data.shape[-1] == 4 else np.any(data != 0, axis=-1)
+        if survey:
+            from jinwu.localization.catalogs import NoImageCoverage
+
+            if not usable.any():
+                raise NoImageCoverage("No usable survey pixels cover this field")
+            if hdu.header.get("INSTRUME") != "ROSAT":
+                visible = data[..., :3] if data.ndim == 3 else data
+                if np.all(np.ptp(visible[usable], axis=0) == 0):
+                    raise NoImageCoverage("Blank optical cutout")
+        elif not usable.any():
+            raise ValueError("No usable pixels cover this field")
+        return data, wcs.celestial, usable
+    raise ValueError("Finding chart requires a celestial WCS FITS image")

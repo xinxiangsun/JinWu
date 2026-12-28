@@ -4,7 +4,7 @@
 多包结构
 ------------
 
-``packages/jinwu`` 提供共享分析，``jinwu-ep``、``jinwu-swift``、``jinwu-fermi``、``jinwu-gw``、``jinwu-gecam``
+``packages/jinwu`` 提供共享分析，``jinwu-ep``、``jinwu-swift``、``jinwu-fermi``、``jinwu-gw``、``jinwu-gecam``、``jinwu-coordination``
 提供仪器/任务扩展，共享 namespace。Rust 扩展 ``jinwurs`` 为可选加速。
 新增逻辑前先检查现有 API；公共函数记录参数、返回、单位与方法来源，
 新增可复用函数在仓库 ``REUSABLE_FUNCTIONS.md`` 登记。
@@ -74,10 +74,25 @@ eptools 产品接入。旧 ``daily_service.run_config`` 配置继续由同一套
 EPTA 分别为 WXT 数据准备、拟合、通量曲线和报告保留版本，避免仅修改报告时
 重建拟合或覆盖既有报告。
 
+天区与多信使分层
+~~~~~~~~~~~~~~~~
+
+* 核心 ``jinwu.localization`` 定义点位、区域与概率图，负责 MOC、可信区和逐方向积分。
+  ``jinwu.plotting.sky`` 在调用者的 Mollweide 或 WCSAxes 上画图，供 GW 旧图和 EP 找源图共用。
+  ``jinwu.statistics`` 管理时间平移、空间符合和无探测样本的比例上界。
+* ``jinwu.coordination`` 编排多仪器天图和时间轴，处理 GTI、曝光并交、灵敏度和目录指向。
+  输入为标准坐标、时间、FITS 或预先构建的掩膜，不导入任何卫星插件或 GW。
+* EP 依观测文件名选曝光产品。Fermi 负责姿态、轨道回推、探测器朝向、地球遮挡和 GBM 搜索。
+  两者均可独立使用。预测的历史状态不能进入实测曝光并集。
+* ``jinwu.gw`` 解释 LVK 公告与版本、GWTC、GWOSC、距离后验和 GW 触发流程。
+  ``GWEvent`` 保存数据。查询、搜索、快报、出图由各自模块完成。
+  原有 ``jinwu.gw.models``、``layers``、``skymap`` 和包顶层公共路径继续可用。
+  安装 GW 仍带 Fermi，执行 GBM 任务时加载。联合报告按需导入协调包。
+
 构建本手册
 ------------
 
-从仓库根目录使用独立环境，安装当前六个 Python 包和锁定的文档依赖：
+从仓库根目录使用独立环境，安装当前七个 Python 包和锁定的文档依赖：
 
 .. code-block:: bash
 
@@ -85,7 +100,7 @@ EPTA 分别为 WXT 数据准备、拟合、通量曲线和报告保留版本，�
    /tmp/jinwu-docs-env/bin/python -m pip install -r docs/requirements.txt
    /tmp/jinwu-docs-env/bin/python -m pip install \
        ./packages/jinwu ./packages/jinwu-ep ./packages/jinwu-swift \
-       ./packages/jinwu-fermi ./packages/jinwu-gw ./packages/jinwu-gecam
+       ./packages/jinwu-fermi ./packages/jinwu-gw ./packages/jinwu-gecam ./packages/jinwu-coordination
    /tmp/jinwu-docs-env/bin/python -m sphinx -b html -W --keep-going docs docs/_build/html
    /tmp/jinwu-docs-env/bin/python -m http.server --directory docs/_build/html 8000
 

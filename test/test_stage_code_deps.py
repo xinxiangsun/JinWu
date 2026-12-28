@@ -303,8 +303,18 @@ def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
     (SwiftGRBPipeline, "bblocks", ("statistics", "significance.py")),
     (SwiftGRBPipeline, "fit", ("xspec", "prepare.py")),
     (BATSurveyPipeline, "fit", ("statistics", "upperlimit.py")),
-    pytest.param(GWPipeline, "load_skymap", ("localization", "skymap.py"),
-                 marks=pytest.mark.skipif(GWPipeline is None, reason="jinwu-gw is not installed")),
+    *[
+        pytest.param(GWPipeline, stage_name, module,
+                     marks=pytest.mark.skipif(GWPipeline is None, reason="jinwu-gw is not installed"))
+        for stage_name, module in [
+            ("load_skymap", ("localization", "skymap.py")),
+            ("crossmatch", ("localization", "regions.py")),
+            ("plot", ("plotting", "sky.py")),
+            ("gbm_coverage", ("gbm", "coverage.py")),
+            ("gbm_coverage", ("gbm", "poshist.py")),
+            ("gbm_coverage", ("gbm", "pipeline.py")),
+        ]
+    ],
 ])
 def test_plugin_stages_hash_shared_implementation(pipeline_cls, stage_name, expected):
     stage = next(stage for stage in pipeline_cls.stages if stage.name == stage_name)

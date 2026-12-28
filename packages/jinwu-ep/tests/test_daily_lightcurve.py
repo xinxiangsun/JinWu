@@ -26,7 +26,7 @@ def test_fit_flux_recovers_bin_mean_and_excludes_limits(tmp_path, model):
 
     edges = np.r_[0., np.geomspace(1., 80., 14)]
     meta = {
-        "time_reference": "seconds_since_t0", "t0_utc": "2026-11-22T08:59:07.850",
+        "time_reference": "seconds_since_t0", "t0_utc": "2025-01-01T00:00:05.500",
         "flux_band_keV": [0.5, 4.0], "flux_frame": "observer", "flux_kind": "unabsorbed",
         "flux_unit": "erg cm^-2 s^-1", "instrument": "WXT",
     }

@@ -70,6 +70,22 @@ def test_nuniq_multires_map(tmp_path, monkeypatch):
     assert set(np.unique(sm.levels)) == {2, 3}
 
 
+def test_nuniq_order_boundaries_preserve_pixel_and_solid_angle(tmp_path):
+    # Float log2 in older astropy-healpix can turn the last valid pixel into -1.
+    for order in (23, 24, 29):
+        last = 4**(order + 2) - 1
+        path = tmp_path / f"boundary-{order}.fits"
+        fits.BinTableHDU.from_columns([
+            fits.Column(name="UNIQ", format="K", array=[last, 4**(order + 1)]),
+            fits.Column(name="PROBDENSITY", format="D", array=[1., 1.]),
+        ]).writeto(path)
+        sky = load_skymap(path)
+        np.testing.assert_array_equal(sky.levels, [order, order])
+        np.testing.assert_array_equal(sky.ipix, [12 * 4**order - 1, 0])
+        np.testing.assert_allclose(sky.pixel_area_sr, np.pi / (3 * 4**order), rtol=1e-14, atol=0)
+        np.testing.assert_allclose(sky.pixel_probability, [.5, .5])
+
+
 def test_nuniq_rejects_negative_fits_index(tmp_path):
     p = tmp_path / "invalid.fits"
     cols = fits.ColDefs([

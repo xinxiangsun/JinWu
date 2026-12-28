@@ -4,20 +4,21 @@
 从同一份源和观测配置运行 EP/WXT 与 EP/FXT。Python 与 CLI 使用同一入口。
 数据目录可以按仪器指定。亦可复用已经保存的 eptools 任务。下例时间以给定
 UTC T0 为参考，FXT 只在批准共用谱响应的时窗内自动抽谱。
+下面采用 `EP261122b 公开定位和起始时刻 <https://gcn.nasa.gov/circulars/46356>`_。
+观测号、柱密度和时间窗均为示例，须按本地资料替换。
 
 .. code-block:: python
 
    from jinwu.ep.epta import TApipeline
 
    name = "EP261122b"
-   obsid = "01709322835"
    cloud = False
    pipeline = TApipeline.for_target(
-       name=name, ra_deg=17.796, dec_deg=1.79,
-       trigger_time_utc="2026-11-22T08:59:07.850",
-       wxt_obsids=obsid, fxt_obsids=obsid,
+       name=name, ra_deg=17.8019, dec_deg=1.8008,
+       trigger_time_utc="2026-11-22T08:59:04",
+       wxt_obsids="00000000001", fxt_obsids="00000000002",
        wxt_data_root="data/wxt", fxt_data_root="data/fxt",
-       galactic_nh_1e22=0.0311, output=f"analysis/{name}",
+       galactic_nh_1e22=0.03, output=f"analysis/{name}",
        fxt_response_compatible=True, fxt_segment_seconds=350.0,
        fxt_segment_window_s=(300.0, 1350.0),
        spectral_models=("powerlaw_fixed_gal", "powerlaw_free_single"),
@@ -304,18 +305,18 @@ CLI 文件兼容入口
    {
      "target": {
        "name": "EP261122b",
-       "ra_deg": 17.796,
-       "dec_deg": 1.79,
-       "trigger_time_utc": "2026-11-22T08:59:07.850",
+       "ra_deg": 17.8019,
+       "dec_deg": 1.8008,
+       "trigger_time_utc": "2026-11-22T08:59:04",
        "output": "analysis/EP261122b"
      },
      "observation": {
        "cloud": false,
-       "wxt_obsids": ["01709322835"],
-       "fxt_obsids": ["01709322835"],
+       "wxt_obsids": ["00000000001"],
+       "fxt_obsids": ["00000000002"],
        "wxt_data_root": "data/wxt",
        "fxt_data_root": "data/fxt",
-       "galactic_nh_1e22": 0.0311
+       "galactic_nh_1e22": 0.03
      },
      "transient": {
        "fxt": {
@@ -391,7 +392,7 @@ Larry 和显式 WXT 事件阶段通过文件指纹验证已完成产物。一次
 
 ``hosts`` 与 ``remote_job_roots`` 均可省略，也可只设置一台仪器。仪器的主机配置
 接受 SSH 别名或对象。显式 ``alias`` 优先于 ``EPTAT_WXT_HOST`` / ``EPTAT_FXT_HOST``，
-未设置时默认分别为 ``epserver`` / ``server``。eptools 使用 ``~/.ssh/config``
+未设置时采用 eptools 的默认别名。eptools 使用 ``~/.ssh/config``
 补充省略的连接字段。未设置的任务根目录沿用 eptools 默认值，显式根目录须是远端
 共享目录的绝对 POSIX 路径。JSON 中的相对 ``key_filename`` 从 JSON 所在目录解析，
 传入 Python 字典时从当前工作目录解析。

@@ -35,6 +35,9 @@ def gbm_stage_sources(stage: str, *, prepared: bool = False) -> tuple[Path, ...]
     files = [(_GBM / f"{name}.py").resolve() for name in ("products", *modules[stage])]
     if stage in {"prepare", "coverage", "download", "response"}:
         files.append(module_source_path(time))
+    if stage in {"coverage", "download"}:
+        from jinwu.utils import http, provenance
+        files.extend((_GBM / "urls.py", module_source_path(http), module_source_path(provenance)))
     if stage in {"lightcurve", "spectra", "response", "fit"}:
         from jinwu.ogip.channels import energy_channel_mask
 

@@ -23,3 +23,26 @@ def _normalise_detector(detector: str | int) -> tuple[str, int]:
         choices = ", ".join(_DETECTOR_NUMBERS)
         raise ValueError(f"Unknown GBM detector {detector!r}; expected one of {choices}")
     return name, _DETECTOR_NUMBERS[name]
+
+
+def gbm_detector_names(selection) -> tuple[str, ...]:
+    """Expand True/all, NaI, BGO or individual GBM names in instrument order.
+
+    False or an empty collection selects no detectors. A string may contain
+    comma-separated names. This selects labels only, with no angle or GTI cut.
+    """
+    if selection is True:
+        return NAI_DETECTORS + BGO_DETECTORS
+    if selection is False or selection is None:
+        return ()
+    if isinstance(selection, str):
+        selection = selection.split(",")
+    groups = {"nai": NAI_DETECTORS, "bgo": BGO_DETECTORS, "all": NAI_DETECTORS + BGO_DETECTORS}
+    chosen = set()
+    for item in selection:
+        key = str(item).strip().lower()
+        if key in groups:
+            chosen.update(groups[key])
+        else:
+            chosen.add(_normalise_detector(item)[0])
+    return tuple(name for name in NAI_DETECTORS + BGO_DETECTORS if name in chosen)

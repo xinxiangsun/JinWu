@@ -64,8 +64,8 @@ def test_ta_flux_plot_uses_series_palette(tmp_path, monkeypatch):
 def test_epta_standard_product_entry_saves_flux_density(tmp_path, monkeypatch):
     output = tmp_path / "analysis"
     root = tmp_path / "input"
-    obsid = "06800001128"
-    trigger = "2026-01-19T00:13:08.8249"
+    obsid = "00000000002"
+    trigger = "2025-01-01T00:00:00"
     standard = FXTResult(tmp_path / "standard", "completed")
     interval = {**_row("FXT"), "obsid": obsid, "is_upper_limit": True,
                 "flux_band_keV": (0.5, 4.0), "flux_kind": "unabsorbed", "flux_frame": "observer",

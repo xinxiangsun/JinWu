@@ -26,7 +26,7 @@ _XRAY = {"rosat": ("2RXS", "s", "#fc806d"), "erass": ("eRASS1", "D", "#69dfcb")}
 def _chart(field, folder, kind, image, markers, *, title, zoom=None, detail=None, sources=None):
     import matplotlib.patheffects as effects
     import matplotlib.pyplot as plt
-    from astropy.visualization.wcsaxes import SphericalCircle
+    from jinwu.plotting.sky import draw_wcs_circle
     from jinwu.plotting.plotstyle import (
         apply_style, paper_figsize, place_legend, resolve_layout, save_figure, set_plot_title,
     )
@@ -70,9 +70,8 @@ def _chart(field, folder, kind, image, markers, *, title, zoom=None, detail=None
                 radius = circle["radius_arcsec"]
                 size = f"{radius/60:g}′" if radius >= 60 else f"{radius:g}″"
                 origin = " " + origin if origin else ""
-                ax.add_patch(SphericalCircle((coord.ra, coord.dec), radius * u.arcsec,
-                             transform=transform, fill=False, color=f"C{index % 10}",
-                             lw=plt.rcParams["lines.linewidth"], label=f"{instrument.upper()}{origin} · {size}"))
+                draw_wcs_circle(ax, coord, radius * u.arcsec, color=f"C{index % 10}",
+                             lw=plt.rcParams["lines.linewidth"], label=f"{instrument.upper()}{origin} · {size}")
             if panel:
                 ax.set(xlim=(x-dx, x+dx), ylim=(y-dy, y+dy))
                 set_plot_title(ax, "Candidate detail" if kind == "counterparts" else "FXT detail")
