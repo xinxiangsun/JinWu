@@ -11,6 +11,7 @@ import tomllib
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
 import pytest
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -102,6 +103,19 @@ def test_only_core_owns_the_root_and_plugins_stay_optional():
     core = tomllib.loads((packages / "jinwu/pyproject.toml").read_text())["project"]
     required = {Requirement(dep).name for dep in core["dependencies"]}
     assert required.isdisjoint(PACKAGES)
+
+
+def test_readthedocs_installs_local_dependencies_before_their_consumers():
+    config = yaml.safe_load((ROOT / ".readthedocs.yaml").read_text())
+    installed = set()
+    for step in config["python"]["install"]:
+        if "path" not in step:
+            continue
+        project = tomllib.loads((ROOT / step["path"] / "pyproject.toml").read_text())["project"]
+        local = {Requirement(dep).name for dep in project["dependencies"]} & set(PACKAGES)
+        assert local <= installed, (project["name"], local - installed)
+        installed.add(project["name"])
+    assert installed == set(PACKAGES) - {"jinwurs"}
 
 
 def test_gw_requires_ligo_skymap_and_shared_sky_dependencies():

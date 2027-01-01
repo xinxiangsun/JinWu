@@ -26,11 +26,11 @@ python:
       path: packages/jinwu-fermi
     - method: pip
       path: packages/jinwu-swift
-    # jinwu.gw is included in the generated module reference; without the package
-    # RTD would either fail to import it or document MagicMock shims.
+    # RTD installs each path separately. Install GW's local dependencies
+    # first so a new version can build before it reaches PyPI.
+    - method: pip
+      path: packages/jinwu-coordination
     - method: pip
       path: packages/jinwu-gw
     - method: pip
       path: packages/jinwu-gecam
-    - method: pip
-      path: packages/jinwu-coordination
