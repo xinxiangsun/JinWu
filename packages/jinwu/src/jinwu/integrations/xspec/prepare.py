@@ -14,7 +14,7 @@ from jinwu.ogip.channels import energy_channel_mask
 from jinwu.spectral.parameters import _prepared_spectrum_key
 
 if TYPE_CHECKING:
-    from jinwu.spectral.spectrum_prep import PreparedSpectrum
+    from jinwu.spectral.prepared import PreparedSpectrum
 
 
 def _checked_prepared_parameter_value(parameter, value: float, bounds: tuple[float, float] | None = None) -> float:
@@ -450,34 +450,6 @@ def _load_prepared_xspec_spectrum(
         return xspec.AllData(index)
     finally:
         os.chdir(original)
-
-
-def _resolve_prepared_spectra(prepared, *, caller: str) -> list[PreparedSpectrum]:
-    """Normalize ``prepared`` into a list of ready ``PreparedSpectrum``."""
-    from jinwu.spectral.spectrum_prep import PreparedJointSpectrum, PreparedSpectrum
-
-    if isinstance(prepared, PreparedSpectrum):
-        prepared_spectra = [prepared]
-    elif isinstance(prepared, PreparedJointSpectrum):
-        prepared_spectra = list(prepared.spectra)
-    elif isinstance(prepared, Sequence) and not isinstance(prepared, (str, bytes)):
-        prepared_spectra = list(prepared)
-        if not all(
-            isinstance(spectrum, PreparedSpectrum) for spectrum in prepared_spectra
-        ):
-            raise TypeError("prepared sequences must contain PreparedSpectrum items")
-    else:
-        raise TypeError(
-            "prepared must be PreparedSpectrum, PreparedJointSpectrum, "
-            "or a sequence of PreparedSpectrum items"
-        )
-    if not prepared_spectra or any(
-        not spectrum.ready for spectrum in prepared_spectra
-    ):
-        raise RuntimeError(f"{caller} requires ready prepared spectra")
-    if any(spectrum.grouped_pha is None for spectrum in prepared_spectra):
-        raise RuntimeError(f"{caller} requires grouped PHA paths")
-    return prepared_spectra
 
 
 def _notice_band(loaded, spectrum, band):

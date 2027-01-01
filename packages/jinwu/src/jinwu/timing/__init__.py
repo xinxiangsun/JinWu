@@ -1,8 +1,13 @@
 """Lightcurve models, exposure-aware binning and duration estimation."""
 
-from importlib import import_module
+from jinwu._exports import _lazy_exports
 
 _EXPORTS = {
+    "PulseShape": "morphology",
+    "pulse_shape": "morphology",
+    "SpectralEvolution": "morphology",
+    "classify_spectral_evolution": "morphology",
+    "background_stability": "background",
     "spectral_lags": "lags",
     "SpectralLagResult": "lags",
     "infer_spectral_lags": "lag_inference",
@@ -26,15 +31,4 @@ _EXPORTS = {
 }
 
 __all__ = list(_EXPORTS)
-
-
-def __getattr__(name: str):
-    if name not in _EXPORTS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)

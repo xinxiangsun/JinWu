@@ -12,12 +12,13 @@ import numpy as np
 
 from jinwu.settings import UpperLimitConfig
 from jinwu.statistics.upperlimit import OneSidedLevel, GaussianNetRateObservation
+from jinwu.statistics._counts import _onoff_profile_background
 from jinwu.statistics.count_profile import (
     _PreparedObservation, _ProfileLikelihood, _amplitude_scale, _canonical_background_likelihood,
-    _onoff_profile_background,
 )
 
-from .count_models import CountTemplateModel, UpperLimitObservation
+from .count_models import CountTemplateModel
+from .prepared import UpperLimitObservation
 from .limit_results import DetectionSensitivity, _scaled_value
 
 
@@ -135,11 +136,7 @@ def _estimate_sensitivity(
         return power
 
     low = 0.0
-    high = max(
-        float(initial_amplitude or 0.0),
-        _amplitude_scale(observations, likelihood_name),
-        1e-8,
-    )
+    high = max(float(initial_amplitude or 0.0), _amplitude_scale(observations))
     high_power = measure_power(high)
     for _ in range(30):
         if high_power >= policy.detection_power:
@@ -147,44 +144,19 @@ def _estimate_sensitivity(
         low = high
         high *= 2.0
         high_power = measure_power(high)
-    else:
-        result = DetectionSensitivity(
-            amplitude=None,
-            amplitude_unit=model_info["amplitude_unit"],
-            flux=None,
-            flux_unit=model_info["flux_unit"],
-            fluence=None,
-            fluence_unit=model_info["fluence_unit"],
-            threshold=threshold,
-            false_alarm_confidence=configured_false_alarm_confidence,
-            target_power=policy.detection_power,
-            achieved_power=high_power,
-            null_trials=int(null_statistics.size),
-            signal_trials=policy.signal_trials,
-            status="failed",
-            empirical_false_alarm_probability=false_alarm_probability,
-            reason="Could not bracket the requested detection power.",
-            calibration_status="conditional_model",
-            false_alarm_probability=configured_false_alarm_probability,
-            search_scope="fixed_position",
-            trial_count=int(null_statistics.size + policy.signal_trials),
-        )
-        return result, {
-            "null_statistics": null_statistics,
-            "tested_amplitudes": np.asarray(tested_amplitudes),
-            "detection_powers": np.asarray(tested_powers),
-        }
+    # The last doubling may itself reach the target.
+    bracketed = high_power >= policy.detection_power
+    if bracketed:
+        for _ in range(18):
+            midpoint = 0.5 * (low + high)
+            midpoint_power = measure_power(midpoint)
+            if midpoint_power >= policy.detection_power:
+                high = midpoint
+                high_power = midpoint_power
+            else:
+                low = midpoint
 
-    for _ in range(18):
-        midpoint = 0.5 * (low + high)
-        midpoint_power = measure_power(midpoint)
-        if midpoint_power >= policy.detection_power:
-            high = midpoint
-            high_power = midpoint_power
-        else:
-            low = midpoint
-
-    amplitude = float(high)
+    amplitude = float(high) if bracketed else None
     result = DetectionSensitivity(
         amplitude=amplitude,
         amplitude_unit=model_info["amplitude_unit"],
@@ -198,19 +170,21 @@ def _estimate_sensitivity(
         achieved_power=high_power,
         null_trials=int(null_statistics.size),
         signal_trials=policy.signal_trials,
-        status="ready",
+        status="ready" if bracketed else "failed",
         empirical_false_alarm_probability=false_alarm_probability,
+        reason=None if bracketed else "Could not bracket the requested detection power.",
         calibration_status="conditional_model",
         false_alarm_probability=configured_false_alarm_probability,
         search_scope="fixed_position",
-        trial_count=int(null_statistics.size + policy.signal_trials),
+        trial_count=int(null_statistics.size + len(tested_amplitudes) * policy.signal_trials),
     )
     diagnostics = {
         "null_statistics": null_statistics,
         "tested_amplitudes": np.asarray(tested_amplitudes, dtype=float),
         "detection_powers": np.asarray(tested_powers, dtype=float),
-        "threshold": np.asarray([threshold], dtype=float),
     }
+    if bracketed:
+        diagnostics["threshold"] = np.asarray([threshold], dtype=float)
     return result, diagnostics
 
 

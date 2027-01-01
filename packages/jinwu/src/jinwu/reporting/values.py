@@ -206,6 +206,21 @@ def _fit_errors(record, *, strict=True):
     return pair
 
 
+def _profile_errors_available(fit):
+    settings = fit.get("xspec_settings") or {}
+    return (
+        not fit.get("bxa")
+        and settings.get("calculate_errors") is not False
+        and settings.get("profile_errors_succeeded") is not False
+        and not any("error calculation failed" in str(w).lower() for w in fit.get("warnings") or ())
+    )
+
+
+def _interval(record, fit):
+    """Accept only validated two-sided distances, never hard limits or stale errors."""
+    return _fit_errors(record, strict=False) if _profile_errors_available(fit) else None
+
+
 def format_flux(value, error=None, *, band=None, kind=None, frame=None, name="F", fmt="txt", **options) -> str:
     """Report energy flux in erg cm^-2 s^-1, optionally with a keV band.
 

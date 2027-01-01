@@ -4,6 +4,19 @@ Core analysis layer of the jinwu (金乌) toolkit for high-energy transient
 light-curve and spectral analysis: OGIP FITS I/O, time/GTI utilities, spectral
 fitting helpers, background statistics, response utilities and plotting.
 
+For everyday analysis, use `import jinwu as jw`. Both the short names and
+installed instrument modules load on first use. For example, `jw.ep.observe`
+is available with `jinwu-ep`. The existing `jinwu.api` and explicit plugin
+imports remain supported.
+
+```python
+import jinwu as jw
+
+fit = jw.fit_lc([0, 1, 2, 3, 4], [-0.2, 1.1, 1.9, 2.8, 4.1], error=0.2, model="linear")
+print(fit.summary())
+ax, residual = fit.plot(ylabel="Net rate (counts/s)")
+```
+
 Instrument support lives in separate distributions that depend on this one
 and contribute to the same `jinwu` import namespace:
 

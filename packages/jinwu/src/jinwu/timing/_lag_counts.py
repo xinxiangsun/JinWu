@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 import numpy as np
 from astropy import units as u
-from jinwu.statistics.model_comparison import _as_count_array
+from jinwu.statistics._counts import _as_count_array
 
 
 def _counts(values, name):

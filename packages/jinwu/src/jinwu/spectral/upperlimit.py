@@ -10,17 +10,14 @@ detection sensitivity and obtains its statistical strategy from
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, replace
 import math
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from scipy.linalg import cho_factor
 
 from jinwu.instruments.config import InstrumentConfig
-from jinwu.settings import UpperLimitConfig
-from jinwu.spectral.parameters import _validate_energy_band
 from jinwu.utils.provenance import jsonable as _json_safe
 from jinwu.statistics.upperlimit import (
     OneSidedLevel, GaussianNetRateObservation, GaussianNetRateProfileResult,
@@ -28,13 +25,17 @@ from jinwu.statistics.upperlimit import (
 )
 from jinwu.statistics.count_profile import (
     FastNormFit, _PreparedObservation, _ProfileFitState, _ProfileLikelihood,
-    _canonical_background_likelihood,
 )
 
 from .chain_limits import (
     DEFAULT_CHAIN_LEVELS, DEFAULT_ERROR_DELTAS, DEFAULT_ONE_SIDED_CHAIN_LEVELS, UpperLimit,
     UpperLimitPoint, UpperLimitResult, _profile_central_coverage as _profile_central_coverage,
     _profile_one_sided_probability as _profile_one_sided_probability,
+)
+from .count_data import _observation_summary
+from .likelihood import (
+    UpperLimitStrategy, profile_source_amplitude, register_upper_limit_strategy, source_flux_likelihood,
+    _prepare_observation as _prepare_observation, _prepare_profile_context,
 )
 from .count_models import (
     CallablePhotonModelPredictor, CountPredictor, CountTemplateModel, UpperLimitObservation,
@@ -44,7 +45,7 @@ from .count_models import (
 )
 from .limit_results import (
     DetectionSensitivity, ObservedUpperBound, ProfileAmplitudeResult,
-    ResponseAwareUpperLimitResult, _observation_summary, _scaled_value,
+    ResponseAwareUpperLimitResult, _scaled_value,
     _write_diagnostic_plots as _write_diagnostic_plots,
 )
 from .sensitivity import DetectionSensitivityAdapter, EmpiricalCalibrationAdapter, _estimate_sensitivity
@@ -76,109 +77,8 @@ __all__ = [
     "estimate_upper_limit",
     "rapid_xmm_upper_limit",
     "profile_source_amplitude",
+    "source_flux_likelihood",
 ]
-
-
-@dataclass(frozen=True, slots=True)
-class UpperLimitStrategy:
-    """Registered statistical behavior for one config strategy key."""
-
-    key: str
-    supported_likelihoods: tuple[str, ...]
-    supports_sensitivity: bool
-
-
-_UPPER_LIMIT_STRATEGIES: dict[str, UpperLimitStrategy] = {}
-
-
-def register_upper_limit_strategy(strategy: UpperLimitStrategy) -> UpperLimitStrategy:
-    """Register one strategy without coupling the engine to mission names."""
-    if strategy.key in _UPPER_LIMIT_STRATEGIES:
-        raise ValueError(f"Upper-limit strategy is already registered: {strategy.key}")
-    _UPPER_LIMIT_STRATEGIES[strategy.key] = strategy
-    return strategy
-
-
-for _strategy in (
-    UpperLimitStrategy("spatial_onoff", ("poisson_onoff", "known_background"), True),
-    UpperLimitStrategy(
-        "modeled_count_spectrum",
-        (
-            "gaussian_model",
-            "gaussian_net_rate",
-            "poisson_gaussian_profile",
-            "known_background",
-        ),
-        True,
-    ),
-    UpperLimitStrategy(
-        "coded_mask_spectrum",
-        (
-            "gaussian_model",
-            "gaussian_net_rate",
-            "poisson_gaussian_profile",
-            "known_background",
-        ),
-        False,
-    ),
-):
-    register_upper_limit_strategy(_strategy)
-
-
-def _prepare_profile_context(
-    observations: UpperLimitObservation | Sequence[UpperLimitObservation],
-    *,
-    model: CountTemplateModel | str | Any,
-    instrument_config: InstrumentConfig,
-    interval: tuple[float, float],
-    energy_band: tuple[float, float] | None,
-    label: str,
-    disabled_reason: str,
-) -> tuple[Any, Any, tuple[float, float], tuple[float, float], list[UpperLimitObservation], list[Any], list[str]]:
-    """Validate policy/observations and prepare the shared profile context."""
-    policy = instrument_config.upper_limit
-    if not policy.enabled or policy.strategy == "unsupported":
-        reason = policy.unavailable_reason or disabled_reason
-        raise NotImplementedError(f"{instrument_config.name}: {reason}")
-    strategy = _UPPER_LIMIT_STRATEGIES.get(policy.strategy)
-    if strategy is None:
-        raise NotImplementedError(f"No upper-limit engine for strategy {policy.strategy!r}")
-    if policy.background_likelihood not in strategy.supported_likelihoods:
-        raise ValueError(
-            f"Strategy {policy.strategy} does not support "
-            f"{policy.background_likelihood}"
-        )
-    _validate_instrument_policy(instrument_config, policy)
-
-    interval_checked = _validate_interval(interval)
-    band_checked = _validate_energy_band(
-        instrument_config.energy_range_keV if energy_band is None else energy_band
-    )
-    raw_observations = (
-        [observations]
-        if isinstance(observations, UpperLimitObservation)
-        else list(observations)
-    )
-    if not raw_observations:
-        raise ValueError(f"At least one {label.lower()} observation is required")
-    names = [str(item.name) for item in raw_observations]
-    if any(not name.strip() for name in names) or len(set(names)) != len(names):
-        raise ValueError(f"{label} observation names must be non-empty and unique")
-    _validate_combination_count(policy, len(raw_observations))
-
-    warnings_list: list[str] = []
-    prepared = [
-        _prepare_observation(
-            observation,
-            model=model,
-            interval=interval_checked,
-            energy_band=band_checked,
-            policy=policy,
-            warnings_list=warnings_list,
-        )
-        for observation in raw_observations
-    ]
-    return policy, strategy, interval_checked, band_checked, raw_observations, prepared, warnings_list
 
 
 def _rapid_xmm_bound(
@@ -280,7 +180,7 @@ def estimate_upper_limit(
     argument is accepted: the strategy is selected by
     ``instrument_config.upper_limit``.
     """
-    policy, strategy, interval_checked, band_checked, raw_observations, prepared, warnings_list = _prepare_profile_context(
+    context = _prepare_profile_context(
         observations,
         model=model,
         instrument_config=instrument_config,
@@ -290,6 +190,7 @@ def estimate_upper_limit(
         disabled_reason="Upper-limit calculation is disabled.",
     )
 
+    policy, prepared = context.policy, context.prepared
     model_info = _model_information(model)
     likelihood = _ProfileLikelihood(prepared, policy.background_likelihood)
     aperture_totals = None
@@ -316,10 +217,10 @@ def estimate_upper_limit(
         if policy.observed_method == "rapid_xmm":
             aperture_totals, likelihood, fit_state, observed = _rapid_xmm_bound(
                 prepared,
-                raw_observations,
+                context.raw,
                 level=level,
                 model_info=model_info,
-                warnings_list=warnings_list,
+                warnings_list=context.warnings,
             )
         else:
             fit_state = likelihood.fit()
@@ -347,7 +248,7 @@ def estimate_upper_limit(
                 confidence_convention="one_sided_gaussian_equivalent",
             )
         scan_amplitudes = np.linspace(
-            0.0, max(1e-12, 1.25 * observed.amplitude_upper), 240,
+            0.0, 1.25 * observed.amplitude_upper, 240,
         )
         scan = {
             "amplitude": scan_amplitudes,
@@ -364,13 +265,13 @@ def estimate_upper_limit(
             adapter_result = sensitivity_adapter.estimate_sensitivity(
                 [
                     _adapter_observation(raw, item)
-                    for raw, item in zip(raw_observations, prepared, strict=True)
+                    for raw, item in zip(context.raw, prepared, strict=True)
                 ],
                 model=model,
                 policy=policy,
                 level=level,
-                interval=interval_checked,
-                energy_band=band_checked,
+                interval=context.interval,
+                energy_band=context.band,
                 seed=int(seed),
             )
             if isinstance(adapter_result, tuple):
@@ -419,7 +320,7 @@ def estimate_upper_limit(
                 ),
                 trial_count=0,
             )
-        elif not strategy.supports_sensitivity:
+        elif not context.strategy.supports_sensitivity:
             sensitivity = DetectionSensitivity(
                 amplitude=None,
                 amplitude_unit=model_info["amplitude_unit"],
@@ -455,7 +356,7 @@ def estimate_upper_limit(
                     observed.amplitude_upper if observed is not None else None
                 ),
                 seed=int(seed),
-                warnings_list=warnings_list,
+                warnings_list=context.warnings,
             )
 
     result_status = "upper_limits_ready"
@@ -475,8 +376,8 @@ def estimate_upper_limit(
     result = ResponseAwareUpperLimitResult(
         instrument=instrument_config.name,
         strategy=policy.strategy,
-        interval=interval_checked,
-        energy_band_keV=band_checked,
+        interval=context.interval,
+        energy_band_keV=context.band,
         model_name=model_info["name"],
         observed_upper_bound=observed,
         detection_sensitivity=sensitivity,
@@ -524,6 +425,8 @@ def estimate_upper_limit(
                 "covariance_condition_warning": 1e8,
                 "covariance_condition_reject": 1e12,
                 "covariance_solver": "cholesky",
+                "diagonal_profile": "analytic_nonnegative",
+                "correlated_profile": "scaled_lbfgsb_analytic_gradient",
             },
             "adapter_observation_contract": (
                 None
@@ -536,7 +439,7 @@ def estimate_upper_limit(
                 else f"{type(sensitivity_adapter).__module__}.{type(sensitivity_adapter).__qualname__}"
             ),
         },
-        warnings=warnings_list,
+        warnings=context.warnings,
         likelihood_scan=scan,
         sensitivity_diagnostics=sensitivity_diagnostics,
         status=result_status,
@@ -544,227 +447,6 @@ def estimate_upper_limit(
     if output_dir is not None:
         result.write(output_dir, plots=plots)
     return result
-
-
-def profile_source_amplitude(
-    observations: UpperLimitObservation | Sequence[UpperLimitObservation],
-    *,
-    model: CountTemplateModel | str | Any,
-    instrument_config: InstrumentConfig,
-    interval: tuple[float, float],
-    energy_band: tuple[float, float] | None = None,
-) -> ProfileAmplitudeResult:
-    """Fit a non-negative response-folded source amplitude.
-
-    This is the detection-side counterpart to :func:`estimate_upper_limit`.
-    It deliberately reuses the same instrument policy, response template and
-    Gaussian-model background likelihood, so a pipeline cannot accidentally
-    classify an event with one statistical contract and limit it with another.
-    """
-    policy, _strategy, interval_checked, band_checked, _raw_observations, prepared, warnings_list = _prepare_profile_context(
-        observations,
-        model=model,
-        instrument_config=instrument_config,
-        interval=interval,
-        energy_band=energy_band,
-        label="Profile",
-        disabled_reason="Profile likelihood is disabled.",
-    )
-    state = _ProfileLikelihood(prepared, policy.background_likelihood).fit()
-    model_info = _model_information(model)
-    # 方法：单侧渐近显著度 Z = sqrt(TS)：TS = 2*(lnL_max - lnL(A=0)) 为 A=0 边界处的似然比，
-    #       p = 0.5*p(chi^2_1, TS)（半卡方，A>=0 边界），Z = Phi^-1(1 - p) = sqrt(TS)
-    # 参考：Cowan, Cranmer, Gross & Vitells, 2011, Eur. Phys. J. C 71, 1554 (arXiv:1007.1727) Eq.(55)
-    return ProfileAmplitudeResult(
-        amplitude_mle=state.amplitude_mle,
-        amplitude_unit=str(model_info["amplitude_unit"]),
-        null_statistic=state.null_statistic,
-        fit_statistic=state.fit_statistic,
-        significance_sigma=math.sqrt(max(0.0, state.null_statistic)),
-        interval=interval_checked,
-        energy_band_keV=band_checked,
-        instrument=instrument_config.name,
-        warnings=tuple(warnings_list),
-    )
-
-
-def _prepare_observation(
-    observation: UpperLimitObservation,
-    *,
-    model: CountTemplateModel | str | Any,
-    interval: tuple[float, float],
-    energy_band: tuple[float, float],
-    policy: UpperLimitConfig,
-    warnings_list: list[str],
-) -> _PreparedObservation:
-    likelihood_name = _canonical_background_likelihood(policy.background_likelihood)
-    source = _one_dimensional_array(observation.source_counts, "source_counts", nonnegative=True)
-    if observation.unit_source_counts is not None:
-        template = _one_dimensional_array(
-            observation.unit_source_counts,
-            "unit_source_counts",
-            nonnegative=True,
-        )
-    elif isinstance(model, CountTemplateModel):
-        template = _one_dimensional_array(
-            model.expected_counts(
-                observation,
-                interval=interval,
-                energy_band=energy_band,
-            ),
-            "model expected counts",
-            nonnegative=True,
-        )
-    else:
-        method = getattr(model, "expected_counts", None)
-        if not callable(method):
-            raise ValueError(
-                f"Observation {observation.name!r} has no unit_source_counts and the "
-                "model does not implement expected_counts"
-            )
-        template = _one_dimensional_array(
-            method(observation, interval=interval, energy_band=energy_band),
-            "model expected counts",
-            nonnegative=True,
-        )
-    if template.shape != source.shape:
-        raise ValueError(
-            f"Observation {observation.name!r} source/template shape mismatch: "
-            f"{source.shape} != {template.shape}"
-        )
-    if not np.any(template > 0):
-        raise ValueError(f"Observation {observation.name!r} has a zero source template")
-
-    background_counts = None
-    alpha = None
-    background_model = None
-    background_sigma = None
-    background_covariance = None
-    background_cholesky = None
-    background_covariance_condition = None
-
-    if likelihood_name == "poisson_onoff":
-        if observation.background_counts is None or observation.alpha is None:
-            raise ValueError(
-                f"Observation {observation.name!r} requires background_counts and alpha"
-            )
-        background_counts = _one_dimensional_array(
-            observation.background_counts,
-            "background_counts",
-            nonnegative=True,
-        )
-        if background_counts.shape != source.shape:
-            raise ValueError(f"Observation {observation.name!r} ON/OFF shape mismatch")
-        alpha = np.broadcast_to(np.asarray(observation.alpha, dtype=float), source.shape).copy()
-        if np.any(~np.isfinite(alpha)) or np.any(alpha <= 0):
-            raise ValueError(f"Observation {observation.name!r} alpha must be finite and positive")
-        if policy.fractional_background_systematic not in (None, 0.0):
-            raise NotImplementedError(
-                "A fractional ON/OFF background systematic requires an explicit nuisance "
-                "model and is not silently approximated."
-            )
-    else:
-        if observation.background_model is None:
-            raise ValueError(f"Observation {observation.name!r} requires background_model")
-        background_model = _one_dimensional_array(
-            observation.background_model,
-            "background_model",
-            nonnegative=(likelihood_name == "known_background"),
-        )
-        if background_model.shape != source.shape:
-            raise ValueError(f"Observation {observation.name!r} background shape mismatch")
-
-        if likelihood_name == "gaussian_model":
-            if observation.background_covariance is not None:
-                covariance = np.asarray(observation.background_covariance, dtype=float)
-                if covariance.shape != (source.size, source.size):
-                    raise ValueError(
-                        f"Observation {observation.name!r} covariance shape mismatch"
-                    )
-                if np.any(~np.isfinite(covariance)) or not np.allclose(
-                    covariance, covariance.T, rtol=1e-10, atol=1e-12
-                ):
-                    raise ValueError("background_covariance must be finite and symmetric")
-                if np.any(np.linalg.eigvalsh(covariance) <= 0):
-                    raise ValueError("background_covariance must be positive definite")
-                background_covariance = covariance.copy()
-            elif observation.background_sigma is not None:
-                background_sigma = _one_dimensional_array(
-                    observation.background_sigma,
-                    "background_sigma",
-                    positive=True,
-                )
-                if background_sigma.shape != source.shape:
-                    raise ValueError(
-                        f"Observation {observation.name!r} background sigma shape mismatch"
-                    )
-            else:
-                raise ValueError(
-                    f"Observation {observation.name!r} requires background_sigma or "
-                    "background_covariance"
-                )
-
-            fractional = policy.fractional_background_systematic
-            if fractional not in (None, 0.0):
-                extra_variance = (float(fractional) * np.abs(background_model)) ** 2
-                if background_covariance is not None:
-                    background_covariance = background_covariance + np.diag(extra_variance)
-                else:
-                    assert background_sigma is not None
-                    background_sigma = np.sqrt(background_sigma**2 + extra_variance)
-            if background_covariance is not None:
-                eigenvalues = np.linalg.eigvalsh(background_covariance)
-                if np.any(eigenvalues <= 0):
-                    raise ValueError(
-                        "background_covariance must remain positive definite after "
-                        "applying systematic uncertainty"
-                    )
-                background_covariance_condition = float(
-                    np.max(eigenvalues) / np.min(eigenvalues)
-                )
-                if background_covariance_condition > 1e12:
-                    raise ValueError(
-                        f"Observation {observation.name!r} background covariance is "
-                        f"numerically singular (condition number "
-                        f"{background_covariance_condition:.3e} > 1e12)"
-                    )
-                if background_covariance_condition > 1e8:
-                    warnings_list.append(
-                        f"Observation {observation.name!r} background covariance is "
-                        f"ill-conditioned (condition number "
-                        f"{background_covariance_condition:.3e}); results may be "
-                        "numerically sensitive."
-                    )
-                try:
-                    background_cholesky = cho_factor(
-                        background_covariance,
-                        lower=True,
-                        check_finite=False,
-                    )
-                except np.linalg.LinAlgError as exc:
-                    raise ValueError(
-                        "background_covariance Cholesky factorization failed"
-                    ) from exc
-
-    exposure = None if observation.exposure_s is None else float(observation.exposure_s)
-    if exposure is not None and (not math.isfinite(exposure) or exposure <= 0):
-        raise ValueError(f"Observation {observation.name!r} exposure_s must be positive")
-    return _PreparedObservation(
-        name=str(observation.name),
-        source_counts=source,
-        unit_source_counts=template,
-        background_counts=background_counts,
-        alpha=alpha,
-        background_model=background_model,
-        background_sigma=background_sigma,
-        background_covariance=background_covariance,
-        background_cholesky=background_cholesky,
-        background_covariance_condition=background_covariance_condition,
-        exposure_s=exposure,
-        response_path=_optional_path(observation.response_path),
-        arf_path=_optional_path(observation.arf_path),
-        metadata=dict(observation.metadata),
-    )
 
 
 def _adapter_observation(
@@ -812,82 +494,3 @@ def _adapter_observation(
         arf_path=prepared.arf_path,
         metadata=metadata,
     )
-
-
-def _validate_combination_count(policy: UpperLimitConfig, count: int) -> None:
-    if policy.combine == "single" and count != 1:
-        raise ValueError(f"combine='single' requires exactly one observation, got {count}")
-    if policy.combine in {"joint_detectors", "joint_modules"} and count < 1:
-        raise ValueError(f"combine={policy.combine!r} requires at least one observation")
-
-
-def _validate_instrument_policy(
-    instrument_config: InstrumentConfig,
-    policy: UpperLimitConfig,
-) -> None:
-    if policy.strategy == "spatial_onoff" and instrument_config.background_type != "spatial":
-        raise ValueError("spatial_onoff requires an instrument with spatial background")
-    if policy.strategy == "modeled_count_spectrum" and instrument_config.background_type != "temporal":
-        raise ValueError(
-            "modeled_count_spectrum requires an instrument with temporal background"
-        )
-    if policy.strategy == "coded_mask_spectrum" and instrument_config.background_type not in {
-        "detector_shadow",
-        # BAT survey products are already background-subtracted coded-mask
-        # rates.  They use the same response-aware coded-mask strategy as the
-        # detector-shadow config, but expose their product contract under a
-        # distinct background_type so it is not mistaken for an aperture
-        # measurement.
-        "coded_mask_survey_rate",
-    }:
-        raise ValueError(
-            "coded_mask_spectrum requires a detector-shadow or coded-mask survey-rate instrument"
-        )
-    # response_folding 与 response_type 的契约（0.2.0 词表规范化后）：
-    # - "rsp" 折叠 = 经由"自足"的计数响应（RSP/RSP2/DRM，有效面积已折算）；
-    # - "rmf_arf" 折叠 = RMF+ARF 配对（response_type 必须为 "rmf"，此时
-    #   InstrumentConfig.__post_init__ 保证 response_requires_arf=True）。
-    if policy.response_folding == "rsp" and instrument_config.response_type not in {
-        "rsp",
-        "rsp2",
-        "drm",
-    }:
-        raise ValueError(
-            "rsp upper-limit folding requires InstrumentConfig.response_type "
-            "in {'rsp','rsp2','drm'}"
-        )
-    if policy.response_folding == "rmf_arf" and instrument_config.response_type != "rmf":
-        raise ValueError(
-            "rmf_arf upper-limit folding requires InstrumentConfig.response_type='rmf' "
-            "(an RMF must be paired with an ARF file)"
-        )
-
-
-def _validate_interval(interval: tuple[float, float]) -> tuple[float, float]:
-    start, stop = (float(value) for value in interval)
-    if not (math.isfinite(start) and math.isfinite(stop) and stop > start):
-        raise ValueError("interval must contain finite values with stop > start")
-    return start, stop
-
-
-def _one_dimensional_array(
-    values: Any,
-    name: str,
-    *,
-    nonnegative: bool = False,
-    positive: bool = False,
-) -> np.ndarray:
-    array = np.asarray(values, dtype=float)
-    if array.ndim != 1 or array.size == 0:
-        raise ValueError(f"{name} must be a non-empty one-dimensional array")
-    if np.any(~np.isfinite(array)):
-        raise ValueError(f"{name} must contain only finite values")
-    if nonnegative and np.any(array < 0):
-        raise ValueError(f"{name} must be non-negative")
-    if positive and np.any(array <= 0):
-        raise ValueError(f"{name} must be positive")
-    return array.copy()
-
-
-def _optional_path(value: str | Path | None) -> str | None:
-    return None if value is None else str(Path(value).expanduser())

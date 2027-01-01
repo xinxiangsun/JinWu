@@ -80,13 +80,15 @@ T90 或 T100 谱对照时，注意 XSELECT 终点事件及实际窗口的差别�
 
 .. code-block:: python
 
-   from jinwu.timing import spectral_lags
+   import numpy as np
+   import astropy.units as u
+   import jinwu as jw
 
    on = np.full((3, 32), 10)
    for row, peak in zip(on, (16, 12, 18)):
        row[peak-1:peak+2] += [200, 500, 200]
 
-   result = spectral_lags(
+   result = jw.lags(
        on, off_counts=np.full_like(on, 50), alpha=0.2,
        time_edges=np.arange(33) * 250 * u.ms,
        bands=[[1, 2], [2, 3], [4, 6]] * u.keV,

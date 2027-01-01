@@ -13,8 +13,10 @@ from statistics import NormalDist
 from typing import Any
 
 import numpy as np
-from scipy.special import gammaln, logsumexp, ndtri_exp
+from scipy.special import gammaln, logsumexp, ndtri_exp, xlogy
 from scipy.stats import beta
+
+from ._counts import _as_count_array, _onoff_profile_background, _poisson_relative_loglike
 
 _NORMAL = NormalDist()
 
@@ -399,21 +401,6 @@ def model_averaged_direction_probability_interval(
     }
 
 
-def _as_count_array(value: Any, name: str) -> np.ndarray:
-    """校验并展开原始整数计数 / Validate and flatten raw nonnegative integer counts.
-
-    输入转 float 一维数组，须非空且有限；与最近整数偏差不超过 1e-9。
-    返回 int64 数组；无效值抛 ValueError，不执行计数率或曝光换算。
-    Flatten as float; require nonempty finite nonnegative values within 1e-9 of
-    integers. Return int64 counts or raise ValueError. No rate/exposure conversion."""
-    array = np.asarray(value, dtype=float).reshape(-1)
-    if array.size == 0 or np.any(~np.isfinite(array)):
-        raise ValueError(f"{name} must be a finite non-empty vector")
-    if np.any(array < 0) or np.any(np.abs(array - np.rint(array)) > 1.0e-9):
-        raise ValueError(f"{name} must contain non-negative integer counts")
-    return np.rint(array).astype(np.int64)
-
-
 def recover_raw_off_counts(
     source_scaled_background_rate: Any,
     source_exposure_s: Any,
@@ -599,35 +586,13 @@ def onoff_log_profile_likelihood(
     if scale.shape != on.shape or np.any(~np.isfinite(scale)) or np.any(scale <= 0):
         raise ValueError("alpha must be a positive scalar or vector matching counts")
 
-    total = 0.0
-    for n, m, s, a in zip(on, off, source, scale, strict=True):
-        n_int, m_int = int(n), int(m)
-        # The derivative of the ON/OFF log likelihood is a quadratic in b:
-        # a(a+1)b^2 + ((a+1)s-a(n+m))b - m*s = 0.
-        aa = float(a) * (float(a) + 1.0)
-        bb = (float(a) + 1.0) * float(s) - float(a) * (n_int + m_int)
-        cc = -float(m_int) * float(s)
-        discriminant = max(0.0, bb * bb - 4.0 * aa * cc)
-        square_root = math.sqrt(discriminant)
-        if bb >= 0.0:
-            # Avoid cancellation when the source expectation is large and the
-            # profiled background is close to zero.
-            root = (2.0 * (-cc)) / (bb + square_root) if bb + square_root > 0 else 0.0
-        else:
-            root = (-bb + square_root) / (2.0 * aa)
-        b_hat = max(0.0, float(root))
-        on_mean = float(s) + float(a) * b_hat
-        if on_mean <= 0.0 and n_int > 0:
-            return float("-inf")
-        if b_hat <= 0.0 and m_int > 0:
-            return float("-inf")
-        term = -on_mean - b_hat - gammaln(n_int + 1.0) - gammaln(m_int + 1.0)
-        if n_int:
-            term += n_int * math.log(on_mean)
-        if m_int:
-            term += m_int * math.log(b_hat)
-        total += term
-    return float(total)
+    if off.shape != on.shape:
+        raise ValueError("background_counts must match source_counts")
+    background = _onoff_profile_background(on, off, scale, source)
+    relative = (_poisson_relative_loglike(on, source + scale * background)
+                + _poisson_relative_loglike(off, background))
+    saturated = sum(np.sum(xlogy(n, n) - n - gammaln(n + 1.0)) for n in (on, off))
+    return float(relative + saturated)
 
 
 class PreparedOnOffMarginalLikelihood:

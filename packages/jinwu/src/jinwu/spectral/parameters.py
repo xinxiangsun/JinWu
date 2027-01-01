@@ -12,6 +12,12 @@ def _validate_energy_band(band: tuple[float, float]) -> tuple[float, float]:
     return emin, emax
 
 
+def _requested_fit_band(options: Mapping[str, Any]):
+    """Forward a partial or full XSPEC energy cut to spectrum preparation."""
+    limits = (options.get("emin"), options.get("emax"))
+    return None if limits == (None, None) else limits
+
+
 def _prepared_spectrum_key(prepared, *, instrument_name: str | None = None) -> str:
     """Use the same identifier before grouping a scanned bundle and at fit time."""
     key = getattr(prepared, "spectrum_key", None)
@@ -34,6 +40,12 @@ def _fit_point(fit):
         return fit
     bxa = point.get("bxa") or {k: fit.get(k) for k in ("sampler", "logz", "logzerr")}
     return {**fit, **point, "bxa": bxa}
+
+
+def _ordered_parameters(fit):
+    """Retain XSPEC component order across alphabetically sorted JSON round trips."""
+    items = (fit.get("parameters") or {}).items()
+    return sorted(items, key=lambda item: (item[1].get("index") or 0, item[0].lower()))
 
 
 def _parameter(parameters: Mapping[str, Any], suffix: str) -> Mapping[str, Any] | None:

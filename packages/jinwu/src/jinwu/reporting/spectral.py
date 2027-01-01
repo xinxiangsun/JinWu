@@ -7,16 +7,17 @@ from math import isfinite
 from typing import Any
 
 from jinwu.spectral.model_comparison import resolve_xray_model_specs
-from jinwu.spectral.parameters import _log_flux_errors
+from jinwu.spectral.parameters import _fit_point, _log_flux_errors, _ordered_parameters
 
 from .values import (
+    _interval,
     _percent,
+    _profile_errors_available,
     _sentence_value,
     _text,
     format_fit_statistic,
     format_parameter,
 )
-from .xspec import _fit_point, _interval, _ordered_parameters, _profile_errors_available
 
 _MODELS = {
     "powerlaw": "幂律",

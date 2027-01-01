@@ -33,20 +33,20 @@ Usage / 调用
 .. code-block:: python
 
    import astropy.units as u
-   from jinwu.statistics.significance import snr
+   import jinwu as jw
 
    # ON/OFF: alpha = ON/OFF area ratio * ON/OFF livetime ratio.
-   z_pp = snr(20, 80, method="pp", alpha=0.1)
-   z_fixed = snr(20, 80, method="pp", alpha=0.1,
+   z_pp = jw.snr(20, 80, method="pp", alpha=0.1)
+   z_fixed = jw.snr(20, 80, method="pp", alpha=0.1,
                  systematic_fraction=0.1)
-   z_systematic = snr(20, 80, method="pp", alpha=0.1,
+   z_systematic = jw.snr(20, 80, method="pp", alpha=0.1,
                       systematic_sigma=0.1)
 
    # Gaussian background estimate: observed TOTAL counts, predicted background,
    # and its propagated standard error in that same ON interval/energy band.
-   z_pg = snr(120*u.ct, 80*u.ct, method="pg",
+   z_pg = jw.snr(120*u.ct, 80*u.ct, method="pg",
               background_error=5.3*u.ct)
-   z_known = snr(5, 2, method="known")
+   z_known = jw.snr(5, 2, method="known")
 
 Inputs broadcast with NumPy rules. Scalars return ``float``; a one-element
 array remains an array. Counts accept bare numbers, count Quantity or

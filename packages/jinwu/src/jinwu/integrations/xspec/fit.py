@@ -12,13 +12,14 @@ import numpy as np
 
 from jinwu.reporting.xspec import render_xspec_report, render_xspec_summary
 
+from jinwu.spectral.parameters import _prepared_spectrum_key
+from jinwu.spectral.prepared import _resolve_prepared_spectra
+
 from .prepare import (
     _PREPARED_PHOTON_INDEX_INITIAL,
     _prepare_xspec_fit,
     _prepared_energy_ranges,
     _prepared_input_dict,
-    _prepared_spectrum_key,
-    _resolve_prepared_spectra,
     _xspec_model_for_group,
 )
 from .results import (

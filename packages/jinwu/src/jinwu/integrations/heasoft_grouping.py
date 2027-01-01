@@ -17,6 +17,7 @@ import numpy as np
 
 from jinwu.integrations.heasoft import heasoft_tool_environment
 from jinwu.ogip.binning import minimum_for_target_bins
+from jinwu.ogip.channels import _quality, _set_quality
 
 GroupingMode = Literal["min", "constant", "bmin", "snmin", "opt", "optmin", "optsnmin", "file"]
 
@@ -61,12 +62,6 @@ def _type_i_channels(spectrum) -> np.ndarray:
     return channels
 
 
-def _quality(spectrum):
-    if "QUALITY" in spectrum.columns.names:
-        return np.array(spectrum.data["QUALITY"], dtype=np.int16)
-    return np.full(len(spectrum.data), spectrum.header.get("QUALITY", 0), dtype=np.int16)
-
-
 def mask_grouping_input(
     source: str | Path, destination: str | Path, channel_range: tuple[int, int], *,
     background: str | Path | None = None,
@@ -99,14 +94,7 @@ def mask_grouping_input(
         good = channels[quality == 0]
         if not len(good):
             raise ValueError("No good channels in the requested grouping range")
-        spectrum.header.pop("QUALITY", None)
-        if "QUALITY" in spectrum.columns.names:
-            spectrum.data["QUALITY"] = quality
-        else:
-            column = fits.Column(name="QUALITY", format="I", array=quality)
-            spectrum = fits.BinTableHDU.from_columns(spectrum.columns + fits.ColDefs([column]),
-                                                     header=spectrum.header, name="SPECTRUM")
-            hdus[hdus.index_of("SPECTRUM")] = spectrum
+        spectrum = _set_quality(hdus, quality)
         if "GROUPING" in spectrum.columns.names:
             spectrum.header.pop("GROUPING", None)
             spectrum.data["GROUPING"] = 1

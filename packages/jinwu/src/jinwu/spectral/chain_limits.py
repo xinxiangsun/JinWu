@@ -6,7 +6,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import math
 from pathlib import Path
-import re
 from statistics import NormalDist
 from typing import Literal
 
@@ -15,6 +14,8 @@ import numpy as np
 
 from jinwu.integrations.xspec.session import xspec_session
 from jinwu.integrations.xspec.results import XspecChainResult
+
+from ._posterior import _chain_parameter_columns, _column_parameter_index, _column_stem
 
 
 DEFAULT_CHAIN_LEVELS = {
@@ -52,9 +53,6 @@ DEFAULT_ERROR_DELTAS = {
     "2sigma": 4.0,
     "3sigma": 9.0,
 }
-
-_CHAIN_INDEX_RE = re.compile(r"__(\d+)$")
-
 
 @dataclass(slots=True)
 class UpperLimitPoint:
@@ -331,10 +329,6 @@ class UpperLimit:
         return parameter_index
 
 
-def _chain_parameter_columns(column_names) -> list[str]:
-    return [str(name) for name in column_names if str(name) != "FIT_STATISTIC"]
-
-
 def _chain_limit_point(
     level: str,
     confidence: float,
@@ -375,15 +369,6 @@ def _column_unit(chain_hdu, column_name: str) -> str | None:
         if column.name == column_name:
             return column.unit or None
     return None
-
-
-def _column_stem(column_name: str) -> str:
-    return _CHAIN_INDEX_RE.sub("", column_name)
-
-
-def _column_parameter_index(column_name: str) -> int | None:
-    match = _CHAIN_INDEX_RE.search(column_name)
-    return int(match.group(1)) if match else None
 
 
 def _optional_parameter_index(parameter: int | str) -> int | None:

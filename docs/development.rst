@@ -9,6 +9,20 @@
 新增逻辑前先检查现有 API；公共函数记录参数、返回、单位与方法来源，
 新增可复用函数在仓库 ``REUSABLE_FUNCTIONS.md`` 登记。
 
+核心发行包独占 ``jinwu/__init__.py``，用
+`pkgutil.extend_path <https://docs.python.org/3/library/pkgutil.html#pkgutil.extend_path>`_
+保留不同安装目录中的子包。插件只交付自己的 ``jinwu/<子包>``，不写根初始化文件。
+插件可从 ``jw.<子包>`` 按需导入，不加入根包的 ``__all__``。
+这种 `混合命名空间 <https://peps.python.org/pep-0420/#migrating-from-legacy-namespace-packages>`_
+在根包导入时确定搜索路径。核对安装时，使用新进程分别检查核心包、单插件和混合安装。
+
+核心与在维护的 Python 插件使用 ``setuptools>=77.0.3`` 构建，
+支持 ``pyproject.toml`` 的 SPDX 许可证表达式。安装已构建的 wheel 时无需额外安装 setuptools。
+
+日常入口 :mod:`jinwu` 和 ``jinwu.api`` 共用 ``api.py`` 中的 ``_EXPORTS``。
+只缩短名字时指向原函数，同步维护 ``TYPE_CHECKING`` 导入和 :ref:`daily-api`。
+包内部直接导入定义处。涉及单位、选道或输入转换时，由所属领域模块处理。
+
 分层与依赖
 ------------
 
@@ -29,6 +43,21 @@ MLE 和 BXA 共用 PyXspec 的谱与模型准备，并各自配置统计量、�
 优先复用成熟科学实现，通过显式适配接入；替换算法需说明数值、性能或科学收益。
 保持公共接口兼容，迁移时在相同输入与设置下比较原实现、中间量和最终结果，
 将算法修正与纯接口迁移分开验收。新抽象应有当前调用者或清楚的独立职责。
+
+计数谱的依赖方向
+~~~~~~~~~~~~~~~~
+
+``spectral.prepared`` 定义谱产品与计数输入。原生扫描、XSPEC 和 BXA 共用谱产品的
+就绪检查。文件分组与仪器扫描仍由 ``spectral.spectrum_prep`` 负责。
+``spectral.folding`` 准备响应和积分节点，调用者持有准备结果，改变曝光、选道或响应后重新准备。
+同一谱形的多台探测器可以有不同的背景，``spectral.count_data`` 只校验和缩放一次。
+计数统计归 ``statistics`` 所有，不读取 FITS、不选择仪器、不调用拟合后端。
+
+固定谱形的振幅与通量似然由 ``spectral.likelihood`` 提供，
+``spectral.upperlimit`` 负责上限构造、灵敏度和历史入口。
+``spectral.profiles`` 遍历谱形，在各点复用同一振幅求解器。
+这让 :doc:`usage/spectral_profiles` 可以直接使用已有谱产品，避免反复读响应，
+也不要求仪器预先配置上限策略。修改共享实现时一起核查 ``workflows.dependencies`` 的阶段指纹。
 
 EP 日常应用层
 --------------
@@ -60,7 +89,9 @@ eptools 产品接入。旧 ``daily_service.run_config`` 配置继续由同一套
   ``jinwu.spectral.upperlimit`` 保留上限接口，计数轮廓似然在
   ``jinwu.statistics.count_profile``，预测、灵敏度和结果表示在
   ``count_models``、``sensitivity`` 和 ``limit_results``。
-  通量行复用 ``jinwu.workflows.flux``，旧的 ``workflows.products`` 导入仍可用。
+  ``jinwu.workflows.lightcurve`` 负责净光变、曝光、误差与读写，
+  ``jinwu.workflows.flux`` 从这些测量或拟合结果构造通量。原来的
+  ``workflows.products`` 导入仍可用。仅收集软件版本或文件指纹时不加载光变和通量模块。
 
 默认缓存身份包含具体流水线的整个实现文件。WXT 和 GBM 采用
 ``stage_local_code = True``，分别跟踪直接定义的 ``_stage_<name>`` 函数字节，
@@ -109,7 +140,9 @@ EPTA 分别为 WXT 数据准备、拟合、通量曲线和报告保留版本，�
 配置依据 `Read the Docs v2 配置说明 <https://docs.readthedocs.com/platform/stable/config-file/v2.html>`_。
 实际上线还需要 RTD 项目连接该仓库和分支，不能以本地构建代替远端部署确认。
 
-文档依赖固定 Sphinx 8.2.3，并安装 jieba 以建立中文关键词索引。
+Python 3.12 的文档构建使用 Sphinx 9.1.1，3.13 及以上使用 9.2.0。
+Python 3.11 保留 8.2.3。9.0 系列及 9.1.0 生成的搜索脚本引用了未定义的
+``ChineseStemmer``。请先安装 ``docs/requirements.txt`` 中的依赖，包括用于中文分词的 jieba。
 升级工具链时需要实际验证中文和英文/API 搜索，严格构建通过不能证明搜索脚本可用。
 
 API 与导航

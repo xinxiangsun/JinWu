@@ -394,7 +394,7 @@ FXT 各观测单独比较候选，每个时间段联合 A/B 时共享该段的�
 
 ## 通过 eptools 提交 WXT / FXT
 
-安装 `jinwu-ep` 会同时安装远端客户端 `eptatools`，在 Python 中以 `eptools` 导入。
+安装 `jinwu-ep` 会同时安装远端客户端 `eptatools`（支持 0.4 和 0.5 系列），在 Python 中以 `eptools` 导入。
 同一份分析配置只需切换 `cloud`。Notebook 使用 `TApipeline(...).run(cloud=True)`，
 终端使用 `jinwu-ep run target.json --cloud`，或将文件中的 `observation.cloud` 设为 `true`。
 启用后为缺少本地产物的观测提交任务。`cloud=False` 和 `--no-cloud` 只使用本地数据及已验证的下载。

@@ -1,6 +1,27 @@
 光变拟合
 ============
 
+从数组或已有光变拟合
+--------------------
+
+``jw.fit_lc(time, value, error, model=...)`` 可直接使用数组。时间裸数为秒，
+时间量转换为秒，误差换算到观测值的单位。标量误差应用于每个点。
+传 ``jw.read_lc`` 或 ``jw.net_lc`` 的结果时，直接用 ``jw.fit_lc(curve, model=...)``。
+沿用光变对象的时间原点，净光变使用扣背景后的率和传播误差。
+没有任何误差输入时，后端使用等权重。``jw.fit_lc`` 不把单位权重画成数据误差棒，
+表中相应的参数误差标为 ``unit_weights``，它们假设散布为一个观测值单位。
+给定的误差必须为正有限值。时间箱较宽或活曝光不连续时，使用
+``jw.fit_binned_lc(bins, model=..., gtis=...)`` 显式按曝光积分。
+
+新入口默认 ``method="trf"``。复现原有 ``LightcurveFitter.fit`` 默认设置时，
+改用 ``method="lm"``。旧参数 ``absolute_sigma`` 保留兼容，两种写法都直接使用
+Astropy 返回的协方差，不因该参数再做缩放。
+
+复现历史结果时，请同时记录拟合方法、初值、参数边界和 NumPy、SciPy、Astropy 版本。
+`Astropy 8.0.2 <https://docs.astropy.org/en/stable/changelog.html#version-8-0-2-2026-10-15>`_
+修正了非线性拟合器估计雅可比矩阵时使用的差分步长。模型使用数值导数时，
+升级前后的最优参数和协方差可能略有变化。比较新旧入口时请使用同一环境。
+
 选择模型与后端
 --------------
 
@@ -19,26 +40,22 @@ exponential、gaussian、constant 和 linear。
 .. code-block:: python
 
    import numpy as np
-   from jinwu.timing.fit import LightcurveFitter
-   from jinwu.plotting.plotstyle import save_figure
+   import jinwu as jw
 
    t = np.logspace(-1, 1, 30)
    y = 100.0 * t**(-1.5)
    error = np.full(t.size, 0.5)
-   fitter = LightcurveFitter((t, y, error))
-   result = fitter.fit(
-       'powerlaw', p0=[90.0, -1.4, 1.0],
+   result = jw.fit_lc(
+       t, y, error, model="powerlaw", p0=[90.0, -1.4, 1.0],
        bounds=([0.0, -5.0, 0.1], [np.inf, 0.0, 10.0]),
-       fitter_method='trf',
    )
    assert np.all(np.isfinite(result.params))
    assert np.isfinite(result.chisq)
    print(result.summary())
-   ax, ax_res = fitter.plot_fit(result)
-   save_figure(ax.figure, 'fit.png')
+   ax, ax_res = result.plot(ylabel="Rate (counts/s)")
+   jw.save_figure(ax.figure, "fit.png")
 
-``powerlaw`` 中 norm 与 t0 有尺度退化，上例验证程序调用，不能用于独立约束三者。
-观测拟合可使用固定 t0 的自定义 Astropy 模型，或依据物理先验选取可辨识参数化。
+内置 ``powerlaw`` 固定参考时刻 ``t0``，上例取 1 s。不能将它当作自由参数的测量值。
 
 .. warning::
 
@@ -51,7 +68,10 @@ exponential、gaussian、constant 和 linear。
 
 ``param_names`` / ``params`` 给出对应参数，``errors`` / ``covariance`` 可能不可用。
 ``summary()``、``evaluate(t)`` 和 ``to_dict()`` 用于查看、预测和保存。
-``plot_fit`` 返回 ``(ax, ax_res)``，figure 为 ``ax.figure``。
+``result.plot()`` 返回 ``(ax, ax_res)``，figure 为 ``ax.figure``。各轴只在数据全为
+正值时默认使用对数刻度。可用 ``xscale="linear"`` 或 ``yscale="linear"`` 手动选择。
+参数默认跟随图例，``annotation_loc="upper right"`` 可单独指定位置。
+原有 ``fitter.plot_fit(result)`` 保持双对数坐标和独立参数框。
 多对象叠加与 panel 见 :doc:`visualization`。
 
 平滑双幂律有五个参数 ``norm, index1, index2, t_break, smoothness``，

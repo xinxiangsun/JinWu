@@ -3,7 +3,39 @@ XSPEC 能谱拟合
 
 先核查源/背景 PHA、响应、曝光与区域缩放，再准备能谱并拟合候选模型。
 记录统计量、NH / redshift、误差状态、模型选择与 flux 来源；运行需要真实 PyXspec。
+同一份已准备谱也可以用于 :doc:`spectral_profiles`。内置连续谱可直接在核心包中折叠响应。
 
+直接使用已有 PHA
+----------------
+
+如果源谱已记录配套文件名，只需指定能段和准备目录。下面的能段和银河系柱密度
+是演示值，使用前请按实际数据修改。``fit_spectrum`` 需要 PyXspec。
+
+.. code-block:: python
+
+   import jinwu as jw
+
+   spec = jw.spectrum("source.pha", band=(0.5, 4), outdir="prepared")
+   print(spec.diagnostics)
+   fit = jw.fit_spectrum(
+       spec, model="tbabs*powerlaw", method="mle", outdir="fit",
+       galactic_nh_1e22=0.05, stat_method="cstat",
+   )
+   print(fit["statistics"])
+   print(jw.table(fit))
+
+``band`` 可以是 keV 数值对或带能量单位的数组。``outdir`` 须为新目录或空目录。
+``jw.spectrum`` 复用 :func:`jinwu.spectral.spectrum_prep.prepare_ogip_spectrum` 的校验，
+保留已有分组。它从源谱读取 ``INSTRUME``、``OBS_ID``、``DETNAM`` 和
+``RESPFILE``、``BACKFILE``、``ANCRFILE``。只自动使用源文件同目录的文件名。
+若路径过期或跨目录，显式传 ``response=``、``background=``、``arf=``。
+不会在目录中挑选相似名字。缺少仪器名时传 ``instrument=``。
+Type II 文件仍要指定从 1 开始的 ``source_row`` 和 ``background_row``。
+详见 `OGIP 谱文件约定 <https://heasarc.gsfc.nasa.gov/docs/heasarc/ofwg/docs/spectra/ogip_92_007.pdf>`_。
+
+``jw.fit_spectrum`` 也接受谱列表，``method`` 可选 ``"mle"``、``"chain"`` 或 ``"bxa"``。
+``model`` 与原有 ``model_name`` 只传一个。拟合时保留各谱的选道与曝光信息。
+批量发现仪器产品仍用下面的 ``prepare_spectra`` 流程。
 
 JinWu provides a Pythonic wrapper around XSPEC/PyXspec for spectral fitting,
 supporting:

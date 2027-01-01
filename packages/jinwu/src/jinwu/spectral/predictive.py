@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from jinwu.statistics.count_profile import _onoff_profile_background
-from jinwu.statistics.model_comparison import _as_count_array
+from jinwu.statistics._counts import _as_count_array, _onoff_profile_background
 
 
 def posterior_predictive_counts(signal_counts, on, *, off=None, alpha=None, known_background=None,

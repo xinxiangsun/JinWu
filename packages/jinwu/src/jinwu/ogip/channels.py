@@ -63,3 +63,25 @@ def channel_mask_for_band(
         kind = "complete" if rule == "contained" else "overlapping"
         raise ValueError(f"No {kind} response channels in {band_keV} keV")
     return selected
+
+
+def _quality(spectrum):
+    if "QUALITY" in spectrum.columns.names:
+        return np.array(spectrum.data["QUALITY"], dtype=np.int16)
+    return np.full(len(spectrum.data), spectrum.header.get("QUALITY", 0), dtype=np.int16)
+
+
+def _set_quality(hdus, quality):
+    """Update a Type I PHA in memory without changing grouping or counts."""
+    from astropy.io import fits
+
+    spectrum = hdus["SPECTRUM"]
+    spectrum.header.pop("QUALITY", None)
+    if "QUALITY" in spectrum.columns.names:
+        spectrum.data["QUALITY"] = quality
+    else:
+        column = fits.Column(name="QUALITY", format="I", array=quality)
+        spectrum = fits.BinTableHDU.from_columns(spectrum.columns + fits.ColDefs([column]),
+                                                 header=spectrum.header, name="SPECTRUM")
+        hdus[hdus.index_of("SPECTRUM")] = spectrum
+    return spectrum

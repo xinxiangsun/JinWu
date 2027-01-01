@@ -8,6 +8,20 @@
 各包当前源码版本为 |release|，声明 Python ≥ 3.11，本手册的构建环境为 Python 3.12。
 HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由普通 pip 安装代替。
 
+``import jinwu as jw`` 提供 :ref:`常用函数 <daily-api>`。按需安装插件后，
+可以直接访问 ``jw.ep``、``jw.fermi``、``jw.gecam`` 等子包。
+已有的 ``import jinwu.ep``、``from jinwu.fermi import gbm`` 仍然可用。
+在打开的 Notebook 中安装插件或调整源码路径后，请重启内核再导入。
+
+当前源码的 ``jinwu-ep`` 支持远端客户端 ``eptatools`` 0.4 和 0.5 系列，导入名仍是 ``eptools``。
+PyPI 上的 0.6.0 尚无根包短名，配套 EP 包也只接受 0.4。
+要试用新入口和 0.5 客户端，可在本仓库根目录一次安装两个本地包。只做通用分析可省去第二个包。
+
+.. code-block:: bash
+
+   python -m pip install -e ./packages/jinwu -e ./packages/jinwu-ep
+   python -c "import jinwu as jw; print(jw.__file__); print(jw.fit_lc)"
+
 在 Ubuntu 26.04 的 Python 3.14 环境安装 Fermi 插件时，若选择了
 ``astro-gdt 2.2.x``，其依赖 ``healpy 1.18.x`` 可能需要从源码编译。先安装
 ``libhealpix-cxx-dev``、``libsharp-dev`` 和 ``libcfitsio-dev``，
@@ -61,6 +75,9 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
    * - BXA / UltraNest
      - ``jinwu[bxa]``
      - 可导入的 PyXspec；源码要求 BXA ≥ 5
+   * - 银河系与宿主消光
+     - ``jinwu[optical]`` （源码新增）
+     - ``dust_extinction`` 提供 F99 和 SMC Bar 曲线，见 :doc:`usage/optical`
    * - 宿主星表 / 聚类
      - ``jinwu[crossmatch]`` / ``jinwu[cluster]``
      - 星表服务可能需要网络
@@ -110,7 +127,8 @@ Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免
 若需保留 SciPy 1.16.1，在上面的命令中加上 ``'scipy=1.16.1'``。
 这组旧版 GDT 来自 ``conda-pypi``。使用严格频道优先级时，
 可在本次命令中显式指定 ``conda-pypi::astro-gdt=2.1.0``。
-``astro-gdt 2.2.3`` 自身要求 SciPy ≥ 1.16.3。
+``astro-gdt 2.2.3`` 要求 SciPy ≥ 1.16.3、Matplotlib 3.10.x 和 healpy 1.18.x。
+只安装 JinWu 核心包时，后两项限制不生效。
 排除存在单区间背景构造问题的 ``astro-gdt 2.2.2``，任务包 ``astro-gdt-fermi 2.2.2`` 仍可用。
 
 旧版 ``jinwu-gw`` 在 ``conda-pypi`` 索引中要求 ``ligo-skymap``。
@@ -123,7 +141,9 @@ Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免
 轻量天图读取使用 ``astropy-healpix>=0.7``，区域计算要求 ``mocpy>=0.17``。
 GW 栈使用支持 NumPy 2 的 ``astropy-healpix>=1.0.3``、``astropy>=6.1`` 和
 ``h5py>=3.11``。这些是各包允许的下限，实际组合还受 Python ABI 与上游依赖约束。
-应变分析另选 ``jinwu-gw[strain]``。Conda 中的 LAL 绑定可能拆分为
+应变分析另选 ``jinwu-gw[strain]``。其中 ``bilby 2.8.3`` 要求 ``numpy<2.4``，
+安装前可以用 ``python -m pip install --dry-run 'jinwu-gw[strain]'`` 核对 NumPy 版本变动。
+Conda 中的 LAL 绑定可能拆分为
 ``python-lal``、``python-lalsimulation``，可直接用 ``import lal, lalsimulation`` 核实。
 
 从源码安装时，可以将同时构建的本地 wheel 放到一个临时频道。下例要求安装支持
@@ -173,13 +193,14 @@ GW 栈使用支持 NumPy 2 的 ``astropy-healpix>=1.0.3``、``astropy>=6.1`` 和
 .. code-block:: python
 
    from importlib.metadata import version
-   import inspect
-   from jinwu.io import read_pha
+   import jinwu as jw
 
-   print(version('jinwu'))
-   print(inspect.getfile(read_pha))
+   print(jw.__file__, hasattr(jw, "fit_lc"))
+   for package in ("jinwu", "numpy", "scipy", "astropy", "matplotlib"):
+       print(package, version(package))
 
 editable 源码修改立即生效，但分发元数据可能仍保留旧版本号，需重新安装更新。
+若首行显示 ``None False``，当前内核仍在加载旧的命名空间包。
 核查模型后端应在真正用于分析的环境中执行：
 
 .. code-block:: bash

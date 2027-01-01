@@ -116,6 +116,10 @@ class FitResult:
     residuals: Optional[np.ndarray] = None
     model: Optional[Callable] = None
 
+    def __repr__(self) -> str:
+        return (f"FitResult(model={self.model_name!r}, success={self.success}, "
+                f"chisq={self.chisq:.6g}, dof={self.dof})")
+
     def summary(self) -> str:
         """返回拟合结果的文本摘要"""
         return render_lightcurve_fit(self)
@@ -167,6 +171,223 @@ class FitResult:
             "dof": int(self.dof),
             "reduced_chisq": float(self.reduced_chisq),
         }
+
+    def plot(
+        self,
+        *,
+        model_func: Optional[Callable] = None,
+        n_samples: int = 200,
+        ax=None,
+        figsize: Optional[tuple[float, float]] = None,
+        show_residuals: bool = True,
+        source_name: Optional[str] = None,
+        xlabel: str = "Time (s)",
+        ylabel: str = "Value",
+        xscale: Literal["auto", "linear", "log"] = "auto",
+        yscale: Literal["auto", "linear", "log"] = "auto",
+        annotate_params: bool = True,
+        annotation_loc: str = "best",
+        annotation_alpha: float = 0.6,
+        # 智能标签放置（可选，默认关闭以保持兼容）
+        smart_labels: bool = False,
+        show_norm_in_labels: bool = False,
+        label_num_candidates: int = 80,
+        label_padding_px: int = 3,
+        label_min_gap_px: int = 2,
+        label_fontsize: Optional[int] = None,
+        **plot_kwargs,
+    ):
+        """Draw a fitted light curve and optional residuals without refitting.
+
+        Return (main_axes, residual_axes). If ax is supplied or
+        show_residuals=False, the second item is None. Each axis uses a log
+        scale for strictly positive values and a linear scale otherwise.
+        The parameter summary follows the legend by default. Set
+        annotation_loc to a corner for a separate panel. Set ylabel to
+        the measured quantity and units. Extra keywords go to errorbar.
+        """
+        if xscale not in ("auto", "linear", "log") or yscale not in ("auto", "linear", "log"):
+            raise ValueError("Use 'auto', 'linear' or 'log' for xscale and yscale")
+        try:
+            import matplotlib.pyplot as plt
+        except ImportError as exc:
+            raise ImportError(
+                "matplotlib is required for plotting; install it with `pip install matplotlib`"
+            ) from exc
+        from jinwu.plotting.plotstyle import (
+            apply_style, fit_panel_aspect, get_style, resolve_layout, set_plot_title,
+        )
+
+        apply_style()
+        palette = get_style()["palette"]
+        if model_func is None:
+            # 使用结果内的评估器（astropy 统一）
+            model_func = self.model
+
+        if ax is None:
+            layout = resolve_layout(
+                "residual" if show_residuals else "single",
+                nrows=2 if show_residuals else 1, figsize=figsize,
+                height_ratios=[3, 1] if show_residuals else None,
+                fallback=(10, 8) if show_residuals else (10, 6),
+            )
+            if show_residuals:
+                fig, (ax1, ax2) = plt.subplots(
+                    2, 1, sharex=True, **layout["figure_kwargs"],
+                    gridspec_kw=layout["gridspec_kw"],
+                )
+            else:
+                fig, ax1 = plt.subplots(**layout["figure_kwargs"])
+                ax2 = None
+        else:
+            ax1 = ax
+            fig = ax1.get_figure()
+            ax2 = None
+
+        # 数据点（对数坐标要求正数，做掩码以避免报错）
+        t_arr = np.asarray(self.time)
+        y_arr = np.asarray(self.data)
+        yerr_arr = np.asarray(self.data_err) if self.data_err is not None else None
+        if xscale == "auto":
+            xscale = "log" if np.all(t_arr > 0) else "linear"
+        if yscale == "auto":
+            yscale = "log" if np.all(y_arr > 0) else "linear"
+        visible = np.isfinite(t_arr) & np.isfinite(y_arr)
+        if xscale == "log":
+            visible &= t_arr > 0
+        if yscale == "log":
+            visible &= y_arr > 0
+        if yerr_arr is not None:
+            visible &= np.isfinite(yerr_arr) & (yerr_arr >= 0)
+
+        t_plot = t_arr[visible] if np.any(visible) else t_arr
+        y_plot = y_arr[visible] if np.any(visible) else y_arr
+        yerr_plot = yerr_arr[visible] if yerr_arr is not None and np.any(visible) else yerr_arr
+
+        if "fmt" not in plot_kwargs:
+            plot_kwargs["fmt"] = "o"
+            if "color" not in plot_kwargs and "c" not in plot_kwargs:
+                plot_kwargs["color"] = palette["data"]
+        plot_kwargs.setdefault("label", "Data")
+        plot_kwargs.setdefault("alpha", 0.7)
+        ax1.errorbar(t_plot, y_plot, yerr=yerr_plot, **plot_kwargs)
+
+        t_min, t_max = t_plot.min(), t_plot.max()
+        if xscale == "linear":
+            t_fine = np.linspace(t_min, t_max, n_samples)
+        elif t_max > t_min > 0:
+            t_fine = np.logspace(np.log10(t_min), np.log10(t_max), n_samples)
+        else:
+            t_fine = np.linspace(np.maximum(1e-12, t_arr.min()), t_arr.max(), n_samples)
+        y_fine = self.evaluate(t_fine, model_func)
+        ax1.plot(t_fine, y_fine, '-', color=palette["model"], label=f'Fit: {self.model_name}')
+
+        ax1.set_xscale(xscale)
+        ax1.set_yscale(yscale)
+        ax1.set_ylabel(ylabel)
+        legend = ax1.legend()
+        detail = "unit weights" if self.data_err is None else f"χ²/dof = {self.reduced_chisq:.2f}"
+        title_core = f'{self.model_name} Fit ({detail})'
+        title = f'{source_name} - {title_core}' if source_name else title_core
+        set_plot_title(ax1, title)
+
+        # 可选：在图内添加一个不重叠的参数面板（mathtext 上/下标误差）
+        if annotate_params and self.params is not None and self.param_names is not None:
+            def _map_math_name(name: str) -> str:
+                # 映射常用参数到数学符号
+                if name == 'norm':
+                    return r'\mathrm{norm}'
+                if name.startswith('index'):
+                    # index, index1, index2, index3 -> \alpha, \alpha_1, ...
+                    if name == 'index':
+                        return r'\alpha'
+                    suffix = name.replace('index', '')
+                    return rf'\alpha_{suffix}' if suffix else r'\alpha'
+                if name == 't_break':
+                    return r't_{\mathrm{break}}'
+                if name.startswith('t_break'):
+                    # t_break1, t_break2
+                    suffix = name.replace('t_break', '')
+                    return rf't_{{\mathrm{{break}}{suffix}}}'
+                if name == 'smoothness':
+                    return r'n'
+                if name == 't0':
+                    return r't_0'
+                return rf'\mathrm{{{name}}}'
+
+            def _format_math(name_math: str, val: float, lo: float | None, up: float | None) -> str:
+                # 统一指数：当需要科学计数法时，将值与误差共同提取 10^e
+                return format_math_label(name_math, val, lo, up)
+
+            vals = np.asarray(self.params)
+            names = list(self.param_names)
+            if self.errors_lower is not None and self.errors_upper is not None:
+                lo = np.asarray(self.errors_lower)
+                up = np.asarray(self.errors_upper)
+            elif self.errors is not None:
+                lo = up = np.asarray(self.errors)
+            else:
+                lo = np.array([None]*len(vals), dtype=object)
+                up = np.array([None]*len(vals), dtype=object)
+
+            # 组装每行的 mathtext 文本
+            lines = []
+            for i, name in enumerate(names):
+                mname = _map_math_name(name)
+                v = vals[i]
+                lo_i = (lo[i] if i < lo.size else None)
+                up_i = (up[i] if i < up.size else None)
+                lines.append(_format_math(mname, v, lo_i, up_i))
+            panel_text = "\n".join(lines)
+
+            if annotation_loc == "best":
+                legend.set_title(panel_text)
+            else:
+                ha = 'right' if 'right' in annotation_loc else 'left'
+                va = 'top' if 'upper' in annotation_loc else 'bottom'
+                ax1.text(
+                    0.98 if ha == 'right' else 0.02, 0.98 if va == 'top' else 0.02,
+                    panel_text, transform=ax1.transAxes, ha=ha, va=va,
+                    bbox=dict(boxstyle='round,pad=0.4', facecolor=plt.rcParams['axes.facecolor'],
+                              alpha=annotation_alpha),
+                    clip_on=False,
+                )
+
+        # 段内斜率和折断标签的排版集中在绘图模块。
+        if smart_labels and self.params is not None and self.param_names is not None:
+            from jinwu.plotting.plot import _place_lightcurve_fit_labels
+
+            _place_lightcurve_fit_labels(
+                ax1, self, t_plot, y_plot, yerr_plot, t_arr,
+                show_norm_in_labels=show_norm_in_labels,
+                label_num_candidates=label_num_candidates,
+                label_padding_px=label_padding_px,
+                label_min_gap_px=label_min_gap_px,
+                label_fontsize=label_fontsize,
+            )
+
+        # 残差
+        if show_residuals and ax2 is not None:
+            ax2.errorbar(
+                self.time,
+                self.residuals,
+                yerr=self.data_err,
+                fmt='o',
+                color=palette["residual"],
+                alpha=0.6,
+            )
+            ax2.axhline(0, color=palette["reference"], linestyle='--', alpha=0.6)
+            ax2.set_xscale(xscale)
+            ax2.set_xlabel(xlabel)
+            ax2.set_ylabel('Residuals')
+        elif not show_residuals:
+            ax1.set_xlabel(xlabel)
+
+        if ax is None:
+            fit_panel_aspect(ax1, figsize=figsize)
+
+        # 返回结构与 master 一致：(ax1, ax2)；figure 用 ax1.figure 获取。
+        return ax1, ax2
 
 
 # ---------- Astropy 自定义模型类 ----------
@@ -352,33 +573,13 @@ _default_registry = ModelRegistry()
 class LightcurveFitter:
     """通用光变曲线拟合器
 
-    支持输入类型
-    --------------
-    - LightcurveData（来自 readfits 或 read_lc）
-    - LightcurveDataset（来自 netdata 或手动构造）
+    接受 LightcurveData、LightcurveDataset 或 (time, value[, error])。
+    模型使用已注册名称或 Astropy Fittable1DModel 子类。
 
-    使用示例
-    --------
-    >>> from jinwu import readfits, netdata
-    >>> from jinwu.timing.fit import LightcurveFitter
-    >>>
-    >>> # 方式1：直接拟合 LightcurveData
-    >>> lc = readfits("example.lc", kind='lc')
-    >>> fitter = LightcurveFitter(lc)
-    >>> result = fitter.fit("powerlaw", p0=[1.0, -1.0, 1.0])
+    >>> from jinwu.timing import LightcurveFitter
+    >>> fitter = LightcurveFitter(([1, 2, 3, 4], [3, 5, 7, 9], [.2] * 4))
+    >>> result = fitter.fit("linear")
     >>> print(result.summary())
-    >>>
-    >>> # 方式2：拟合 Dataset（自动处理背景减除）
-    >>> src = readfits("source.lc", kind='lc')
-    >>> bkg = readfits("background.lc", kind='lc')
-    >>> ds = netdata(source=src, background=bkg, label='WXT')
-    >>> fitter = LightcurveFitter(ds)
-    >>> result = fitter.fit("exponential", p0=[10.0, 0.1, 0.0])
-    >>>
-    >>> # 方式3：使用自定义模型
-    >>> def my_model(t, a, b, c):
-    ...     return a * np.sin(b * t + c)
-    >>> fitter.fit(my_model, p0=[1.0, 0.5, 0.0], param_names=["a", "b", "c"])
     """
 
     def __init__(
@@ -467,7 +668,7 @@ class LightcurveFitter:
         sigma : array, optional
             覆盖数据误差（默认使用 self.error）；内部会复制，不会修改原数组
         absolute_sigma : bool
-            是否将 sigma 视为绝对误差（影响协方差缩放）
+            历史兼容参数。当前直接返回 Astropy 的参数协方差，此开关不做额外缩放。
         fitter_method : {"lm", "trf"}
             'lm' - Levenberg-Marquardt (LMLSQFitter，默认)
             'trf' - Trust Region Reflective (TRFLSQFitter，可选)
@@ -609,7 +810,7 @@ class LightcurveFitter:
             residuals = self.value - fitted
 
             # 计算卡方
-            # 方法：加权最小二乘 χ²=Σ((data-fitted)/σ)²，dof=N-k，约化卡方=χ²/dof；astropy 拟合 weights=1/σ 即最小化该 χ²（absolute_sigma=False 时协方差按约化卡方缩放）
+            # 加权最小二乘 χ²=Σ((data-fitted)/σ)²。保留 Astropy 的协方差。
             # 参考：Bevington & Robinson 2003, Data Reduction and Error Analysis for the Physical Sciences, 3rd ed., McGraw-Hill（最小二乘与协方差缩放惯例）
             if sigma is not None:
                 chisq = np.sum((residuals / sigma) ** 2)
@@ -890,212 +1091,15 @@ class LightcurveFitter:
         label_fontsize: Optional[int] = None,
         **plot_kwargs,
     ):
-        """绘制拟合结果（需要 matplotlib）
-
-        参数
-        ----
-        result : FitResult
-            拟合结果
-        model_func : callable, optional
-            模型函数（若为 None 则尝试从注册表获取）
-        n_samples : int
-            拟合曲线采样点数
-        ax : matplotlib axes, optional
-            绘图轴（若为 None 则创建新图）
-        figsize : tuple, optional
-            新图尺寸；缺省采用主图＋残差或单图的标准布局。
-            显式 ax 时忽略。
-        show_residuals : bool
-            是否在下方子图显示残差
-        source_name : str, optional
-            源名称（若提供，将添加到标题前）
-        xlabel : str
-            横轴标签（默认 Time (s)）
-        ylabel : str
-            纵轴标签（默认 Flux (erg/cm2/s)）
-        **plot_kwargs : 传递给 errorbar 的参数
-
-        返回
-        ----
-        ``(ax1, ax2)``：主图与残差图坐标轴（无残差时 ax2 为 None）；
-        figure 经 ``ax1.figure`` 获取。与 master 保持同一返回结构——beta 曾改为
-        ``return fig, (ax1, ax2)``，master 风格的 ``ax1, ax2 = plot_fit(...)`` 调用
-        会把 Figure 静默解包进 ax1（已修复，0.2.0 回归项）。
-        """
-        try:
-            import matplotlib.pyplot as plt
-        except ImportError as exc:
-            raise ImportError(
-                "matplotlib is required for plotting; install it with `pip install matplotlib`"
-            ) from exc
-        from jinwu.plotting.plotstyle import (
-            apply_style, fit_panel_aspect, get_style, resolve_layout, set_plot_title,
+        """Plot a completed fit. Equivalent to result.plot with the legacy flux label."""
+        plot_kwargs.setdefault("xscale", "log")
+        plot_kwargs.setdefault("yscale", "log")
+        return result.plot(
+            model_func=model_func, n_samples=n_samples, ax=ax, figsize=figsize,
+            show_residuals=show_residuals, source_name=source_name, xlabel=xlabel, ylabel=ylabel,
+            annotate_params=annotate_params, annotation_loc=annotation_loc,
+            annotation_alpha=annotation_alpha, smart_labels=smart_labels,
+            show_norm_in_labels=show_norm_in_labels, label_num_candidates=label_num_candidates,
+            label_padding_px=label_padding_px, label_min_gap_px=label_min_gap_px,
+            label_fontsize=label_fontsize, **plot_kwargs,
         )
-
-        apply_style()
-        palette = get_style()["palette"]
-        if model_func is None:
-            # 使用结果内的评估器（astropy 统一）
-            model_func = result.model
-
-        if ax is None:
-            layout = resolve_layout(
-                "residual" if show_residuals else "single",
-                nrows=2 if show_residuals else 1, figsize=figsize,
-                height_ratios=[3, 1] if show_residuals else None,
-                fallback=(10, 8) if show_residuals else (10, 6),
-            )
-            if show_residuals:
-                fig, (ax1, ax2) = plt.subplots(
-                    2, 1, sharex=True, **layout["figure_kwargs"],
-                    gridspec_kw=layout["gridspec_kw"],
-                )
-            else:
-                fig, ax1 = plt.subplots(**layout["figure_kwargs"])
-                ax2 = None
-        else:
-            ax1 = ax
-            fig = ax1.get_figure()
-            ax2 = None
-
-        # 数据点（对数坐标要求正数，做掩码以避免报错）
-        t_arr = np.asarray(result.time)
-        y_arr = np.asarray(result.data)
-        yerr_arr = np.asarray(result.data_err) if result.data_err is not None else None
-        mask_pos = np.isfinite(t_arr) & (t_arr > 0)
-        mask_pos &= np.isfinite(y_arr) & (y_arr > 0)
-        if yerr_arr is not None:
-            mask_pos &= np.isfinite(yerr_arr) & (yerr_arr >= 0)
-
-        t_plot = t_arr[mask_pos] if np.any(mask_pos) else t_arr
-        y_plot = y_arr[mask_pos] if np.any(mask_pos) else y_arr
-        yerr_plot = (yerr_arr[mask_pos] if (yerr_arr is not None and np.any(mask_pos)) else yerr_arr)
-
-        if "fmt" not in plot_kwargs:
-            plot_kwargs["fmt"] = "o"
-            if "color" not in plot_kwargs and "c" not in plot_kwargs:
-                plot_kwargs["color"] = palette["data"]
-        plot_kwargs.setdefault("label", "Data")
-        plot_kwargs.setdefault("alpha", 0.7)
-        ax1.errorbar(t_plot, y_plot, yerr=yerr_plot, **plot_kwargs)
-
-        # 拟合曲线（对数均匀采样以匹配对数坐标）
-        # 仅在 t>0 的范围内取样
-        t_min_pos = np.min(t_plot) if t_plot.size > 0 else np.min(t_arr[t_arr > 0])
-        t_max = np.max(t_plot) if t_plot.size > 0 else np.max(t_arr)
-        if np.isfinite(t_min_pos) and np.isfinite(t_max) and t_min_pos > 0 and t_max > t_min_pos:
-            t_fine = np.logspace(np.log10(t_min_pos), np.log10(t_max), n_samples)
-        elif result.time is not None:
-            t_fine = np.linspace(np.maximum(1e-12, result.time.min()), result.time.max(), n_samples)
-        else:
-            t_fine = np.linspace(np.maximum(1e-12, t_arr.min()), t_arr.max(), n_samples)
-        y_fine = result.evaluate(t_fine, model_func)
-        ax1.plot(t_fine, y_fine, '-', color=palette["model"], label=f'Fit: {result.model_name}')
-
-        # 坐标轴改为对数
-        ax1.set_xscale('log')
-        ax1.set_yscale('log')
-        ax1.set_ylabel(ylabel)
-        ax1.legend()
-        title_core = f'{result.model_name} Fit (χ²/dof = {result.reduced_chisq:.2f})'
-        title = f'{source_name} - {title_core}' if source_name else title_core
-        set_plot_title(ax1, title)
-
-        # 可选：在图内添加一个不重叠的参数面板（mathtext 上/下标误差）
-        if annotate_params and result.params is not None and result.param_names is not None:
-            def _map_math_name(name: str) -> str:
-                # 映射常用参数到数学符号
-                if name == 'norm':
-                    return r'\mathrm{norm}'
-                if name.startswith('index'):
-                    # index, index1, index2, index3 -> \alpha, \alpha_1, ...
-                    if name == 'index':
-                        return r'\alpha'
-                    suffix = name.replace('index', '')
-                    return rf'\alpha_{suffix}' if suffix else r'\alpha'
-                if name == 't_break':
-                    return r't_{\mathrm{break}}'
-                if name.startswith('t_break'):
-                    # t_break1, t_break2
-                    suffix = name.replace('t_break', '')
-                    return rf't_{{\mathrm{{break}}{suffix}}}'
-                if name == 'smoothness':
-                    return r'n'
-                if name == 't0':
-                    return r't_0'
-                return rf'\mathrm{{{name}}}'
-
-            def _format_math(name_math: str, val: float, lo: float | None, up: float | None) -> str:
-                # 统一指数：当需要科学计数法时，将值与误差共同提取 10^e
-                return format_math_label(name_math, val, lo, up)
-
-            vals = np.asarray(result.params)
-            names = list(result.param_names)
-            if result.errors_lower is not None and result.errors_upper is not None:
-                lo = np.asarray(result.errors_lower)
-                up = np.asarray(result.errors_upper)
-            elif result.errors is not None:
-                lo = up = np.asarray(result.errors)
-            else:
-                lo = np.array([None]*len(vals), dtype=object)
-                up = np.array([None]*len(vals), dtype=object)
-
-            # 组装每行的 mathtext 文本
-            lines = []
-            for i, name in enumerate(names):
-                mname = _map_math_name(name)
-                v = vals[i]
-                lo_i = (lo[i] if i < lo.size else None)
-                up_i = (up[i] if i < up.size else None)
-                lines.append(_format_math(mname, v, lo_i, up_i))
-            panel_text = "\n".join(lines)
-
-            # 放置位置
-            ha = 'right' if 'right' in annotation_loc else 'left'
-            va = 'top' if 'upper' in annotation_loc else 'bottom'
-            x = 0.98 if ha == 'right' else 0.02
-            y = 0.98 if va == 'top' else 0.02
-            ax1.text(
-                x, y, panel_text,
-                transform=ax1.transAxes,
-                ha=ha, va=va,
-                bbox=dict(boxstyle='round,pad=0.4', facecolor=plt.rcParams['axes.facecolor'], alpha=annotation_alpha),
-                clip_on=False,
-            )
-
-        # 段内斜率和折断标签的排版集中在绘图模块。
-        if smart_labels and result.params is not None and result.param_names is not None:
-            from jinwu.plotting.plot import _place_lightcurve_fit_labels
-
-            _place_lightcurve_fit_labels(
-                ax1, result, t_plot, y_plot, yerr_plot, t_arr,
-                show_norm_in_labels=show_norm_in_labels,
-                label_num_candidates=label_num_candidates,
-                label_padding_px=label_padding_px,
-                label_min_gap_px=label_min_gap_px,
-                label_fontsize=label_fontsize,
-            )
-
-        # 残差
-        if show_residuals and ax2 is not None:
-            ax2.errorbar(
-                result.time,
-                result.residuals,
-                yerr=result.data_err,
-                fmt='o',
-                color=palette["residual"],
-                alpha=0.6,
-            )
-            ax2.axhline(0, color=palette["reference"], linestyle='--', alpha=0.6)
-            # 残差图：横轴用对数，纵轴保留线性以显示正负
-            ax2.set_xscale('log')
-            ax2.set_xlabel(xlabel)
-            ax2.set_ylabel('Residuals')
-        elif not show_residuals:
-            ax1.set_xlabel(xlabel)
-
-        if ax is None:
-            fit_panel_aspect(ax1, figsize=figsize)
-
-        # 返回结构与 master 一致：(ax1, ax2)；figure 用 ax1.figure 获取。
-        return ax1, ax2

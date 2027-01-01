@@ -1,28 +1,21 @@
 """Physics models and utilities for astrophysics.
 
-This module provides:
-- GeneralRelativity: special-relativistic Doppler/boost kinematics
-  (experimental; cosmological redshift and GR metric effects are
-  NOT implemented)
-- Radiation: Radiation transfer and related utilities
+Use ``jinwu.physics.energetics`` for cosmological band and time conversions.
+``GeneralRelativity`` implements experimental special-relativistic kinematics.
+The optional ``radiation`` module exposes naima radiation models.
 
 Example:
     >>> from jinwu.physics import GeneralRelativity
     >>> gr = GeneralRelativity()
 """
 
-from __future__ import annotations
+from importlib.util import find_spec
 
-from .gr import GeneralRelativity
+from jinwu._exports import _lazy_exports
 
-_physics_all = [
-    'GeneralRelativity',
-]
+_EXPORTS = {"GeneralRelativity": "gr"}
+if find_spec("naima") is not None:
+    _EXPORTS["radiation"] = "radiation"
 
-try:
-    from . import radiation
-    _physics_all.append('radiation')
-except ImportError:
-    pass
-
-__all__ = _physics_all
+__all__ = list(_EXPORTS)
+__getattr__, __dir__ = _lazy_exports(globals(), {**_EXPORTS, "gr": "gr"})

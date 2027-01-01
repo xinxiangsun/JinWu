@@ -299,6 +299,17 @@ def test_wxt_hashes_bin_geometry_and_keeps_background_fit_out_of_discovery():
     assert ("xspec", "prepare.py") not in sources["discover"]
 
 
+def test_response_analyses_track_shared_numerics_in_cache_keys():
+    from jinwu.spectral import profiles, upperlimit
+
+    for module in (profiles, upperlimit):
+        files = code_dependency_files([Path(module.__file__)])
+        names = {path.parts[-2:] for path in files}
+        assert all(path.is_file() for path in files)
+        assert {("spectral", "count_data.py"), ("spectral", "folding.py"),
+                ("statistics", "_counts.py"), ("statistics", "count_profile.py")} <= names
+
+
 @pytest.mark.parametrize(("pipeline_cls", "stage_name", "expected"), [
     (SwiftGRBPipeline, "bblocks", ("statistics", "significance.py")),
     (SwiftGRBPipeline, "fit", ("xspec", "prepare.py")),

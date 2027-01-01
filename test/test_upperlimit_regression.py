@@ -261,6 +261,8 @@ def test_sensitivity_uses_explicit_false_alarm_probability():
     assert sensitivity.false_alarm_confidence == pytest.approx(0.99)
     expected_threshold = NormalDist().inv_cdf(0.99) ** 2
     assert sensitivity.threshold == pytest.approx(expected_threshold)
+    n_amplitudes = len(result.sensitivity_diagnostics["tested_amplitudes"])
+    assert sensitivity.trial_count == sensitivity.null_trials + n_amplitudes * sensitivity.signal_trials
 
 
 def test_energy_selection_uses_channel_overlap():
@@ -450,3 +452,68 @@ def test_rapid_xmm_rejects_non_aperture_policy_and_background_errors():
         )
         with pytest.raises(ValueError, match="integer|fixed background"):
             estimate_upper_limit(observation, model="unit", instrument_config=cfg, interval=(0, 1))
+
+
+def test_positive_excess_not_lost_in_large_likelihood_constant():
+    cfg = _observed_only_config("WXT")
+    cfg.upper_limit = replace(cfg.upper_limit, background_likelihood="known_background")
+    observation = UpperLimitObservation(
+        "bright_background", source_counts=[10**10 + 10**5],
+        background_model=[10**10], unit_source_counts=[1.],
+    )
+    state = upperlimit.profile_source_amplitude(
+        observation, model="template", instrument_config=cfg, interval=(0, 1),
+    )
+    assert state.amplitude_mle == pytest.approx(10**5, rel=1e-8)
+    assert state.null_statistic == pytest.approx(0.9999966666833332, abs=1e-9)
+
+
+def test_amplitude_units_cannot_change_a_count_bound():
+    cfg = _observed_only_config("WXT")
+    cfg.upper_limit = replace(cfg.upper_limit, background_likelihood="known_background")
+    for unit in (1e-15, 1., 1e15):
+        observation = UpperLimitObservation(
+            "known", source_counts=[12.], background_model=[2.], unit_source_counts=[unit],
+        )
+        result = estimate_upper_limit(
+            observation, model="template", instrument_config=cfg, interval=(0, 1),
+        )
+        bound = result.observed_upper_bound
+        assert unit * bound.amplitude_mle == pytest.approx(10.)
+        total = 2 + unit * bound.amplitude_upper
+        assert 2 * (total - 12 - 12*np.log(total / 12)) == pytest.approx(bound.level.delta_stat)
+        assert result.likelihood_scan["amplitude"][-1] == pytest.approx(
+            1.25 * bound.amplitude_upper, abs=0.,
+        )
+
+
+def test_profile_off_does_not_cancel_when_signal_dominates():
+    from jinwu.spectral import posterior_predictive_counts
+
+    result = posterior_predictive_counts(
+        [[1.e16]], [1], off=[1], alpha=1., rng=np.random.default_rng(0),
+    )
+    assert result["arrays"]["expected_off"][0, 0] == pytest.approx(.5)
+
+
+def test_pg_covariance_respects_diagonal_and_near_diagonal_limit():
+    # A numerical derivative at the forbidden zero-mean boundary used to
+    # turn the null statistic from 0.027 into more than 1900 in this case.
+    sigma = np.array([1.5, 20., 300.])
+    obs = UpperLimitObservation(
+        "NAI", source_counts=[5, 10, 0], background_model=[-1.5, 1., 1000.],
+        background_sigma=sigma, unit_source_counts=[.2, .5, .3],
+    )
+    cfg = _observed_only_config("GBM")
+    cfg.upper_limit = replace(cfg.upper_limit, fractional_background_systematic=None)
+    kwargs = dict(model="template", instrument_config=cfg, interval=(0, 1))
+    independent = upperlimit.profile_source_amplitude(obs, **kwargs)
+    assert 0 < independent.null_statistic < 0.03
+    for correlation in (0., 1e-8):
+        covariance = np.diag(sigma**2)
+        covariance[0, 1] = covariance[1, 0] = correlation * sigma[0] * sigma[1]
+        state = upperlimit.profile_source_amplitude(
+            replace(obs, background_sigma=None, background_covariance=covariance), **kwargs,
+        )
+        assert state.null_statistic == pytest.approx(independent.null_statistic, abs=1e-6)
+        assert state.fit_statistic == pytest.approx(independent.fit_statistic, abs=1e-6)

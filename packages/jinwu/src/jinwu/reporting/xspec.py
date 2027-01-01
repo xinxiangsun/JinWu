@@ -6,30 +6,11 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any
 
-from jinwu.spectral.parameters import _fit_point
+from jinwu.spectral.parameters import _fit_point, _ordered_parameters
 
-from .values import _fit_errors, format_fit_statistic, format_flux, format_parameter
-
-
-def _profile_errors_available(fit):
-    settings = fit.get("xspec_settings") or {}
-    return (
-        not fit.get("bxa")
-        and settings.get("calculate_errors") is not False
-        and settings.get("profile_errors_succeeded") is not False
-        and not any("error calculation failed" in str(w).lower() for w in fit.get("warnings") or ())
-    )
-
-
-def _interval(record, fit):
-    """Accept only validated two-sided distances, never hard limits or stale errors."""
-    return _fit_errors(record, strict=False) if _profile_errors_available(fit) else None
-
-
-def _ordered_parameters(fit):
-    """Retain XSPEC component order across alphabetically sorted JSON round trips."""
-    items = (fit.get("parameters") or {}).items()
-    return sorted(items, key=lambda item: (item[1].get("index") or 0, item[0].lower()))
+from .values import (
+    _interval, _profile_errors_available, format_fit_statistic, format_flux, format_parameter,
+)
 
 
 def _parameter_text(name, parameter, fit):

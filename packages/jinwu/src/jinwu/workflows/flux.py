@@ -15,7 +15,7 @@ from jinwu.spectral.parameters import _fit_point, _parameter, _validate_energy_b
 from jinwu.utils.provenance import write_json
 
 if TYPE_CHECKING:
-    from .products import NetLightcurve
+    from .lightcurve import NetLightcurve
 
 __all__ = [
     "FluxCurveResult", "FluxPoint", "flux_point_from_fit", "build_flux_curve",

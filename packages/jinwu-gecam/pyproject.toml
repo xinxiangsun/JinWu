@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "jinwu-gecam"
 version = "0.6.0"
 description = "GECAMTools interfaces and resumable GECAM workflows for jinwu."
 readme = "README.md"
-license = { text = "GPL-3.0-or-later" }
+license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
 dependencies = ["jinwu>=0.6.0,<0.7"]
 

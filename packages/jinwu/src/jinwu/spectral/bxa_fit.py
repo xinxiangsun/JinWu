@@ -33,14 +33,13 @@ import numpy as np
 from jinwu.reporting.spectral import render_model_comparison
 from jinwu.reporting.xspec import render_xspec_report, render_xspec_summary
 from jinwu.settings import get_fit_settings
-from jinwu.spectral.parameters import _validate_energy_band
+from jinwu.spectral.parameters import _prepared_spectrum_key, _requested_fit_band, _validate_energy_band
+from jinwu.spectral.prepared import _resolve_prepared_spectra
 from jinwu.utils.provenance import jsonable
 from jinwu.integrations.xspec.prepare import (
     _prepare_xspec_fit,
     _prepared_energy_ranges,
     _prepared_input_dict,
-    _prepared_spectrum_key,
-    _resolve_prepared_spectra,
     _set_prepared_parameter_bounds,
 )
 from jinwu.integrations.xspec.results import (
@@ -1050,7 +1049,6 @@ def run_bxa_pipeline(
     supply the per-fit settings. Pass config to override a single instrument's
     scan settings. Fit limits are resolved before grouping each spectrum.
     """
-    from .fit import _requested_fit_band
     from .spectrum_prep import prepare_spectra
 
     output = Path(outdir).expanduser().resolve()

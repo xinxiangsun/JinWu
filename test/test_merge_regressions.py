@@ -1130,16 +1130,25 @@ def test_domain_exports_resolve_to_defining_modules():
     from jinwu.ogip.data import PhaData
     from jinwu.ogip.io import read_pha
     from jinwu.spectral.bxa_fit import fit_prepared_bxa
+    from jinwu.spectral.spectrum_prep import PreparedSpectrum
+    from jinwu.spectral.upperlimit import UpperLimitObservation, source_flux_likelihood
     from jinwu.statistics import rapid_xmm_upper_limit
     from jinwu.statistics.upperlimit import rapid_xmm_upper_limit as count_limit
     from jinwu.timing.fit import LightcurveFitter
     from jinwu.timing.temporal_fit import fit_binned_lightcurve
+    from jinwu.workflows import flux, lightcurve, products
 
     assert "LightcurveFitter" not in fit.__all__
     assert timing.LightcurveFitter is LightcurveFitter
     assert timing.fit_binned_lightcurve is fit_binned_lightcurve
     assert spectral.fit_prepared is fit_prepared
     assert spectral.fit_prepared_bxa is fit_prepared_bxa
+    assert spectral.PreparedSpectrum is PreparedSpectrum
+    assert spectral.UpperLimitObservation is UpperLimitObservation
+    assert spectral.source_flux_likelihood is source_flux_likelihood
+    assert products.NetLightcurve is lightcurve.NetLightcurve
+    assert products.load_net_lightcurve is lightcurve.load_net_lightcurve
+    assert products.build_quicklook_flux_curve is flux.build_quicklook_flux_curve
     assert ogip.read_pha is read_pha
     assert ogip.PhaData is PhaData
     assert rapid_xmm_upper_limit is count_limit

@@ -1,11 +1,23 @@
 """Shared significance, model comparison and upper-bound calculations."""
 
-from importlib import import_module
+from jinwu._exports import _lazy_exports
 
 _EXPORTS = {
     "coincidence_ratio": "coincidence",
     "time_slide_test": "coincidence",
     "fraction_upper_limit": "coincidence",
+    "FluxLikelihood": "stacking",
+    "FluxRatioEvent": "stacking",
+    "RatioStack": "stacking",
+    "stack_flux_ratio": "stacking",
+    "RelationSource": "relations",
+    "LinearRelation": "relations",
+    "LineFit": "relations",
+    "RelationPosterior": "relations",
+    "partial_correlation": "correlation",
+    "efron_petrosian": "correlation",
+    "EfronPetrosianResult": "correlation",
+    "profile_intervals": "profiles",
     "snr": "significance",
     "li_ma_snr": "significance",
     "OneSidedLevel": "upperlimit",
@@ -16,15 +28,4 @@ _EXPORTS = {
 }
 
 __all__ = list(_EXPORTS)
-
-
-def __getattr__(name: str):
-    if name not in _EXPORTS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    value = getattr(import_module(f".{_EXPORTS[name]}", __name__), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)

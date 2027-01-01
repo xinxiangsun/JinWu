@@ -325,6 +325,61 @@ class GaussianNetRateProfileResult:
         }
 
 
+def _gaussian_rate_model(items):
+    """Signed GLS amplitude, uncertainty and quadratic statistic for fixed templates."""
+    bands = {
+        tuple(item.energy_band_keV)
+        for item in items
+        if item.energy_band_keV is not None
+    }
+    if len(bands) > 1 or (bands and any(item.energy_band_keV is None for item in items)):
+        raise ValueError("all Gaussian observations must use the same energy band")
+    rate_unit = items[0].net_rate.unit
+    rates: list[np.ndarray] = []
+    templates: list[np.ndarray] = []
+    covariances: list[np.ndarray] = []
+    covariance_sources: list[str] = []
+    for item in items:
+        try:
+            rate = np.asarray(item.net_rate.to(rate_unit).value, dtype=float)
+            template = np.asarray(item.unit_source_rate.to(rate_unit).value, dtype=float)
+        except Exception as exc:
+            raise ValueError("all observations must use mutually compatible rate units") from exc
+        if item.covariance is not None:
+            covariance = np.asarray(item.covariance.to(rate_unit**2).value, dtype=float)
+            covariance_sources.append("full_covariance")
+        else:
+            assert item.rate_error is not None
+            errors = np.asarray(item.rate_error.to(rate_unit).value, dtype=float)
+            covariance = np.diag(errors**2)
+            covariance_sources.append("rate_error_diagonal")
+        rates.append(rate)
+        templates.append(template)
+        covariances.append(covariance)
+
+    rate_vector = np.concatenate(rates)
+    template_vector = np.concatenate(templates)
+    covariance = _block_diag(covariances)
+    try:
+        chol = cho_factor(covariance, lower=True, check_finite=False)
+        solved_template = cho_solve(chol, template_vector, check_finite=False)
+        solved_rate = cho_solve(chol, rate_vector, check_finite=False)
+    except (np.linalg.LinAlgError, ValueError) as exc:
+        raise ValueError("Gaussian rate covariance is not positive definite") from exc
+    curvature = float(template_vector @ solved_template)
+    score = float(template_vector @ solved_rate)
+    if not math.isfinite(curvature) or curvature <= 0 or not math.isfinite(score):
+        raise ValueError("Gaussian rate profile has non-positive information")
+    signed_mle = score / curvature
+
+    def statistic(amplitude: float) -> float:
+        residual = rate_vector - float(amplitude) * template_vector
+        solved = cho_solve(chol, residual, check_finite=False)
+        return float(residual @ solved)
+
+    return signed_mle, 1.0 / math.sqrt(curvature), statistic, rate_unit, covariance_sources
+
+
 def profile_gaussian_upper_bound(
     observations: GaussianNetRateObservation | Sequence[GaussianNetRateObservation],
     *,
@@ -378,53 +433,10 @@ def profile_gaussian_upper_bound(
     if int(profile_points) < 2:
         raise ValueError("profile_points must be at least two")
 
-    rate_unit = items[0].net_rate.unit
-    rates: list[np.ndarray] = []
-    templates: list[np.ndarray] = []
-    covariances: list[np.ndarray] = []
-    covariance_sources: list[str] = []
-    for item in items:
-        try:
-            rate = np.asarray(item.net_rate.to(rate_unit).value, dtype=float)
-            template = np.asarray(item.unit_source_rate.to(rate_unit).value, dtype=float)
-        except Exception as exc:
-            raise ValueError("all observations must use mutually compatible rate units") from exc
-        if item.covariance is not None:
-            covariance = np.asarray(item.covariance.to(rate_unit**2).value, dtype=float)
-            covariance_sources.append("full_covariance")
-        else:
-            assert item.rate_error is not None
-            errors = np.asarray(item.rate_error.to(rate_unit).value, dtype=float)
-            covariance = np.diag(errors**2)
-            covariance_sources.append("rate_error_diagonal")
-        rates.append(rate)
-        templates.append(template)
-        covariances.append(covariance)
-
-    rate_vector = np.concatenate(rates)
-    template_vector = np.concatenate(templates)
-    covariance = _block_diag(covariances)
-    try:
-        chol = cho_factor(covariance, lower=True, check_finite=False)
-        solved_template = cho_solve(chol, template_vector, check_finite=False)
-        solved_rate = cho_solve(chol, rate_vector, check_finite=False)
-    except (np.linalg.LinAlgError, ValueError) as exc:
-        raise ValueError("Gaussian rate covariance is not positive definite") from exc
-    curvature = float(template_vector @ solved_template)
-    score = float(template_vector @ solved_rate)
-    if not math.isfinite(curvature) or curvature <= 0 or not math.isfinite(score):
-        raise ValueError("Gaussian rate profile has non-positive information")
-    signed_mle = score / curvature
+    signed_mle, scale, statistic, rate_unit, covariance_sources = _gaussian_rate_model(items)
     constrained_mle = max(0.0, signed_mle)
-
-    def statistic(amplitude: float) -> float:
-        residual = rate_vector - float(amplitude) * template_vector
-        solved = cho_solve(chol, residual, check_finite=False)
-        return float(residual @ solved)
-
     fit_statistic = statistic(constrained_mle)
     null_statistic = max(0.0, statistic(0.0) - fit_statistic)
-    scale = 1.0 / math.sqrt(curvature)
     target = fit_statistic + delta
 
     def crossing(amplitude: float) -> float:
@@ -501,13 +513,6 @@ def profile_gaussian_upper_bound(
         ),
         "residual_validation": items[0].provenance.get("residual_validation"),
     }
-    bands = {
-        tuple(item.energy_band_keV)
-        for item in items
-        if item.energy_band_keV is not None
-    }
-    if len(bands) > 1 or (bands and any(item.energy_band_keV is None for item in items)):
-        raise ValueError("all Gaussian observations must use the same energy band")
     return GaussianNetRateProfileResult(
         signed_mle=float(signed_mle),
         constrained_mle=float(constrained_mle),

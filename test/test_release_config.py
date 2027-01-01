@@ -95,6 +95,15 @@ def test_publish_wheel_gate_includes_swift_contract_tests():
     assert "packages/jinwu-swift/tests" in script
 
 
+def test_only_core_owns_the_root_and_plugins_stay_optional():
+    packages = ROOT / "packages"
+    owners = [p.name for p in packages.glob("jinwu*") if (p / "src/jinwu/__init__.py").is_file()]
+    assert owners == ["jinwu"]
+    core = tomllib.loads((packages / "jinwu/pyproject.toml").read_text())["project"]
+    required = {Requirement(dep).name for dep in core["dependencies"]}
+    assert required.isdisjoint(PACKAGES)
+
+
 def test_gw_requires_ligo_skymap_and_shared_sky_dependencies():
     core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
     project = tomllib.loads((ROOT / "packages/jinwu-gw/pyproject.toml").read_text())["project"]
@@ -120,7 +129,9 @@ def test_conda_extra_keeps_the_all_plugins_without_native_rust():
     assert Requirement(extras["all"][0]).extras == {"conda", "rust"}
     assert Requirement(extras["conda"][0]).extras == {
         "docs", "ep", "fermi", "gw", "gecam", "coordination", "skymap", "crossmatch", "cluster", "bxa",
+        "optical",
     }
+    assert [Requirement(dep) for dep in extras["optical"]] == [Requirement("dust_extinction>=1.3")]
 
 
 def test_fermi_allows_the_gdt_pair_for_scipy_1_16_1():
@@ -138,6 +149,8 @@ def test_ep_release_rejects_core_without_daily_fit_api():
     core = tomllib.loads((ROOT / "packages/jinwu/pyproject.toml").read_text())["project"]
     ep = tomllib.loads((ROOT / "packages/jinwu-ep/pyproject.toml").read_text())["project"]
     ep_requirements = [Requirement(dependency) for dependency in ep["dependencies"]]
+    client = next(r.specifier for r in ep_requirements if r.name == "eptatools")
+    assert "0.4.0" in client and "0.5.0" in client
     core_requirement = next(requirement for requirement in ep_requirements if requirement.name == "jinwu")
     ep_requirement = Requirement(core["optional-dependencies"]["ep"][0])
 

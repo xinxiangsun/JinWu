@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "jinwu"
 version = "0.6.0"
 description = "Joint inference and physical modeling toolkit for high-energy transient light-curve and spectral analysis."
 readme = "README.md"
-license = { text = "GPL-3.0-or-later" }
+license = "GPL-3.0-or-later"
 authors = [
     { name = "Xinxiang Sun", email = "sunxx@nao.cas.cn" }
 ]
@@ -22,7 +22,6 @@ dependencies = [
 keywords = ["astrophysics", "transient", "lightcurve", "spectral", "modeling", "jinwu"]
 
 classifiers = [
-    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",
@@ -38,7 +37,8 @@ Documentation = "https://jinwu.readthedocs.io"
 
 [project.optional-dependencies]
 docs = [
-    "sphinx>=7",
+    # Chinese search breaks in 9.0.x and 9.1.0 even when the HTML build succeeds.
+    "sphinx>=8.2.3,!=9.0.*,!=9.1.0",
     "pydata-sphinx-theme>=0.15",
     # 0.21+ 才兼容 Sphinx 8.2+/9（autosummary.get_documenter 已移除）
     "sphinx-automodapi>=0.21",
@@ -72,8 +72,9 @@ cluster = [
 ]
 # BXA (Bayesian X-ray Analysis) 贝叶斯拟合后端; xspec 由 HEASoft 环境提供(非 pip 可装), 故不在此列
 bxa = ["bxa>=5", "ultranest>=3"]
+optical = ["dust_extinction>=1.3"]
 # conda-pypi indexes pure Python wheels only. Keep the native extension in pip's all.
-conda = ["jinwu[docs,ep,fermi,gw,gecam,coordination,skymap,crossmatch,cluster,bxa]"]
+conda = ["jinwu[docs,ep,fermi,gw,gecam,coordination,skymap,crossmatch,cluster,bxa,optical]"]
 all = ["jinwu[conda,rust]"]
 
 [tool.setuptools.packages.find]

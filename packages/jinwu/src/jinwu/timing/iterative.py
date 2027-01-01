@@ -49,6 +49,13 @@ class IterativeBBResult:
     signal_range_status: str = "not_identified"
 
 
+def _polynomial_rate(times, counts, exposure, order):
+    """Exposure-weighted background rate on preselected live bins."""
+    rate = counts / exposure
+    weights = np.sqrt(np.maximum(exposure, 1e-12))
+    return np.polynomial.polynomial.polyfit(times, rate, order, w=weights)
+
+
 def _fit_poly_background_counts(
     times: np.ndarray,
     counts: np.ndarray,
@@ -72,9 +79,7 @@ def _fit_poly_background_counts(
         expo_tot = float(exposure.sum())
         rate0 = total / expo_tot if expo_tot > 0 else 0.0
         return np.full(times.size, rate0) * exposure
-    rate = counts[mask] / exposure[mask]
-    w = np.sqrt(np.maximum(exposure[mask], 1e-12))
-    coef = np.polynomial.polynomial.polyfit(times[mask], rate, order, w=w)
+    coef = _polynomial_rate(times[mask], counts[mask], exposure[mask], order)
     bkg_rate = np.polynomial.polynomial.polyval(times, coef)
     return np.maximum(bkg_rate, 0.0) * exposure
 

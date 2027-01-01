@@ -255,7 +255,7 @@ def generate_api_pages(app):
     for path in sorted((root / "packages").glob("*/src/jinwu/**/*.py")):
         namespace = path.relative_to(root / "packages").parts[2:]
         module = ".".join(namespace)[:-3]
-        entry = {"jinwu.io.__init__": "_EXPORTS", "jinwu.reporting.__init__": "__all__"}.get(module)
+        entry = "_EXPORTS" if module in {"jinwu.io.__init__", "jinwu.reporting.__init__"} else None
         if entry:
             module = module.removesuffix(".__init__")
         reason = None

@@ -12,6 +12,7 @@
    usage/ogip
    usage/time_gti
    usage/lightcurve
+   usage/transient_diagnostics
    usage/duration
    usage/spectral_lags
    usage/significance
@@ -24,8 +25,14 @@
    :maxdepth: 1
 
    usage/spectral
+   usage/spectral_profiles
    usage/bxa_fitting
+   usage/energetics
+   usage/optical
+   usage/afterglow
    usage/upperlimits
+   usage/stacking
+   usage/relations
    usage/nhtot
    usage/absorption_budget
 
@@ -38,3 +45,4 @@
    usage/models_background
    usage/ftools_rust
    usage/catalogs
+   usage/results

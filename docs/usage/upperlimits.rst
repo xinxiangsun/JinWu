@@ -3,6 +3,8 @@
 
 观测上限来自实际数据的似然；检测灵敏度来自给定误报率与检测概率的校准实验。
 选择符合 Poisson ON/OFF、带误差背景或 Gaussian 净谱的策略，并记录固定谱模板与响应。
+多事件分析可复用保存的似然扫描，见 :doc:`stacking`。
+若谱形也需要变化，见 :doc:`spectral_profiles`。固定谱形的振幅上限与谱峰能量的区间回答不同问题。
 
 Jinwu separates two quantities which are often both called an upper limit:
 
@@ -76,6 +78,10 @@ The production bootstrap defaults (200,000 null trials and 20,000 trials per
 signal level) are intentionally expensive.  Reduce them only for exploratory
 checks by replacing the corresponding fields in ``cfg.upper_limit`` and record
 that override with the result.
+
+在通用计数谱模拟中，``signal_trials`` 是每个振幅的注入次数。
+``trial_count`` 是实际模拟总次数，包含背景模拟、查找振幅范围和逐次二分的所有注入。
+用 ``result.sensitivity_diagnostics["tested_amplitudes"]`` 可查看实际测试的振幅序列。
 
 Use :class:`~jinwu.spectral.upperlimit.CountTemplateModel` with
 :class:`~jinwu.spectral.upperlimit.XspecCountPredictor` for deterministic PyXspec

@@ -9,7 +9,8 @@ import numpy as np
 from scipy.optimize import brentq
 from scipy.special import betainc
 
-from jinwu.statistics.model_comparison import PreparedOnOffMarginalLikelihood, _as_count_array
+from jinwu.statistics._counts import _as_count_array
+from jinwu.statistics.model_comparison import PreparedOnOffMarginalLikelihood
 
 
 def hardness_ratio(soft_on, soft_off, hard_on, hard_off, *, alpha, credible_mass=0.68):

@@ -1,6 +1,6 @@
 """Read and validate OGIP events, lightcurves, spectra and responses."""
 
-from importlib import import_module
+from jinwu._exports import _lazy_exports
 
 _EXPORTS = {
     "readfits": "jinwu.io",
@@ -34,16 +34,4 @@ _EXPORTS = {
 }
 
 __all__ = list(_EXPORTS)
-
-
-def __getattr__(name: str):
-    if name not in _EXPORTS:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module = _EXPORTS[name]
-    value = getattr(import_module(module if module.startswith("jinwu.") else f".{module}", __name__), name)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)

@@ -1,6 +1,42 @@
 Changelog
 ============
 
+未发布
+------
+
+* 新增 ``import jinwu as jw``，提供 :ref:`日常调用速查 <daily-api>` 和
+  :doc:`快速入门 <quickstart>`。支持从数组拟合光变、从本地 PHA 关联配套文件、
+  直接用标量和数组扫描谱形、按名称输入 GRB 测量值。旧入口保持可用。
+* 已安装的仪器子包可通过 ``jw.ep``、``jw.fermi`` 等入口按需加载。
+  ``jinwu-ep`` 支持 ``eptatools`` 0.5，并保留对 0.4 的支持。
+* 核心和 EP、Fermi、GECAM、GW、协调包使用 ``setuptools>=77.0.3`` 及 SPDX 元数据。
+  许可证仍为 ``GPL-3.0-or-later``。Python 3.12 及以上的文档构建工具升级至 Sphinx 9。
+* ``jw.fit_lc`` 默认用 TRF，旧拟合器仍默认用 LM。拟合结果和扫描结果可直接
+  ``.plot()``。``jw.table`` 与 ``jw.export_table`` 可以直接接收光变拟合结果。
+* 新增 :doc:`usage/spectral_profiles`。复用 ``PreparedSpectrum`` 或独立的计数数组，
+  联合扫描 Band、幂律、截断幂律和折断幂律，保留多段区间和未闭合端点。
+* ``prepare_ogip_spectrum`` 支持显式排除完整谱组的道号，保留原始数据和排除原因。
+* 分离准备好的能谱、响应折叠、计数似然和上限构造。原有导入路径仍可用。
+  常用光学、参数排版和流程入口按需加载依赖。
+* 净光变接口集中到 ``jinwu.workflows.lightcurve``。直接调用 ``plot_net_lightcurve``
+  默认只保存 PNG。原来依赖同时生成 SVG 的脚本可显式传 ``formats=("png", "svg")``。
+* 修复高背景和极端归一化单位下源振幅或上限误判为零的问题。
+  对角背景协方差复用逐道解析解，相关背景使用解析梯度并检查边界最优性。
+  ``source_flux_likelihood`` 的非边缘化结果改用饱和似然作为零点，
+  见 ``metadata["loglike_reference"]``。跨版本比较请使用 ``delta_stat``。
+* 修正计数谱灵敏度模拟的 ``trial_count``，计入所有振幅的注入次数。
+  最后一次扩大振幅达到目标功效时也会继续二分搜索。
+* 新增 :doc:`usage/optical` 和 :doc:`usage/afterglow`，支持光子响应加权的消光、
+  暗暴判据与多波段候选筛查、峰时和初始洛伦兹因子估算、ISM 和风介质闭合关系对照。
+* 新增 :doc:`usage/transient_diagnostics`，提供脉冲半高宽、谱峰演化和背景选择检查。
+* 新增 :doc:`usage/results`，可只读比较流程清单，导出 AASTeX、ECSV 和 MRT 参数表。
+* 新增 :doc:`usage/energetics`。从 XSPEC 和 BXA 联合样本计算 GRB 能量、光度、
+  静止系谱峰与时长，逐行传播红移和谱形不确定度，并给出目标能段的带外能量占比。
+* 新增 :doc:`usage/stacking`，可复用单事件扫描或从计数和响应构建联合似然，
+  传播 X 射线通量误差，扫描通量比的散布及零辐射成分占比。
+* 新增 :doc:`usage/relations`，支持双变量测量误差、上下限、单源二维似然和带原先验的成对后验，
+  提供九种 GRB 关系的坐标约定、偏相关和截断样本检验。
+
 v0.6.0 (2026-12-28)
 -------------------
 

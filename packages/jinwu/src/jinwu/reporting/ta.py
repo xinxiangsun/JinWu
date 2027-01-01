@@ -16,8 +16,7 @@ from .spectral import (
     _spectrum_values,
     format_spectrum,
 )
-from .values import _inline, _percent, _scalar, _sentence_value, _text, format_parameter
-from .xspec import _interval
+from .values import _inline, _interval, _percent, _scalar, _sentence_value, _text, format_parameter
 
 
 def format_position(ra_deg, dec_deg, *, frame=None, fmt="txt") -> str:

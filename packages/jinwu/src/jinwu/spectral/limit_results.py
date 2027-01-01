@@ -11,10 +11,8 @@ from typing import Any, Literal
 
 import numpy as np
 
-from jinwu.reporting.spectral import render_upper_limit
-from jinwu.utils.provenance import jsonable as _json_safe, sha256_file
+from jinwu.utils.provenance import jsonable as _json_safe
 from jinwu.statistics.upperlimit import OneSidedLevel
-from jinwu.statistics.count_profile import _PreparedObservation
 
 
 _CALIBRATION_STATUSES = frozenset(
@@ -82,7 +80,11 @@ class ProfileAmplitudeResult:
 
 @dataclass(frozen=True, slots=True)
 class DetectionSensitivity:
-    """Minimum amplitude recovered at the configured detection probability."""
+    """Minimum amplitude recovered at the configured detection probability.
+
+    For the count-spectrum simulation, ``signal_trials`` is per tested
+    amplitude. ``trial_count`` includes the null and all signal simulations.
+    """
 
     amplitude: float | None
     amplitude_unit: str
@@ -146,6 +148,8 @@ class ResponseAwareUpperLimitResult:
 
     def write(self, output_dir: str | Path, *, plots: bool = True) -> dict[str, str]:
         """Write machine-readable results and compact diagnostic figures."""
+        from jinwu.reporting.spectral import render_upper_limit
+
         outdir = Path(output_dir).expanduser()
         outdir.mkdir(parents=True, exist_ok=True)
 
@@ -183,45 +187,8 @@ class ResponseAwareUpperLimitResult:
         return dict(self.artifacts)
 
 
-def _observation_summary(observation: _PreparedObservation) -> dict[str, Any]:
-    return {
-        "name": observation.name,
-        "channels": int(observation.source_counts.size),
-        "source_counts": float(np.sum(observation.source_counts)),
-        "unit_source_counts": float(np.sum(observation.unit_source_counts)),
-        "background_counts": (
-            None
-            if observation.background_counts is None
-            else float(np.sum(observation.background_counts))
-        ),
-        "background_model_counts": (
-            None
-            if observation.background_model is None
-            else float(np.sum(observation.background_model))
-        ),
-        "background_covariance_condition": observation.background_covariance_condition,
-        "alpha_min": None if observation.alpha is None else float(np.min(observation.alpha)),
-        "alpha_max": None if observation.alpha is None else float(np.max(observation.alpha)),
-        "exposure_s": observation.exposure_s,
-        "response": _path_provenance(observation.response_path),
-        "arf": _path_provenance(observation.arf_path),
-        "metadata": _json_safe(dict(observation.metadata)),
-    }
-
-
-def _scaled_value(amplitude: float, factor: float | None) -> float | None:
-    return None if factor is None else float(amplitude * factor)
-
-
-def _path_provenance(value: str | None) -> dict[str, Any] | None:
-    if value is None:
-        return None
-    path = Path(value)
-    result: dict[str, Any] = {"path": str(path), "exists": path.exists()}
-    if path.is_file():
-        result["sha256"] = sha256_file(path)
-        result["size"] = path.stat().st_size
-    return result
+def _scaled_value(amplitude: float | None, factor: float | None) -> float | None:
+    return None if amplitude is None or factor is None else float(amplitude * factor)
 
 
 def _result_to_json(result: ResponseAwareUpperLimitResult) -> dict[str, Any]:

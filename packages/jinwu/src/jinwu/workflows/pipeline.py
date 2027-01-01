@@ -15,11 +15,11 @@ import re
 import tempfile
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, Iterator, Mapping, Protocol, TypeVar
 
-from jinwu.instruments.base import Catalog
 from jinwu.utils.provenance import jsonable as _jsonable
 from jinwu.workflows.dependencies import code_dependency_files, stage_source_hashes
 
 if TYPE_CHECKING:
+    from jinwu.instruments.base import Catalog
     from jinwu.settings import ExecutionConfig
 
 __all__ = [
@@ -232,6 +232,8 @@ def pipeline(config: PipelineConfigProtocol, input_data: PipelineInput | Catalog
             "entry points; install the matching instrument package "
             "(e.g. `pip install jinwu-ep`)."
         ) from exc
+    from jinwu.instruments.base import Catalog
+
     if isinstance(input_data, Catalog):
         from_catalog = getattr(cls, "from_catalog", None)
         if not callable(from_catalog):

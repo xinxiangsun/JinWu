@@ -12,6 +12,29 @@ This project provides a unified, flexible, and extensible toolkit for researcher
 
 Especially, this repo devoting on EP/WXT&FXT data products process.
 
+## 用一条光变试试
+
+在本仓库根目录执行 ``python docs/quickstart.py``，或在 Jupyter 中执行
+``%run docs/quickstart.py``。两个入口都使用模拟数据，不需要联网或 HEASoft。
+日常分析可以从下面几行开始。
+
+```python
+import jinwu as jw
+
+time = [0, 1, 2, 3, 4]
+rate = [-0.2, 1.1, 1.9, 2.8, 4.1]
+fit = jw.fit_lc(time, rate, error=0.2, model="linear")
+print(fit.summary())
+ax, residual = fit.plot(ylabel="Net rate (counts/s)")
+```
+
+用 ``jw.`` 补全函数名，用 ``help(jw.fit_lc)`` 查看参数。
+[快速入门](docs/quickstart.rst)涵盖光变、能谱和 GRB 本征量。[按任务速查函数](docs/api.rst)。
+短名入口随当前源码提供，已发布的 0.6.0 尚未包含这一入口。
+
+只装核心包就能运行上例。安装 EP 插件后可以直接用 `jw.ep.observe`，
+也可以沿用 `from jinwu.ep import observe`。`import jinwu` 不会加载仪器包。
+
 ## 安装前置条件
 
 | 使用场景 | 需要准备 |

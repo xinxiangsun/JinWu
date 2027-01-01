@@ -12,7 +12,8 @@ from scipy.linalg import cho_solve
 from scipy.optimize import brentq, minimize, minimize_scalar
 from scipy.special import xlogy
 
-from jinwu.statistics.upperlimit import OneSidedLevel
+from ._counts import _onoff_profile_background, _poisson_relative_loglike, _positive_root
+from .upperlimit import OneSidedLevel
 
 
 # ============================================================================
@@ -265,29 +266,43 @@ def _canonical_background_likelihood(name: str) -> str:
 
 
 class _ProfileLikelihood:
-    def __init__(self, observations: Sequence[_PreparedObservation], likelihood: str):
+    def __init__(
+        self, observations: Sequence[_PreparedObservation], likelihood: str | Sequence[str],
+    ):
         self.observations = tuple(observations)
-        self.likelihood = _canonical_background_likelihood(likelihood)
+        names = (likelihood,) * len(observations) if isinstance(likelihood, str) else likelihood
+        if not observations or len(names) != len(observations):
+            raise ValueError("Supply a background likelihood for each count spectrum")
+        self._terms = tuple(zip(
+            self.observations, map(_canonical_background_likelihood, names), strict=True,
+        ))
+        kinds = {kind for _, kind in self._terms}
+        self.likelihood = self._terms[0][1] if len(kinds) == 1 else "mixed"
 
     def loglike(self, amplitude: float) -> float:
+        """Log likelihood with the historical data-only constant restored."""
+        return self.relative_loglike(amplitude) + self.saturated_loglike()
+
+    def relative_loglike(self, amplitude: float) -> float:
+        """Use the saturated count likelihood as a common zero for all shapes."""
         amplitude = float(amplitude)
         if not math.isfinite(amplitude) or amplitude < 0:
             return -math.inf
         total = 0.0
-        for observation in self.observations:
+        for observation, kind in self._terms:
             signal = amplitude * observation.unit_source_counts
-            if self.likelihood == "poisson_onoff":
+            if kind == "poisson_onoff":
                 total += _onoff_profile_loglike(observation, signal)
-            elif self.likelihood == "gaussian_model":
+            elif kind == "gaussian_model":
                 total += _gaussian_background_profile_loglike(observation, signal)
-            elif self.likelihood == "known_background":
+            elif kind == "known_background":
                 assert observation.background_model is not None
-                total += _poisson_loglike(
+                total += _poisson_relative_loglike(
                     observation.source_counts,
                     signal + observation.background_model,
                 )
             else:  # pragma: no cover - config validation protects this
-                raise ValueError(f"Unsupported background likelihood: {self.likelihood}")
+                raise ValueError(f"Unsupported background likelihood: {kind}")
         return float(total)
 
     # 方法：Cash C-stat 与似然比检验统计量：fit_statistic = 2*(lnL_saturated - lnL_max)（C-stat 定义），
@@ -296,36 +311,37 @@ class _ProfileLikelihood:
     # 参考：Cash, 1979, ApJ 228, 939 (doi:10.1086/156922)；
     #       Cowan, Cranmer, Gross & Vitells, 2011, Eur. Phys. J. C 71, 1554 (arXiv:1007.1727) Eq.(55)：Z = sqrt(q0)
     def fit(self) -> _ProfileFitState:
-        scale = _amplitude_scale(self.observations, self.likelihood)
-        high = max(4.0 * scale, 1e-8)
-        result = None
+        scale = _amplitude_scale(self.observations)
+        # Work in units of the estimated amplitude. An absolute tolerance in
+        # model units can exceed the entire confidence set after rescaling.
+        high = 4.0
         for _ in range(12):
             candidate = minimize_scalar(
-                lambda value: -self.loglike(float(value)),
+                lambda value: -self.relative_loglike(float(value) * scale),
                 bounds=(0.0, high),
                 method="bounded",
-                options={"xatol": max(1e-12, high * 1e-9)},
+                options={"xatol": 1e-11},
             )
             if not candidate.success:
                 raise RuntimeError(f"Amplitude optimization failed: {candidate.message}")
-            result = candidate
             if candidate.x < 0.95 * high:
                 break
             high *= 4.0
-        assert result is not None
-        amplitude = max(0.0, float(result.x))
-        loglike = self.loglike(amplitude)
+        else:
+            raise RuntimeError("Could not bracket the profile-likelihood amplitude maximum")
+        amplitude = float(candidate.x) * scale
+        loglike = self.relative_loglike(amplitude)
         if not math.isfinite(loglike):
             raise RuntimeError("Amplitude optimization produced a non-finite likelihood")
-        boundary_loglike = self.loglike(0.0)
-        if boundary_loglike >= loglike - 1e-10 * max(1.0, abs(loglike)):
+        boundary_loglike = self.relative_loglike(0.0)
+        if boundary_loglike >= loglike - max(1e-10, 8 * math.ulp(loglike)):
             amplitude = 0.0
             loglike = boundary_loglike
         return _ProfileFitState(
             amplitude_mle=amplitude,
-            maximum_loglike=loglike,
+            maximum_loglike=self.saturated_loglike() + loglike,
             amplitude_scale=scale,
-            fit_statistic=max(0.0, 2.0 * (self.saturated_loglike() - loglike)),
+            fit_statistic=max(0.0, -2.0 * loglike),
             null_statistic=max(0.0, 2.0 * (loglike - boundary_loglike)),
         )
 
@@ -335,8 +351,8 @@ class _ProfileLikelihood:
         return state.amplitude_mle, state.maximum_loglike
 
     def delta_stat(self, amplitude: float, fit_state: _ProfileFitState) -> float:
-        value = 2.0 * (fit_state.maximum_loglike - self.loglike(amplitude))
-        tolerance = 1e-8 * max(1.0, abs(fit_state.maximum_loglike))
+        value = -2.0 * self.relative_loglike(amplitude) - fit_state.fit_statistic
+        tolerance = max(1e-8, 16 * math.ulp(fit_state.fit_statistic))
         if value < -tolerance:
             raise RuntimeError(
                 "Profile likelihood exceeds the stored maximum; amplitude optimization "
@@ -357,15 +373,11 @@ class _ProfileLikelihood:
     ) -> tuple[float, float, float, float]:
         state = self.fit() if fit_state is None else fit_state
 
-        def crossing(amplitude: float) -> float:
-            return self.delta_stat(amplitude, state) - level.delta_stat
+        def crossing(value: float) -> float:
+            return self.delta_stat(value * state.amplitude_scale, state) - level.delta_stat
 
-        lower = state.amplitude_mle
-        upper = max(
-            state.amplitude_mle + state.amplitude_scale,
-            2.0 * state.amplitude_mle,
-            1e-8,
-        )
+        lower = state.amplitude_mle / state.amplitude_scale
+        upper = max(lower + 1.0, 2.0 * lower)
         for _ in range(80):
             value = crossing(upper)
             if math.isfinite(value) and value >= 0:
@@ -374,7 +386,7 @@ class _ProfileLikelihood:
         else:
             raise RuntimeError("Could not bracket the profile-likelihood upper bound")
 
-        amplitude_upper = float(brentq(crossing, lower, upper, xtol=1e-12, rtol=1e-10))
+        amplitude_upper = state.amplitude_scale * brentq(crossing, lower, upper, xtol=1e-12, rtol=1e-10)
         return (
             state.amplitude_mle,
             amplitude_upper,
@@ -388,47 +400,13 @@ class _ProfileLikelihood:
     def saturated_loglike(self) -> float:
         """Return the data-only saturated log likelihood, omitting constants."""
         total = 0.0
-        for observation in self.observations:
-            total += _poisson_loglike(
-                observation.source_counts, observation.source_counts
-            )
-            if self.likelihood == "poisson_onoff":
-                assert observation.background_counts is not None
-                total += _poisson_loglike(
-                    observation.background_counts, observation.background_counts
-                )
-        return float(total)
-
-
-# 方法：Poisson 对数似然核（略去仅依赖数据的 ln d! 常数项，即 Cash 约定）；
-#       关键式：lnL = sum_i [ d_i*ln(mu_i) - mu_i ]，等价于 C = 2*sum_i [ mu_i - d_i + d_i*ln(d_i/mu_i) ]
-# 参考：Cash, 1979, ApJ 228, 939 (doi:10.1086/156922) Eq.(5)；Chandra/Sherpa statistics 文档同式
-def _poisson_loglike(counts: np.ndarray, expectation: np.ndarray) -> float:
-    if np.any(expectation < 0) or np.any(~np.isfinite(expectation)):
-        return -math.inf
-    if np.any((expectation == 0) & (counts > 0)):
-        return -math.inf
-    return float(np.sum(xlogy(counts, expectation) - expectation))
-
-
-# 方法：ON/OFF 双 Poisson 似然对背景 nuisance 的解析 profile（即 wstat 解析解，取二次方程正根）；
-#       关键式：alpha*(1+alpha)*b^2 + [(1+alpha)*s - alpha*(d_on+d_off)]*b - d_off*s = 0
-#       的正根 b = [-b_coef + sqrt(b_coef^2 + 4*alpha*(1+alpha)*d_off*s)] / (2*alpha*(1+alpha))
-# 参考：XSPEC 12 Manual, 统计附录 wstat（Wachter 解析 profile）；
-#       gammapy.stats.get_wstat_mu_bkg 同式（已数值验证：与直接数值极值化一致到 1e-8）
-def _onoff_profile_background(
-    source_counts: np.ndarray,
-    background_counts: np.ndarray,
-    alpha: np.ndarray,
-    signal: np.ndarray,
-) -> np.ndarray:
-    coefficient_a = alpha * (1.0 + alpha)
-    coefficient_b = (1.0 + alpha) * signal - alpha * (
-        source_counts + background_counts
-    )
-    coefficient_c = -background_counts * signal
-    discriminant = np.maximum(0.0, coefficient_b**2 - 4.0 * coefficient_a * coefficient_c)
-    return np.maximum(0.0, (-coefficient_b + np.sqrt(discriminant)) / (2.0 * coefficient_a))
+        for observation, kind in self._terms:
+            counts = observation.source_counts
+            total += float(np.sum(xlogy(counts, counts) - counts))
+            if kind == "poisson_onoff":
+                off = observation.background_counts
+                total += float(np.sum(xlogy(off, off) - off))
+        return total
 
 
 def _onoff_profile_loglike(observation: _PreparedObservation, signal: np.ndarray) -> float:
@@ -439,75 +417,78 @@ def _onoff_profile_loglike(observation: _PreparedObservation, signal: np.ndarray
         observation.alpha,
         signal,
     )
-    return _poisson_loglike(
+    return _poisson_relative_loglike(
         observation.source_counts, signal + observation.alpha * background
-    ) + _poisson_loglike(observation.background_counts, background)
+    ) + _poisson_relative_loglike(observation.background_counts, background)
 
 
-# 方法：Poisson 源 x Gaussian 背景 nuisance 的联合似然解析 profile（对角情形闭式求根、
-#       协方差情形数值极小化；背景约束 b >= 0 时截断为 max(T, s)）；
-#       关键式：T^2 - (b_meas + s - sigma^2)*T - d*sigma^2 = 0 的正根
-#       T = [b_meas + s - sigma^2 + sqrt((sigma^2 - b_meas - s)^2 + 4*d*sigma^2)] / 2（T = s + b 为 ON 期望）
-# 参考：Rolke, Lopez & Conrad, 2005, Nucl. Instrum. Meth. A 551, 493 (arXiv:physics/0403059)
-#       （Poisson x Gaussian nuisance 的 profile-likelihood 构造，ROOT TRolke 同类实现；
-#        已数值验证：闭式解与约束极值化结果一致）
 def _gaussian_background_profile_loglike(
     observation: _PreparedObservation,
     signal: np.ndarray,
 ) -> float:
-    assert observation.background_model is not None
+    """Profile a nonnegative background with a Gaussian measurement.
+
+    For independent errors the score gives b² + (s + v - m)b =
+    v*n - (v - m)*s, where v is the variance and m the measured background.
+    Solve directly for b to retain small backgrounds even at large s.
+    See Rolke, López & Conrad (2005), arXiv:physics/0403059.
+    """
+    counts = observation.source_counts
     measured = observation.background_model
-    if observation.background_covariance is None:
-        assert observation.background_sigma is not None
-        variance = observation.background_sigma**2
-        coefficient = variance - measured - signal
-        expected_total = 0.5 * (-coefficient + np.sqrt(coefficient**2 + 4.0 * observation.source_counts * variance))
-        background = np.maximum(0.0, expected_total - signal)
-        return _poisson_loglike(observation.source_counts, signal + background) - 0.5 * float(
-            np.sum(((measured - background) / observation.background_sigma) ** 2)
-        )
+    assert measured is not None
+    sigma = observation.background_sigma
+    variance = sigma**2 if sigma is not None else np.diag(observation.background_covariance)
+    offset = variance - measured
+    initial = _positive_root(
+        1.0, signal + offset, np.maximum(0.0, counts * variance - signal * offset),
+    )
+    if sigma is not None:
+        penalty = 0.5 * np.sum(((measured - initial) / sigma) ** 2)
+        return _poisson_relative_loglike(counts, signal + initial) - float(penalty)
 
     cholesky = observation.background_cholesky
-    if cholesky is None:  # pragma: no cover - validated during preparation
-        raise RuntimeError("Prepared covariance is missing its Cholesky factor")
+    assert cholesky is not None
+    # Scale by local curvature. Use an analytic gradient because a numerical
+    # difference can step into a zero Poisson mean with positive counts.
+    ratio = np.divide(np.sqrt(counts), signal + initial, out=np.zeros_like(signal), where=counts > 0)
+    scale = 1 / np.sqrt(1 / variance + ratio**2)
+    start = initial / scale
+    lower = np.where((signal == 0) & (counts > 0), start * np.finfo(float).eps, 0.0)
 
-    def objective(background: np.ndarray) -> float:
-        poisson = _poisson_loglike(observation.source_counts, signal + background)
-        if not math.isfinite(poisson):
-            return math.inf
-        difference = measured - background
+    def objective(x):
+        background = x * scale
+        mean = signal + background
+        difference = background - measured
         solved = cho_solve(cholesky, difference, check_finite=False)
-        return -poisson + 0.5 * float(difference @ solved)
+        value = 0.5 * (difference @ solved) - _poisson_relative_loglike(counts, mean)
+        gradient = 1.0 - np.divide(counts, mean, out=np.zeros_like(mean), where=counts > 0)
+        return value, (gradient + solved) * scale
 
-    initial = np.maximum(
-        measured,
-        np.where(observation.source_counts > 0, 1e-6, 0.0),
-    )
     fitted = minimize(
-        objective,
-        initial,
-        method="L-BFGS-B",
-        bounds=[(0.0, None)] * initial.size,
+        objective, start, method="L-BFGS-B", jac=True, bounds=[(v, None) for v in lower],
+        options={"ftol": 1e-16, "gtol": 1e-9, "maxls": 60},
     )
-    if not fitted.success:
-        raise RuntimeError(f"Gaussian background profiling failed: {fitted.message}")
+    # A relative change in the objective can be small far from the optimum.
+    # Check first-order stationarity including components on the lower bound.
+    residual = np.max(np.abs(np.minimum(fitted.x - lower, fitted.jac)))
+    if not fitted.success or not residual <= 1e-5:
+        raise RuntimeError(
+            f"Gaussian background profiling failed: {fitted.message} (projected gradient {residual:g})"
+        )
     return -float(fitted.fun)
 
 
-def _amplitude_scale(
-    observations: Sequence[_PreparedObservation],
-    likelihood_name: str,
-) -> float:
-    likelihood_name = _canonical_background_likelihood(likelihood_name)
+def _amplitude_scale(observations: Sequence[_PreparedObservation]) -> float:
+    """Estimate a common normalization scale using each prepared background."""
     template_total = sum(float(np.sum(item.unit_source_counts)) for item in observations)
-    if template_total <= 0:
-        raise ValueError("The combined source count template is zero")
+    if not 0 < template_total < math.inf:
+        raise ValueError("The combined source count template must be positive and finite")
     excess = 0.0
     noise_counts = 0.0
     for observation in observations:
         source_total = float(np.sum(observation.source_counts))
-        if likelihood_name == "poisson_onoff":
-            assert observation.background_counts is not None and observation.alpha is not None
+        if observation.background_counts is not None:
+            assert observation.alpha is not None
             estimated_background = float(
                 np.sum(observation.alpha * observation.background_counts)
             )
@@ -516,6 +497,7 @@ def _amplitude_scale(
             estimated_background = float(np.sum(np.maximum(observation.background_model, 0.0)))
         excess += source_total - estimated_background
         noise_counts += source_total + estimated_background
-    estimate = max(0.0, excess) / template_total
-    noise_scale = max(1.0, math.sqrt(max(1.0, noise_counts))) / template_total
-    return max(estimate, noise_scale, 1e-8)
+    scale = max(excess, math.sqrt(max(1.0, noise_counts))) / template_total
+    if not 0 < scale < math.inf:
+        raise ValueError("Rescale the model normalization to a finite amplitude scale")
+    return scale

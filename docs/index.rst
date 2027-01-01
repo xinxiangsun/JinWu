@@ -3,6 +3,9 @@ JinWu 使用手册
 
 **从观测产品到可追溯的光变、能谱与统计推断。**
 
+第一次使用可从 :doc:`quickstart` 开始。日常分析只需 ``import jinwu as jw``，
+然后按 :ref:`任务速查 <daily-api>` 选择函数。
+
 JinWu（金乌）为高能瞬变分析提供统一的数据对象、时间处理、统计接口和仪器流程。
 本手册覆盖当前 |release| 版本，包括 WXT、Swift BAT/XRT、Fermi GBM、GW 覆盖，
 以及有符号净计数时标、计数实验 SNR 和 Haar MVT。工作区功能不等同于已发布 wheel；安装时请核对版本。
@@ -52,6 +55,18 @@ JinWu（金乌）为高能瞬变分析提供统一的数据对象、时间处理
    * - XSPEC 或 BXA 能谱分析
      - :doc:`usage/spectral`、:doc:`usage/bxa_fitting`
      - HEASoft / PyXspec；BXA 可选
+   * - 联合约束谱峰、检查区间是否闭合
+     - :doc:`usage/spectral_profiles`
+     - 核心 jinwu，固定 XSPEC 吸收可选
+   * - GRB 本征物理量、多事件叠加或经验关系
+     - :doc:`usage/energetics`、:doc:`usage/stacking`、:doc:`usage/relations`
+     - 核心 jinwu，按方法准备测量、似然或成对后验
+   * - 暗暴、高红移候选或余辉分析
+     - :doc:`usage/optical`、:doc:`usage/afterglow`
+     - 默认消光曲线使用 ``jinwu[optical]``
+   * - 脉冲与背景检查、比较流程或导表
+     - :doc:`usage/transient_diagnostics`、:doc:`usage/results`
+     - 核心 jinwu
    * - WXT、Swift、GBM 或 GW 数据处理
      - :doc:`pipelines`
      - 对应仪器包与任务依赖

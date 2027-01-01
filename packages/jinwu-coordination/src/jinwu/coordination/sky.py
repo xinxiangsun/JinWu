@@ -130,8 +130,9 @@ def plot_sky_coverage(
 
     Returns
     -------
-    figure, axes
-        A Figure and either one axis or (allsky_axis, local_axis).
+    tuple
+        The Matplotlib figure and a single axis, or the pair
+        ``(allsky_axis, local_axis)`` when ``view="both"``.
     """
     if view not in ("allsky", "local", "both"):
         raise ValueError("view must be allsky, local or both")

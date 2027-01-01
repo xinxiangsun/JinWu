@@ -20,7 +20,7 @@ import numpy as np
 from jinwu.settings import ExecutionConfig, FitConfig
 from jinwu.workflows.pipeline import InstrumentPipeline, PipelineInput, PipelineStage, StageResult, register_pipeline
 from jinwu.utils.provenance import jsonable, write_json
-from jinwu.spectral.spectrum_prep import PreparedSpectrum
+from jinwu.spectral.prepared import PreparedSpectrum
 from jinwu.time import Time
 from .joint_gti import common_gti_coverage
 

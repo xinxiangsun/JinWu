@@ -6,11 +6,12 @@ from collections.abc import Mapping
 from math import isfinite
 from typing import Any
 
+from jinwu.spectral.parameters import _fit_point
+
 from .spectral import _estimate_text, _flux_text, _model, _profile_note, _shape_terms
 from .ta import render_ta_report
 from .timing import _duration_text
 from .values import format_fit_statistic, format_parameter
-from .xspec import _fit_point
 
 
 def _wxt_spectrum(payload):

@@ -18,6 +18,7 @@ from jinwu.integrations.xspec.fit import (
 from jinwu.integrations.xspec.results import _profile_error_metadata
 from jinwu.integrations.xspec.session import xspec_session
 
+from .parameters import _requested_fit_band
 from .model_comparison import (
     ModelFitMetrics,
     XRayModelComparisonResult,
@@ -62,6 +63,7 @@ def fit_spectral(
     settings: FitConfig | None = None,
     chain_path: str | Path | None = None,
     chain_kwargs: Mapping[str, Any] | None = None,
+    model: str | None = None,
     **kwargs: Any,
 ):
     """Unified entry point that routes a prepared fit to the selected method.
@@ -77,6 +79,7 @@ def fit_spectral(
     - ``"bxa"``   -> :func:`jinwu.spectral.bxa_fit.fit_prepared_bxa` (imported lazily);
       returns a ``BXAFitResult``.
 
+    Give an XSPEC expression as ``model`` or the original ``model_name``.
     ``kwargs`` are forwarded to the underlying fit function.  Chain-specific
     options are supplied via ``chain_path`` / ``chain_kwargs`` so they never
     collide with ``fit_prepared`` arguments.
@@ -93,6 +96,10 @@ def fit_spectral(
 
     output = Path(outdir).expanduser().resolve()
     fit_kwargs: dict[str, Any] = dict(kwargs)
+    if model is not None:
+        if "model_name" in fit_kwargs:
+            raise ValueError("Supply only one of model and model_name")
+        fit_kwargs["model_name"] = model
     if settings is not None:
         # An explicit per-call ``settings`` supplies defaults for the three
         # sentinel parameters, but never overrides values the caller passed.
@@ -420,12 +427,6 @@ def _fit_catalog_input(catalogs, *, prepare_outdir: Path | None):
             for warning in catalog.warnings
         ],
     )
-
-
-def _requested_fit_band(options: Mapping[str, Any]):
-    """Forward a partial or full XSPEC energy cut to spectrum preparation."""
-    limits = (options.get("emin"), options.get("emax"))
-    return None if limits == (None, None) else limits
 
 
 @xspec_session()

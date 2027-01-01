@@ -5,6 +5,8 @@
 > 改源码即时生效）。从领域模块导入公开对象，例如 `from jinwu.time import Time` 和 `from jinwu.io import read_pha`。
 > 本索引列出高频公共入口，供所有 AI 代理（Codex / Claude / Hermes）在写任何分析
 > 代码前快速定位："库里已有 X，别重复造"。
+> 日常脚本与 Notebook 推荐 `import jinwu as jw`。按任务查短名见 `docs/api.rst`，
+> 可运行示例见 `docs/quickstart.py`。包内部仍直接导入定义模块。
 >
 > 规则：
 > 1. 先查本表 + 模块 docstring + 测试，再写新代码。
@@ -32,7 +34,7 @@
 | | `select_events` / `filter_time` / `filter_energy` / `filter_region` / `merge_gti` / `trim_events_to_gti` | 事件筛选与 GTI |
 | | `extract_spectrum` / `extract_lightcurve` / `extract_image` / `accumulate_spectrum_from_events` | 从事件提取产品 |
 | | `write_curve` / `write_image` / `write_pha` | 产品写入 |
-| `jinwu.spectral.spectrum_prep` | `prepare_spectra` / `PreparedSpectrum` / `PreparedJointSpectrum` / `PreparedCatalog` | 谱准备、链接、联合 |
+| `jinwu.spectral.spectrum_prep` / `jinwu.spectral.prepared` | `prepare_spectra` / `PreparedSpectrum` / `PreparedJointSpectrum` / `PreparedCatalog` | 谱准备与数据对象、链接、联合 |
 | `jinwu.spectral.fit` | `fit_prepared` / `fit_xray_models` / `fit` / `run_xspec_chain` | XSPEC 拟合入口。`fit_prepared` 支持单谱与联合谱、逐谱统计量、共享归一化或相对交叉校准，以及显式 `model_energy_grid`；`fit_xray_models` 比较多候选。旧 `fit_spectrum`/`fit_spectrum_from_files` 已于 2026-08 移除 |
 | | `PowerLawModel` / `BrokenPowerLawModel` / `SmoothlyBrokenPowerLawModel` / `DoubleBrokenPowerLawModel` / `ExponentialModel` / `GaussianModel` / `ConstantModel` | 模型类 |
 | | `ModelRegistry` / `LightcurveFitter` / `resolve_xray_model_specs` / `calculate_model_fit_metrics` | 模型注册、拟合器、指标 |
@@ -73,7 +75,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `GBMFlareInterval` / `check_gbm_coverage` / `select_gbm_detectors` | `jinwu.fermi.gbm.pipeline` | 连续 GBM 覆盖、遮挡/SAA/GTI 判定与几何选探测器 | 2026-08-27 |
 | `fetch_gbm_continuous_products` / `extract_gbm_spectral_products` | `jinwu.fermi.gbm.pipeline` | 可恢复连续数据下载及 TTE 局部多项式 PHA/BAK 提取 | 2026-08-27 |
 | `build_gbm_response_command` / `generate_gbm_response` | `jinwu.fermi.gbm.response` | 官方 GBM 响应生成器的无 shell 安全封装 | 2026-08-27 |
-| `profile_source_amplitude` | `jinwu.spectral.upperlimit` | 与 response-aware 上限同契约的非负幅度 profile 显著性 | 2026-08-27 |
+| `profile_source_amplitude` | `jinwu.spectral.likelihood`（保留 `jinwu.spectral.upperlimit` 导入） | 与 response-aware 上限同契约的非负幅度 profile 显著性 | 2026-08-27 |
 | `FastNormFit` | `jinwu.spectral.upperlimit` | Poisson 似然比（TS）归一化快速拟合（解析任意阶导数 + Newton/Halley；`upper_limit()` 给泊松精确区上限），移植自 HEASoft burstcube | 2026-08-30 |
 | `bayesian_blocks_exposure` | `jinwu.timing.binning` | 曝光加权分箱贝叶斯块（支持 0 计数箱，返回变点箱索引），移植自 HEASoft burstcube | 2026-08-30 |
 | `iterative_bayesian_blocks` / `txx_iterbkg` | `jinwu.timing.timescale` | 迭代背景自洽贝叶斯块与 Txx；零背景时显式记录实际曝光分块，保留有符号扣背景；未能夹定峰或未收敛时只输出诊断状态 | 2026-10-17 |
@@ -148,14 +150,14 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `open_event` / `extract_lightcurve` / `extract_spectra` | `packages/jinwu-gecam/src/jinwu/gecam/backend.py` | GECAMTools 原生事件、带单位选择的光变与谱接口 | 是 |
 | `GECAMPipeline` | `packages/jinwu-gecam/src/jinwu/gecam/pipeline.py` | 事件检查、原生光变与谱提取、成品分析、报告和阶段恢复。提供完整响应时运行共享谱拟合 | 是 |
 | `SourceAnalysisPipeline` / `SourceAnalysisInput` / `SourceAnalysisConfig` / `SpectralObservation` / `LightcurveProduct` | `packages/jinwu/src/jinwu/workflows/source_analysis.py` | 按显式同源时窗编排逐历元或同历元联合谱拟合、统一 UTC 光变与可选 Gaussian 时域拟合、共同观测者系通量及恢复指纹 | 是 |
-| `prepare_ogip_spectrum` | `packages/jinwu/src/jinwu/spectral/spectrum_prep.py` | 从带显式源谱、本底、响应和统计语义的 OGIP 产品准备 Type-I 拟合输入 | 是 |
+| `prepare_ogip_spectrum` | `packages/jinwu/src/jinwu/spectral/spectrum_prep.py` | 从源谱、本底与响应准备 Type-I 拟合输入，可显式排除核实过的通道并保留原因 | 是 |
 | `prepare_gecam_spectra` / `gecam_lightcurve_products` | `packages/jinwu-gecam/src/jinwu/gecam/analysis.py` | 将 GECAM 原生 Type-II 谱与光变转换为共享分析输入 | 是 |
 | `DockerMount` / `DockerRunner` | `packages/jinwu/src/jinwu/integrations/docker.py` | 显式 Docker context、bind mount、容器环境与安全 argv 的命令预览、同步/异步执行、日志和镜像归档载入 | 是 |
 | `WXTDockerRunner` / `FXTDockerRunner` | `packages/jinwu-ep/src/jinwu/ep/docker.py` | 官方 wxtpipeline/fxtchain 容器入口，显式/调用时环境配置、只读 CALDB、独立 PFILES 与 workspace 路径映射 | 是 |
 | `module_source_path` | `packages/jinwu/src/jinwu/workflows/pipeline.py` | 从模块对象解析真实源码路径并明确失败，供流水线代码依赖指纹复用 | 是 |
 | `needs_sci` / `format_math_label` | `jinwu.reporting` / `jinwu.plotting.plotstyle` | 统一科学计数法判定与带上下误差的 mathtext 标签格式，保留原 plotstyle 导入路径 | 是 |
 | `_read_gti_table` | `packages/jinwu/src/jinwu/ogip/validation.py` | 统一 GTI START/STOP 或 TSTART/TSTOP 表解析，保留空扩展继续扫描与返回 None 的调用方差异 | 是 |
-| `_prepare_profile_context` | `packages/jinwu/src/jinwu/spectral/upperlimit.py` | 为上限与幅度 profile 入口统一 policy、区间、观测名和准备逻辑，保留各自标签与禁用原因 | 是 |
+| `_prepare_profile_context` | `packages/jinwu/src/jinwu/spectral/likelihood.py` | 为上限与幅度 profile 入口统一 policy、区间、观测名和准备逻辑，保留各自标签与禁用原因 | 是 |
 | `_draw_plot_errorbar` | `packages/jinwu/src/jinwu/plotting/plot.py` | 统一 plotfit 数据/残差面板误差棒绘制与样式回退 | 是 |
 | `_lc_to_counts` | `packages/jinwu/src/jinwu/ogip/bins.py` | 统一光变 rate→counts、有效曝光和零/NaN 曝光回退策略，供拟合、自动分箱和数据集复用 | 是 |
 | `_project_by_overlap` | `packages/jinwu/src/jinwu/timing/binning.py` | 向量化重叠投影，供源/背景拟合与自动分箱按目标箱汇总源箱计数 | 是 |
@@ -203,7 +205,7 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `LocalDockerConfig` | `packages/jinwu-ep/src/jinwu/ep/docker.py` | 用具名参数配置并复用本机 WXT/FXT 镜像、CALDB 与运行目录 | 是 |
 | `larry_input_files` | `packages/jinwu-ep/src/jinwu/ep/daily_archive.py` | 枚举选定 Larry 源的归档或输入文件，供日常阶段计算指纹 | 是 |
 | `xspec_session` | `packages/jinwu/src/jinwu/integrations/xspec/session.py` | 串行保护同一进程内的 PyXspec 拟合、回放或绘图操作 | 是 |
-| `NetLightcurve.as_lightcurve` | `packages/jinwu/src/jinwu/workflows/products.py` | 将源、缩放背景或净计数率投影到具有标准时间、曝光及绘图接口的 `LightcurveData` | 是 |
+| `NetLightcurve.as_lightcurve` | `packages/jinwu/src/jinwu/workflows/lightcurve.py` | 将源、缩放背景或净计数率投影到具有标准时间、曝光及绘图接口的 `LightcurveData` | 是 |
 | `plot_flux_points` | `packages/jinwu/src/jinwu/workflows/products.py` | 按 `FluxPoint` 的时间跨度、不对称误差及显式上限绘制同一标定的通量序列 | 是 |
 | `_checked_prepared_parameter_value` / `_set_prepared_parameter_bounds` | `packages/jinwu/src/jinwu/integrations/xspec/prepare.py` | 校验 XSPEC 初值及固定值是否在硬限内，设置显式边界后读回校验，供 MLE 模型初始化和 BXA 先验复用 | 是 |
 | `copy_fits` / `edit_fits_header` | `packages/jinwu/src/jinwu/ftools/fits_files.py` | 调用 HEASoft 复制和筛选已有 FITS，或在副本上更新头关键字并验证写出 | 是 |
@@ -371,3 +373,38 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `svom_saa` / `svom_ground_track` | `jinwu.coordination.svom` | 复用 SVOM 轨道和 SSTOMP 的 GRM、ECLAIRs 规划边界，逐仪器估计 SAA | 是 |
 | `GW.saa` / `GW.earthmap` / `saa_status` / `plot_earthmap` | `jinwu.gw.api`、`jinwu.gw.earth` | 按同一份报告查看各仪器状态、来源、地面轨迹与时间条 | 是 |
 | `saaline(path, at=None)` | `jinwu.ep.attitude`，从 `jinwu.ep` 导入 | 读取本地 EP SAA 开放参考线，东经和纬度带单位，仅供绘图 | 是 |
+| `energetics` / `EnergeticsResult.summary` | `jinwu.physics.energetics` | XSPEC、BXA 联合样本逐行传播谱形、通量与红移，保留权重和边缘分位数 | 是 |
+| `k_correction` / `eiso` / `liso` | `jinwu.physics.energetics` | 能量积分、带外占比、各向同性等效能量与峰值光度 | 是 |
+| `restframe_epeak` / `restframe_duration` / `restframe_lightcurve` | `jinwu.physics.energetics` | 静止系谱峰、时长、固定能段光变与光度 | 是 |
+| `fluence_ratio` / `photon_to_fnu` | `jinwu.physics.energetics` | 同一时窗内的能量注量比和微分光子谱到频率流量密度的转换 | 是 |
+| `source_flux_likelihood` | `jinwu.spectral.likelihood`，从 `jinwu.spectral` 导入 | 复用响应模板、计数和背景配置生成通量似然，ON/OFF 可显式边缘化 | 是 |
+| `FluxLikelihood.gaussian` / `from_net_rate` / `from_scan` / `combine` / `upper_bound` | `jinwu.statistics.stacking` | 有符号净率、已保存扫描、同通量叠加与外侧交点 | 是 |
+| `FluxRatioEvent` / `stack_flux_ratio` / `RatioStack.upper_bound` | `jinwu.statistics.stacking` | 联合扫描伽马与 X 射线通量比、散布、零辐射比例，保留逐源贡献 | 是 |
+| `LinearRelation.fit` / `loglike` / `posterior` / `LineFit.predict` | `jinwu.statistics.relations` | 双变量协方差、删失、BCES、ODR、最大似然与贝叶斯直线回归 | 是 |
+| `RelationSource.from_posterior` / `from_likelihood` / `LinearRelation.effective_samples` | `jinwu.statistics.relations` | 单源联合样本去原先验、二维似然积分与有效权重诊断 | 是 |
+| `RelationPosterior.summary` / `predict` / `predictive_check` | `jinwu.statistics.relations` | 边缘分位数、预测分布与重复观测检验 | 是 |
+| `GRB_RELATIONS` / `GRBRelation.coordinates` / `measurements` / `posterior_source` / `predict` | `jinwu.physics.relations` | 九种 GRB 关系的单位、坐标、误差变换和本征量后验接入 | 是 |
+| `partial_correlation` / `efron_petrosian` | `jinwu.statistics.correlation` | 控制红移等协变量的偏相关和已知单侧截断的秩检验 | 是 |
+| `FluxLikelihood.write` / `read` | `jinwu.statistics.stacking` | 用 ECSV 保存和恢复逐事件通量、完整似然、剖面标记和观测元数据 | 是 |
+| `Bandpass.mean_fnu` / `band_extinction` / `deredden` | `jinwu.physics.optical` | 光子响应加权测光、银河系与宿主消光、星等和流量密度修正 | 是 |
+| `beta_ox` | `jinwu.physics.optical` | 光学至 X 射线谱指数、上下界和 Jakobsson、van der Horst 暗暴判据 | 是 |
+| `lyman_break_scan` | `jinwu.physics.optical` | 用多波段通量、颜色、透过率及非探测阈值筛选高红移候选 | 是 |
+| `pulse_shape` | `jinwu.timing.morphology` | 采样光变半高处上升、衰减、FWHM 与不对称性，标识覆盖不全 | 是 |
+| `classify_spectral_evolution` | `jinwu.timing.morphology` | 由谱峰与时间、能量通量、光子通量的秩相关筛查谱演化 | 是 |
+| `afterglow_peak` / `smooth_peak_time` / `initial_lorentz_factor` | `jinwu.physics.afterglow` | 余辉转折峰时、局部协方差和薄壳减速假设下的洛伦兹因子及限值方向 | 是 |
+| `closure_relations` | `jinwu.physics.afterglow` | 联合比较绝热 ISM、风介质和快慢冷却同步辐射分支 | 是 |
+| `background_stability` | `jinwu.timing.background` | 同一源窗下对比不同背景窗口、多项式阶数和 OFF 区域的净计数与误差 | 是 |
+| `compare_runs` | `jinwu.workflows.comparison` | 只读比较阶段清单、响应指纹、状态、实际配置或结果 JSON | 是 |
+| `parameter_table` / `export_parameter_table` | `jinwu.reporting.tables` | 将拟合和限值写成 AASTeX、带单位和掩码的 ECSV 及定宽 MRT | 是 |
+| `prepare_response` / `PreparedResponse.fold` | `jinwu.spectral.folding` | 准备 RMF + ARF 或完整 RSP 的选道、曝光、积分及固定透过率，复用同一响应折叠光子谱 | 是 |
+| `ScanSpectrum` / `profile_scan` | `jinwu.spectral.scan_inputs` / `jinwu.spectral.profiles` | 用已准备的谱或计数数组联合扫描 Band、截断幂律、幂律及折断幂律，逐点拟合共享振幅和独立背景 | 是 |
+| `ProfileScan.profile` / `limits` / `limits_by` | `jinwu.spectral.profiles` | 投影似然、固定指数切片、条件区间表、多解及搜索边界诊断 | 是 |
+| `ProfileScan.to_table` / `write` / `read` | `jinwu.spectral.profiles` | 带单位保存、校验并恢复网格、统计量与输入指纹 | 是 |
+| `profile_intervals` | `jinwu.statistics.profiles` | 线性或对数插值求全部阈值区间，保留未闭合端点 | 是 |
+| `XspecAbsorption` | `jinwu.integrations.xspec.absorption` | 以明确的柱密度和红移计算每个入射能箱的固定 TBabs 或 TBabs × zTBabs 透过率 | 是 |
+| `plot_limits` / `plot_contour` | `jinwu.plotting.profiles` | 在已有或新建坐标轴绘制一维剖面与二维等高线 | 是 |
+| `jw.fit_lc` / `jw.pulse` | `jinwu.workflows.lightcurve` | 对数组、读取的光变或净光变做直接拟合或脉冲测量，时间统一为秒 | 是 |
+| `FitResult.plot` | `jinwu.timing.fit` | 从现有拟合结果直接画光变与残差，根据非正样本自动选择线性刻度 | 是 |
+| `jw.spectrum` | `jinwu.spectral.spectrum_prep` | 显式能段下读取所选 PHA 的同目录关联文件并准备谱副本 | 是 |
+| `jw.scan` / `ProfileScan.plot` | `jinwu.spectral.profiles` | 标量固定、数组扫描，自动选择一维或二维剖面图 | 是 |
+| `import jinwu as jw` | `jinwu/__init__.py`、`jinwu/api.py` | [日常函数速查](docs/api.rst)，已安装的仪器包按需访问，如 `jw.ep.observe` | 是 |

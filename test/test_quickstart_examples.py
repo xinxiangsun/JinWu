@@ -30,6 +30,8 @@ documentation stays executable.
 from __future__ import annotations
 
 from pathlib import Path
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -38,6 +40,92 @@ from jinwu.ogip.base import ChannelBand, EnergyBand, RegionArea
 from jinwu.ogip.data import ArfData, LightcurveData, PhaData
 from jinwu.ogip.datasets import netdata
 from jinwu.ogip.io import read_arf, read_lc, read_pha, readfits, write_arf, write_lc, write_pha
+
+
+def test_root_and_api_share_public_functions():
+    import jinwu as jw
+    import jinwu.api as api
+
+    assert jw.__all__ == api.__all__
+    assert set(jw.__all__) <= set(dir(jw))
+    for name in api.__all__:
+        assert getattr(jw, name) is getattr(api, name)
+
+
+def test_root_finds_separately_installed_plugins_without_loading_them(tmp_path):
+    import jinwu as jw
+
+    # A separate editable plugin with no jinwu/__init__.py or entry point.
+    plugin = tmp_path / "jinwu" / "demo"
+    plugin.mkdir(parents=True)
+    (plugin / "__init__.py").write_text("value = 42\n")
+    (plugin.parent / "broken.py").write_text("import missing_demo_dependency\n")
+    core = Path(jw.__file__).resolve().parents[1]
+    check = """
+import sys
+sys.path[:0] = sys.argv[1:]
+import jinwu as jw
+assert not {"numpy", "astropy", "matplotlib", "jinwu.demo"}.intersection(sys.modules)
+assert "demo" not in jw.__all__ and not hasattr(jw, "absent_detector")
+assert jw.demo.value == 42
+from jinwu import demo
+assert jw.demo is demo
+try:
+    jw.broken
+except ModuleNotFoundError as exc:
+    assert exc.name == "missing_demo_dependency"
+else:
+    raise AssertionError("A plugin import error was swallowed")
+"""
+    for paths in ((core, tmp_path), (tmp_path, core)):
+        subprocess.run([sys.executable, "-I", "-S", "-c", check, *paths], check=True)
+
+
+def test_short_lightcurve_calls_keep_units_and_signed_data(tmp_path):
+    from dataclasses import replace
+    import astropy.units as u
+    from matplotlib import pyplot as plt
+    import jinwu as jw
+    from jinwu.timing import LightcurveFitter
+
+    t, y = np.arange(-2., 3.), np.array([-1.2, 0., .8, 2., 3.])
+    fit = jw.fit_lc(t * 1000 * u.ms, y * u.mJy, 200 * u.uJy, model="linear")
+    original = LightcurveFitter((t, y, np.full(t.shape, .2))).fit("linear", fitter_method="trf")
+    assert fit.success
+    np.testing.assert_allclose(fit.params, original.params)
+    np.testing.assert_allclose(fit.covariance, original.covariance)
+    ax, residual = fit.plot()
+    try:
+        assert ax.get_xscale() == ax.get_yscale() == residual.get_xscale() == "linear"
+        np.testing.assert_array_equal(ax.containers[0].lines[0].get_ydata(), y)
+    finally:
+        plt.close(ax.figure)
+    assert jw.export_table(fit, tmp_path / "fit", formats="ecsv")["ecsv"].is_file()
+    assert jw.table(replace(fit, covariance=None))["minus"].mask.all()
+    unweighted = jw.fit_lc(t, y, model="linear")
+    assert unweighted.data_err is None
+    assert set(jw.table(unweighted)["status"]) == {"unit_weights"}
+    with pytest.raises(ValueError, match="failed fit"):
+        jw.table(replace(fit, success=False))
+    with pytest.raises(ValueError, match="positive"):
+        jw.fit_lc(t, y, error=0, model="linear")
+    with pytest.raises(u.UnitConversionError):
+        jw.fit_lc(t, y*u.mJy, error=1*u.s, model="linear")
+
+
+def test_short_calls_accept_loaded_and_net_curves(ogip_dir):
+    import jinwu as jw
+    from jinwu.timing import pulse_shape
+
+    src, bkg = ogip_dir / "source.lc", ogip_dir / "background.lc"
+    curve = jw.net_lc(src, bkg, alpha=.25)
+    fit = jw.fit_lc(curve, model="constant")
+    np.testing.assert_array_equal(fit.data, curve.net_rate)
+    np.testing.assert_array_equal(fit.data_err, curve.net_error)
+    loaded = jw.read_lc(src)
+    assert jw.pulse(loaded, peak_index=int(np.argmax(loaded.value))) == pulse_shape(
+        loaded.time, loaded.value, peak_index=int(np.argmax(loaded.value)),
+    )
 
 
 # ============================================================================

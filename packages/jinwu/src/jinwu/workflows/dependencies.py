@@ -26,6 +26,7 @@ _SHARED = {
     "ogip/grouping.py": ("ogip/channels.py", "ogip/binning.py"),
     "integrations/xspec/prepare.py": ("ogip/channels.py", "spectral/parameters.py"),
     "spectral/fit.py": (
+        "spectral/parameters.py",
         "reporting/spectral.py",
         "integrations/xspec/fit.py",
         "spectral/model_comparison.py",
@@ -40,7 +41,7 @@ _SHARED = {
         "plotting/plot.py",
     ),
     "integrations/heasoft_grouping.py": (
-        "ogip/grouping.py",
+        "ogip/grouping.py", "ogip/channels.py",
         "integrations/heasoft.py",
     ),
     "workflows/pipeline.py": (
@@ -50,14 +51,19 @@ _SHARED = {
     "reporting/ep.py": ("reporting/ta.py", "reporting/timing.py", "time.py"),
     "reporting/timing.py": ("reporting/values.py",),
     "reporting/ta.py": ("reporting/spectral.py", "photometry.py"),
-    "reporting/spectral.py": ("reporting/xspec.py", "spectral/model_comparison.py", "spectral/parameters.py"),
+    "reporting/spectral.py": ("reporting/values.py", "spectral/model_comparison.py", "spectral/parameters.py"),
     "reporting/xspec.py": ("reporting/values.py", "spectral/parameters.py"),
     "integrations/xspec/results.py": ("spectral/parameters.py", "reporting/xspec.py", "statistics/model_comparison.py"),
     "integrations/xspec/predictive.py": ("spectral/predictive.py", "integrations/xspec/results.py"),
-    "spectral/predictive.py": ("statistics/count_profile.py", "statistics/model_comparison.py"),
+    "spectral/predictive.py": ("statistics/_counts.py",),
     "plotting/predictive.py": ("plotting/plotstyle.py",),
     "integrations/xspec/products.py": ("utils/provenance.py", "integrations/xspec/session.py"),
-    "workflows/products.py": ("utils/provenance.py",),
+    "workflows/products.py": ("utils/provenance.py", "workflows/lightcurve.py"),
+    "workflows/lightcurve.py": (
+        "ogip/lightcurve.py", "plotting/plotstyle.py", "timing/fit.py", "timing/morphology.py",
+    ),
+    "timing/morphology.py": ("utils/_units.py",),
+    "reporting/tables.py": ("timing/fit.py", "timing/temporal_fit.py", "reporting/values.py", "utils/provenance.py"),
     "workflows/flux.py": (
         "utils/provenance.py",
         "spectral/parameters.py",
@@ -67,12 +73,15 @@ _SHARED = {
         "ogip/bins.py",
     ),
     "workflows/source_analysis.py": (
-        "utils/provenance.py", "workflows/joint_gti.py",
+        "utils/provenance.py", "workflows/joint_gti.py", "spectral/prepared.py",
     ),
     "workflows/joint_gti.py": ("gti.py", "io/gti.py", "spectral/parameters.py"),
     "io/gti.py": ("io/fits.py", "time.py"),
+    "spectral/prepared.py": ("ogip/channels.py", "utils/_units.py"),
     "spectral/spectrum_prep.py": (
+        "spectral/prepared.py",
         "spectral/parameters.py",
+        "utils/_units.py",
         "io/__init__.py",
         "ogip/grouping.py",
         "ogip/validation.py",
@@ -96,11 +105,30 @@ _SHARED = {
     ),
     "spectral/upperlimit.py": (
         "spectral/chain_limits.py", "spectral/count_models.py", "spectral/limit_results.py",
-        "spectral/parameters.py", "spectral/sensitivity.py", "statistics/count_profile.py",
-        "settings.py",
+        "spectral/likelihood.py", "spectral/sensitivity.py", "statistics/count_profile.py",
     ),
-    "spectral/count_models.py": ("io/__init__.py", "integrations/xspec/session.py"),
-    "spectral/chain_limits.py": ("integrations/xspec/fit.py",),
+    "spectral/likelihood.py": (
+        "spectral/count_data.py", "spectral/count_models.py", "spectral/limit_results.py",
+        "spectral/parameters.py",
+        "statistics/stacking.py", "statistics/model_comparison.py", "instruments/config.py",
+    ),
+    "spectral/count_data.py": (
+        "spectral/prepared.py", "statistics/count_profile.py", "utils/provenance.py",
+    ),
+    "spectral/profiles.py": (
+        "spectral/scan_inputs.py", "spectral/shapes.py", "statistics/profiles.py",
+        "plotting/profiles.py",
+    ),
+    "spectral/shapes.py": ("utils/_units.py",),
+    "spectral/scan_inputs.py": ("spectral/folding.py", "spectral/count_data.py"),
+    "plotting/profiles.py": ("plotting/plotstyle.py",),
+    "integrations/xspec/absorption.py": ("integrations/xspec/session.py", "utils/_units.py"),
+    "spectral/count_models.py": ("spectral/folding.py", "integrations/xspec/session.py"),
+    "spectral/folding.py": (
+        "io/__init__.py", "ogip/channels.py", "spectral/parameters.py", "spectral/prepared.py",
+        "utils/_units.py",
+    ),
+    "spectral/chain_limits.py": ("spectral/_posterior.py", "integrations/xspec/fit.py"),
     "spectral/limit_results.py": (
         "reporting/spectral.py", "statistics/count_profile.py", "utils/provenance.py",
         "plotting/plotstyle.py",
@@ -109,7 +137,10 @@ _SHARED = {
         "spectral/count_models.py", "spectral/limit_results.py", "statistics/count_profile.py",
         "settings.py",
     ),
-    "statistics/count_profile.py": ("statistics/upperlimit.py",),
+    "statistics/stacking.py": ("statistics/profiles.py", "statistics/upperlimit.py", "utils/provenance.py"),
+    "statistics/count_profile.py": ("statistics/upperlimit.py", "statistics/_counts.py"),
+    "statistics/model_comparison.py": ("statistics/_counts.py",),
+    "timing/_lag_counts.py": ("statistics/_counts.py",),
     "timing/binning.py": (
         "ogip/bins.py", "ogip/data.py", "ogip/lightcurve.py", "ogip/rebin.py",
         "ogip/xselect.py", "timing/blocks.py",

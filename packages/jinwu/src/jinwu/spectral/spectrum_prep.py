@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import replace
 from numbers import Integral
 from pathlib import Path
 import shutil
 from tempfile import TemporaryDirectory, mkdtemp
-from typing import Literal, Mapping
+from typing import Literal, Mapping, Sequence
 
 from jinwu.instruments.config import InstrumentConfig, _instrument_class, instrument
 from jinwu.instruments import Catalog, Manifest, SpectrumBundle
@@ -16,114 +16,16 @@ from jinwu.ogip.channels import CHANNEL_RULES, ChannelRule, channel_mask_for_ban
 from jinwu.settings import SpectrumConfig
 from jinwu.spectral.parameters import _prepared_spectrum_key, _validate_energy_band
 
+from .prepared import PreparedCatalog, PreparedJointSpectrum, PreparedSpectrum
+
 __all__ = [
     "PreparedSpectrum",
     "PreparedJointSpectrum",
     "PreparedCatalog",
     "prepare_spectra",
     "prepare_ogip_spectrum",
+    "spectrum",
 ]
-
-
-@dataclass(slots=True)
-class PreparedSpectrum:
-    """Prepared PHA and ancillary paths.
-
-    The historical ``rmf`` field is the XSPEC response-binding path. ``rsp``
-    also identifies that path when the response includes effective area.
-    """
-
-    instrument: str
-    obsid: str | None
-    module: str | None
-    detector: str | None
-    source_id: str | None
-    source_pha: Path | None
-    grouped_pha: Path | None
-    background_pha: Path | None
-    arf: Path | None
-    rmf: Path | None
-    group_min: int
-    energy_range_keV: tuple[float, float]
-    diagnostics: list[str] = field(default_factory=list)
-    status: str = "ready"
-    spectrum_key: str | None = None
-    rsp: Path | None = field(default=None, kw_only=True)
-    group_channel_range: tuple[int, int] | None = field(default=None, kw_only=True)
-    channel_rule: ChannelRule | None = field(default=None, kw_only=True)
-    group_target_bins: tuple[int, int] | None = field(default=None, kw_only=True)
-    grouped_bins: int | None = field(default=None, kw_only=True)
-    manual_channel_range: tuple[int, int] | None = field(default=None, kw_only=True)
-
-    @property
-    def ready(self) -> bool:
-        """读取准备状态标记 / Test whether the stored status is ready.
-
-        不重新校验文件；True 仅表示 status == 'ready'。
-        Does not revalidate files; True only means status == 'ready'.
-        """
-        return self.status == "ready"
-
-    def __repr__(self) -> str:
-        """显示单谱身份与状态 / Summarize spectrum identity, path and status."""
-        scope = self.module or self.detector
-        source_text = f", source_id={self.source_id!r}" if self.source_id else ""
-        return (
-            f"PreparedSpectrum(instrument={self.instrument!r}, obsid={self.obsid!r}, "
-            f"scope={scope!r}{source_text}, grouped_pha={self.grouped_pha!s}, "
-            f"status={self.status!r})"
-        )
-
-
-@dataclass(slots=True)
-class PreparedJointSpectrum:
-    spectra: tuple[PreparedSpectrum, ...]
-    obsid: str
-    modules: tuple[str, ...]
-    diagnostics: list[str] = field(default_factory=list)
-    status: str = "ready"
-
-    @property
-    def ready(self) -> bool:
-        """读取联合谱状态 / Test the stored joint-spectrum readiness flag.
-
-        不递归检查成员状态或磁盘文件。
-        Does not recursively check member statuses or files on disk.
-        """
-        return self.status == "ready"
-
-    def __repr__(self) -> str:
-        """显示联合谱观测与模块 / Summarize joint observation, modules and status."""
-        return (
-            f"PreparedJointSpectrum(obsid={self.obsid!r}, modules={self.modules!r}, "
-            f"status={self.status!r})"
-        )
-
-
-@dataclass(slots=True)
-class PreparedCatalog:
-    root: Path
-    spectra: list[PreparedSpectrum] = field(default_factory=list)
-    joint_spectra: list[PreparedJointSpectrum] = field(default_factory=list)
-    warnings: list[str] = field(default_factory=list)
-    diagnostics: list[str] = field(default_factory=list)
-    status: str = "ready"
-
-    @property
-    def ready(self) -> bool:
-        """读取目录总体状态 / Test the stored catalog readiness flag.
-
-        仅比较 status 字段，不重跑分组或校验。
-        Compare status only; do not rerun grouping or validation.
-        """
-        return self.status == "ready"
-
-    def __repr__(self) -> str:
-        """显示目录、谱数量与状态 / Summarize root, spectrum counts and status."""
-        return (
-            f"PreparedCatalog(root={str(self.root)!r}, spectra={len(self.spectra)}, "
-            f"joint_spectra={len(self.joint_spectra)}, status={self.status!r})"
-        )
 
 
 def _scan_root(data: Catalog | Manifest) -> Path:
@@ -686,25 +588,119 @@ def _ogip_type1(path: Path, row: int | None):
         return fits.HDUList(copies)
 
 
+def _exclude_channels(spectra, requested):
+    """Require exact detector labels and preserve native bad-channel evidence."""
+    import numpy as np
+    from jinwu.ogip.channels import _quality, _set_quality
+
+    channels = spectra[0]["SPECTRUM"].data["CHANNEL"]
+    labels = list(requested)
+    if any(not isinstance(i, Integral) or isinstance(i, bool) for i in labels):
+        raise ValueError("exclude_channels requires integer CHANNEL labels")
+    if len(set(labels)) != len(labels) or not np.all(np.isin(labels, channels)):
+        raise ValueError("Excluded CHANNEL labels must be unique and present in the PHA")
+    mask = np.isin(channels, labels)
+    source = spectra[0]["SPECTRUM"]
+    if "GROUPING" in source.columns.names:
+        continued = source.data["GROUPING"][1:] == -1
+        if np.any(continued & (mask[1:] != mask[:-1])):
+            raise ValueError("Exclude whole PHA groups or prepare an ungrouped spectrum")
+    notes = []
+    for i in labels:
+        reason = requested[i] if isinstance(requested, Mapping) else "explicit selection"
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("Provide a nonempty exclusion reason for each CHANNEL")
+        notes.append(f"Excluded CHANNEL {i} ({' '.join(reason.split())})")
+    already_bad = mask.copy()
+    good = ~mask
+    for hdus in spectra:
+        quality = _quality(hdus["SPECTRUM"])
+        already_bad &= quality > 0
+        good &= quality == 0
+        quality[mask & (quality == 0)] = 5
+        hdu = _set_quality(hdus, quality)
+        for note in notes:
+            hdu.header.add_history("JinWu " + note.encode("ascii", "backslashreplace").decode())
+    if not good.any():
+        raise ValueError("No good channels remain after exclusions")
+    return channels[already_bad], notes
+
+
+def spectrum(
+    source: str | Path, *, band, outdir: str | Path,
+    response: str | Path | None = None, background: str | Path | None = None,
+    arf: str | Path | None = None, instrument: str | None = None, **options,
+) -> PreparedSpectrum:
+    """Prepare a PHA for fitting or scanning, following its local OGIP links.
+
+    Supply an energy band in keV or as an energy Quantity and a new or empty
+    directory. Explicit paths take precedence over RESPFILE, BACKFILE and
+    ANCRFILE. Only files beside the source PHA are followed automatically.
+    Pass other options (e.g. source_row, background_row, channel_rule)
+    as in prepare_ogip_spectrum. No fitting or regrouping is done.
+    """
+    import astropy.units as u
+    from jinwu.utils._units import _values
+
+    return prepare_ogip_spectrum(
+        source, outdir=outdir, energy_range=_values(band, u.keV, "band") * u.keV,
+        response=response, background=background, arf=arf, instrument=instrument,
+        use_header=True, **options,
+    )
+
+
+def _local_links(source, header, *, response, background, arf):
+    """Use exact local links from the selected spectrum, never directory guesses."""
+    notes = []
+
+    def companion(path, keyword, argument):
+        value = str(header.get(keyword) or "").strip()
+        if path is not None or not value or value.upper() == "NONE":
+            return path
+        name = Path(value)
+        if name.parent == Path(".") and name.name not in ("", ".."):
+            local = (source.parent / name).resolve()
+            if local.parent == source.parent and local.is_file():
+                notes.append(f"{keyword} from source spectrum: {local.name}")
+                return local
+        raise ValueError(
+            f"{source.name}: {keyword}={value!r} is not a local companion file. "
+            f"Supply {argument}= explicitly"
+        )
+
+    return (companion(response, "RESPFILE", "response"),
+            companion(background, "BACKFILE", "background"),
+            companion(arf, "ANCRFILE", "arf"), notes)
+
+
 def prepare_ogip_spectrum(
-    source: str | Path, *, outdir: str | Path, instrument: str,
-    response: str | Path, energy_range, background: str | Path | None = None,
+    source: str | Path, *, outdir: str | Path, instrument: str | None,
+    response: str | Path | None, energy_range, background: str | Path | None = None,
     arf: str | Path | None = None, source_row: int | None = None,
     background_row: int | None = None, source_poisson: bool | None = None,
     background_poisson: bool | None = None, obsid: str | None = None,
     detector: str | None = None, source_id: str | None = None,
     spectrum_key: str | None = None,
     channel_rule: ChannelRule | None = None,
+    exclude_channels: Sequence[int] | Mapping[int, str] = (),
+    use_header: bool = False,
 ) -> PreparedSpectrum:
     """Prepare existing OGIP products, including one explicitly selected type-II row.
 
     ``energy_range`` is a two-element Quantity convertible to keV. ``source_row``
     and ``background_row`` are 1-based for type-II files and None for type-I.
     Explicit response/background/ARF paths override header associations.
+    Optionally pass detector CHANNEL labels or a label-to-reason mapping in
+    exclude_channels. Only whole groups may be excluded. The copies mark
+    newly excluded good channels with QUALITY=5 and record HISTORY. A PHA
+    energy-edge mismatch is tolerated only for explicitly excluded labels
+    already flagged bad by all inputs, or the existing bad zero-width bins.
     Supply either a single RSP with effective area, or an RMF with an optional
     separate ARF. Select a single response from a time-dependent RSP before fitting.
     An existing background association may not silently be discarded: supply its
-    file explicitly. No regrouping, fitting, or count correction is performed.
+    file explicitly or opt into local file associations with use_header=True.
+    In that mode, omitted paths and instrument metadata come from the selected
+    spectrum. No regrouping, fitting, or count correction is performed.
     Original counts, errors, exposure, channel numbers and grouping are retained;
     type-II vectors are written as type-I doubles (the generic PHA writer uses
     single precision). ``outdir`` must be new or empty. Source and background
@@ -727,19 +723,37 @@ def prepare_ogip_spectrum(
     if band.shape != (2,) or not np.all(np.isfinite(band)) or not 0 < band[0] < band[1]:
         raise ValueError("energy_range must contain positive increasing limits")
     source = Path(source).expanduser().resolve(strict=True)
+    output = Path(outdir).expanduser().resolve()
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Use a new or empty prepared directory: {output}")
+    spectra = [_ogip_type1(source, source_row)]
+    header = spectra[0]["SPECTRUM"].header
+    links = []
+    if use_header:
+        response, background, arf, links = _local_links(
+            source, header, response=response, background=background, arf=arf,
+        )
+        if instrument is None:
+            instrument = str(header.get("INSTRUME") or "").strip()
+        if obsid is None:
+            obsid = str(header.get("OBS_ID") or "").strip() or None
+        if detector is None:
+            detector = str(header.get("DETNAM") or "").strip() or None
+    if response is None:
+        raise ValueError(f"{source.name}: missing response. Supply response= explicitly")
+    if not instrument or not instrument.strip():
+        raise ValueError(f"{source.name}: missing instrument. Supply instrument= explicitly")
     response = Path(response).expanduser().resolve(strict=True)
     background = Path(background).expanduser().resolve(strict=True) if background is not None else None
     arf = Path(arf).expanduser().resolve(strict=True) if arf is not None else None
     response_kind = _fit_response_kind(response, has_arf=arf is not None)
     if background is None and (background_row is not None or background_poisson is not None):
         raise ValueError("Background metadata requires a background file")
-    output = Path(outdir).expanduser().resolve()
-    if output.exists() and any(output.iterdir()):
-        raise FileExistsError(f"Use a new or empty prepared directory: {output}")
-    spectra = [_ogip_type1(source, source_row)]
     if background is not None:
+        if use_header and background.samefile(source) and source_row == background_row:
+            raise ValueError("The source spectrum cannot be its own background. Check BACKFILE or background=")
         spectra.append(_ogip_type1(background, background_row))
-    association = str(spectra[0]["SPECTRUM"].header.get("BACKFILE", "")).strip().lower()
+    association = str(header.get("BACKFILE", "")).strip().lower()
     if background is None and association not in {"", "none"}:
         raise ValueError("Supply the associated background file explicitly")
     for hdus, poisson in zip(spectra, (source_poisson, background_poisson)):
@@ -769,6 +783,9 @@ def prepare_ogip_spectrum(
                 raise ValueError("Invalid STAT_ERR")
     if len(spectra) == 2 and not np.array_equal(spectra[0]["SPECTRUM"].data["CHANNEL"], spectra[1]["SPECTRUM"].data["CHANNEL"]):
         raise ValueError("Source/background channels do not match")
+    already_bad, notes = (), []
+    if len(exclude_channels):
+        already_bad, notes = _exclude_channels(spectra, exclude_channels)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix=".ogip-", dir=output.parent) as temporary:
         staging = Path(temporary)
@@ -799,6 +816,8 @@ def prepare_ogip_spectrum(
                 or np.any(rmf.e_min < 0) or np.any(rmf.e_max < rmf.e_min)):
             raise ValueError("Invalid response EBOUNDS energy limits")
         ignored = pha.channels[pha.quality > 0] if pha.quality is not None else ()
+        if len(exclude_channels):
+            ignored = np.setdiff1d(ignored, list(exclude_channels))
         inputs = (pha, read_pha(staging / "background.pha")) if background is not None else (pha,)
         for spectrum in inputs:
             if spectrum.det_chans != rmf.det_chans:
@@ -809,6 +828,9 @@ def prepare_ogip_spectrum(
             indices = channels - rmf.channel[0]
             # GECAM pads excluded overflow channels with zero-width PHA bins.
             compare = ~((lower == upper) & np.isin(channels, ignored))
+            # Some already-bad overflow channels have finite placeholder
+            # bounds in the PHA. Never waive a mismatch on a usable channel.
+            compare &= ~np.isin(channels, already_bad)
             if (np.any(indices < 0) or np.any(indices >= len(rmf.channel)) or np.any(np.diff(channels) <= 0)
                     or not np.all(np.isin(spectrum.channels, channels))
                     or not np.allclose(lower[compare], rmf.e_min[indices[compare]], rtol=1e-6, atol=1e-8)
@@ -821,7 +843,8 @@ def prepare_ogip_spectrum(
         background_pha=output / "background.pha" if background is not None else None,
         arf=output / "effective_area.arf" if arf is not None else None,
         rmf=output / "response.rsp", group_min=0, energy_range_keV=tuple(map(float, band)),
-        diagnostics=["Existing grouping preserved; no regrouping", f"Selected source row: {source_row}; background row: {background_row}"],
+        diagnostics=["Existing grouping preserved; no regrouping",
+                     f"Selected source row: {source_row}; background row: {background_row}", *links, *notes],
         spectrum_key=spectrum_key, channel_rule=channel_rule,
         rsp=output / "response.rsp" if response_kind == "rsp" else None,
     )

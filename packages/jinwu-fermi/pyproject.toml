@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=64"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -7,7 +7,7 @@ name = "jinwu-fermi"
 version = "0.6.0"
 description = "Fermi/GBM instrument support for the jinwu analysis toolkit."
 readme = "README.md"
-license = { text = "GPL-3.0-or-later" }
+license = "GPL-3.0-or-later"
 authors = [
     { name = "Xinxiang Sun", email = "sunxx@nao.cas.cn" }
 ]
@@ -22,7 +22,6 @@ dependencies = [
 keywords = ["astrophysics", "transient", "fermi", "gbm", "jinwu"]
 
 classifiers = [
-    "License :: OSI Approved :: GNU General Public License v3 or later (GPLv3+)",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3 :: Only",
     "Programming Language :: Python :: 3.12",

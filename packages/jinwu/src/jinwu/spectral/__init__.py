@@ -1,16 +1,26 @@
 """Prepare and fit spectra and resolve Galactic absorption."""
 
-from importlib import import_module
+from jinwu._exports import _lazy_exports
 
 _EXPORTS = {
     "fit_prepared": "fit",
     "fit_spectral": "fit",
+    "source_flux_likelihood": "likelihood",
+    "profile_scan": "profiles",
+    "ProfileScan": "profiles",
+    "ScanSpectrum": "scan_inputs",
+    "profile_source_amplitude": "likelihood",
+    "UpperLimitObservation": "prepared",
+    "CountTemplateModel": "count_models",
+    "prepare_response": "folding",
+    "PreparedResponse": "folding",
+    "CallablePhotonModelPredictor": "count_models",
     "posterior_predictive_counts": "predictive",
     "fit_xray_models": "fit",
     "run_xspec_chain": "fit",
-    "PreparedCatalog": "spectrum_prep",
-    "PreparedJointSpectrum": "spectrum_prep",
-    "PreparedSpectrum": "spectrum_prep",
+    "PreparedCatalog": "prepared",
+    "PreparedJointSpectrum": "prepared",
+    "PreparedSpectrum": "prepared",
     "prepare_ogip_spectrum": "spectrum_prep",
     "prepare_spectra": "spectrum_prep",
     "GalacticAbsorptionResult": "galactic",
@@ -24,17 +34,4 @@ _EXPORTS = {
 }
 
 __all__ = list(_EXPORTS)
-
-
-def __getattr__(name: str):
-    module_name = _EXPORTS.get(name)
-    if module_name is None:
-        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
-    module = import_module(f".{module_name}", __name__)
-    value = module if name == module_name else getattr(module, name)
-    globals()[name] = value
-    return value
-
-
-def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+__getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)

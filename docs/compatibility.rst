@@ -1,6 +1,36 @@
 版本兼容与迁移
 ==============
 
+旧脚本可以继续使用
+------------------
+
+直接使用 ``import jinwu as jw``。旧写法 ``import jinwu.api as jw``
+调用同一批函数。仪器仍从各自的子包提供，原有导入路径和安装选项不变。
+下表列出常见的对应关系，完整速查见 :ref:`daily-api`。
+
+.. list-table::
+   :header-rows: 1
+   :widths: 40 60
+
+   * - 原调用
+     - 日常写法
+   * - ``LightcurveFitter((t, y, dy)).fit(name, fitter_method="trf")``
+     - ``jw.fit_lc(t, y, dy, model=name)``。复现原有 LM 拟合加 ``method="lm"``。
+   * - ``fitter.plot_fit(fit)``
+     - ``fit.plot()``。需原有双对数坐标、通量标签和参数框时保留原调用。
+   * - ``prepare_ogip_spectrum(...)``
+     - ``jw.spectrum(path, band=(lo, hi), outdir=folder)`` 读取同目录配套文件名。原入口默认要求显式给出路径。
+   * - ``fit_spectral(spec, model_name=name, outdir=folder)``
+     - ``jw.fit_spectrum(spec, model=name, outdir=folder)``
+   * - ``profile_scan(spec, grid=axes, fixed=constants)``
+     - ``jw.scan(spec, **axes, **constants)``。递增数组作为扫描轴，标量作为常数。
+   * - ``initial_lorentz_factor``、``closure_relations``
+     - ``jw.gamma0``、``jw.closure``
+   * - ``classify_spectral_evolution``、``background_stability``
+     - ``jw.spectral_trend``、``jw.check_background``
+   * - ``parameter_table``、``export_parameter_table``
+     - ``jw.table``、``jw.export_table``
+
 规范导入路径
 ------------
 
