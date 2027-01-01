@@ -32,8 +32,8 @@ _EXPORTS = {
 }
 __all__ = [
     "ExternalRunArtifacts", "collect_xselect_artifacts",
-    "build_artifact_index", "collect_runtime_environment", *_EXPORTS,
-]
+    "build_artifact_index", "collect_runtime_environment",
+] + list(_EXPORTS)
 __getattr__, __dir__ = _lazy_exports(globals(), _EXPORTS)
 
 

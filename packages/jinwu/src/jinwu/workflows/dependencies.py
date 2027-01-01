@@ -60,7 +60,7 @@ _SHARED = {
     "integrations/xspec/products.py": ("utils/provenance.py", "integrations/xspec/session.py"),
     "workflows/products.py": ("utils/provenance.py", "workflows/lightcurve.py"),
     "workflows/lightcurve.py": (
-        "ogip/lightcurve.py", "plotting/plotstyle.py", "timing/fit.py", "timing/morphology.py",
+        "io/fits.py", "ogip/lightcurve.py", "plotting/plotstyle.py", "timing/fit.py", "timing/morphology.py",
     ),
     "timing/morphology.py": ("utils/_units.py",),
     "reporting/tables.py": ("timing/fit.py", "timing/temporal_fit.py", "reporting/values.py", "utils/provenance.py"),

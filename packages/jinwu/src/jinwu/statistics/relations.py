@@ -33,6 +33,13 @@ def _axis(nodes, name):
     return x, np.log((dx[:-1] + dx[1:]) / 2)
 
 
+def _log_values(values):
+    """Distinguish missing density values from explicit zero support (-inf)."""
+    if np.ma.is_masked(values):
+        raise ValueError("Missing values in log prior or log likelihood")
+    return np.asarray(values, dtype=float)
+
+
 def _log_normal(residual, variance):
     return -0.5 * (np.log(2 * np.pi * variance) + residual**2 / variance)
 
@@ -77,7 +84,7 @@ class RelationSource:
             raise ValueError("Expected aligned nonnegative posterior weights with positive sum")
         keep = w > 0
         lp = log_prior(x, y) if callable(log_prior) else log_prior
-        lp = np.broadcast_to(np.asarray(lp, dtype=float), x.shape)[keep]
+        lp = np.broadcast_to(_log_values(lp), x.shape)[keep]
         if not np.all(np.isfinite(lp)):
             raise ValueError("The interim log_prior must be finite on positive-weight samples")
         return cls(x[keep], y[keep], np.log(w[keep]) - np.log(w.sum()) - lp, "posterior")
@@ -92,7 +99,7 @@ class RelationSource:
         x, log_dx = _axis(x, "x")
         y, log_dy = _axis(y, "y")
         xx, yy = np.meshgrid(x, y, indexing="ij")
-        ll = np.asarray(loglike(xx, yy) if callable(loglike) else loglike, dtype=float)
+        ll = _log_values(loglike(xx, yy) if callable(loglike) else loglike)
         if ll.shape != xx.shape or not np.isfinite(ll.max()):
             raise ValueError("Invalid log likelihood grid or no finite support")
         log_w = ll + log_dx[:, None] + log_dy
@@ -117,6 +124,8 @@ class LineFit:
 
 
 def _censor_flags(labels, n):
+    if np.ma.is_masked(labels):
+        raise ValueError("Missing censoring flags")
     labels = np.broadcast_to(labels, (n,))
     if not np.isin(labels, ["detected", "upper", "lower"]).all():
         raise ValueError("Use detected, upper or lower for each censoring flag")
@@ -353,7 +362,7 @@ class LinearRelation:
             [(intercept, "intercept"), (slope, "slope"), (scatter, "scatter")]])
         a, b, s = np.meshgrid(*axes, indexing="ij", sparse=True)
         ll = self.loglike(a, b, s)
-        lp = 0. if log_prior is None else np.broadcast_to(log_prior(a, b, s), ll.shape)
+        lp = 0. if log_prior is None else np.broadcast_to(_log_values(log_prior(a, b, s)), ll.shape)
         log_volume = sum(np.meshgrid(*log_widths, indexing="ij", sparse=True))
         log_w = ll + lp + log_volume
         if not np.isfinite(log_w.max()):

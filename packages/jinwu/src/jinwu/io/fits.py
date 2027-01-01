@@ -78,7 +78,23 @@ def _reject_existing_file(path: Path, overwrite: bool) -> None:
 
 
 _MJDREF_KEYS = ("MJDREF", "MJDREFI", "MJDREFF")
-_TIMEZERO_KEYS = ("TIMEZERO", "TIMEZERI", "TIMEZERF")
+_TIMEZERO_KEYS = ("TIMEOFFS", "TIMEZERO", "TIMEZERI", "TIMEZERF")
+
+
+def _time_unit(value):
+    # WXTDAS STDGTI files use the legacy "sec" spelling in TUNITn.
+    return u.s if str(value).strip().lower() == "sec" else u.Unit(value)
+
+
+def _time_offset_seconds(header):
+    """Read the inherited FITS offset, keeping the two parts for TimeDelta."""
+    if "TIMEOFFS" in header:
+        zero = (header["TIMEOFFS"], 0)
+    elif "TIMEZERI" in header or "TIMEZERF" in header:
+        zero = (header.get("TIMEZERI", 0), header.get("TIMEZERF", 0))
+    else:
+        zero = (header.get("TIMEZERO", 0), 0)
+    return _time_unit(header.get("TIMEUNIT", "s")).to(u.s, np.asarray(zero, dtype=float))
 
 
 def inherit_time_header(parent: fits.Header, extension: fits.Header) -> fits.Header:

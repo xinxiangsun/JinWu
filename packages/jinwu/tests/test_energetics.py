@@ -13,6 +13,16 @@ from jinwu.physics.energetics import (
 from jinwu.spectral import BXAFitResult
 
 
+def test_masked_posterior_and_upper_limit_flags_are_not_measurements():
+    samples = np.ma.array([[1., 2e-6], [1., 2e-5]], mask=[[0, 0], [0, 1]])
+    with pytest.raises(ValueError, match="Missing.*fluence"):
+        energetics({"paramnames": ["photon_index", "fluence"], "samples": samples},
+                   redshift=2, observer_band=(10., 1000.))
+    with pytest.raises(ValueError, match="upper_limit"):
+        restframe_lightcurve([1., 2.], [1., 2.], 1., (1., 4.), (2., 8.),
+                             photon_index=2., upper_limit=np.ma.array([True, False], mask=[0, 1]))
+
+
 def test_energy_integral_log_limit_and_partial_overlap():
     # At Gamma=2 the energy per log interval is constant. The shifted
     # target is 1–4 keV, half of which lies outside the 2–8 keV band.

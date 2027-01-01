@@ -55,6 +55,18 @@ def test_paired_posterior_prior_removal_and_likelihood_quadrature():
     assert grid.loglike(.4, .5, .2) == pytest.approx(direct.loglike(.4, .5, .2), abs=1e-10)
 
 
+def test_missing_values_cannot_give_a_source_extra_weight():
+    prior = np.ma.array([0., -600.], mask=[False, True])
+    grid = np.ma.array([[0., 0.], [0., 600.]], mask=[[0, 0], [0, 1]])
+    with pytest.raises(ValueError, match="Missing"):
+        RelationSource.from_posterior([1, 2], [1, 2], log_prior=prior)
+    with pytest.raises(ValueError, match="Missing"):
+        RelationSource.from_likelihood([1, 2], [1, 2], grid)
+    with pytest.raises(ValueError, match="censor"):
+        LinearRelation([1, 2], [1, 2], censor=np.ma.array(["upper", "detected"], mask=[0, 1]))
+    assert len(RelationSource.from_likelihood([1, 2], [1, 2], grid.filled(-np.inf)).x) == 3
+
+
 def test_mle_bces_odr_and_posterior_predictive():
     x = np.linspace(-2, 2, 60)
     y = .2 + .7*x + np.random.default_rng(42).normal(size=x.size)*.3

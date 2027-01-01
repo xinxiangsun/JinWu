@@ -180,9 +180,9 @@ def normalize_docstrings(app, what, name, obj, options, lines):
         line = line.replace('(n_chan,)', '(``n_chan``,)')
         # RST requires boundaries around literals, including CJK punctuation.
         line = re.sub(r'``[^`]+``', lambda m:
-                      (' ' if m.start() and not line[m.start() - 1].isspace() else '')
+                      (' ' if m.start() and not m.string[m.start() - 1].isspace() else '')
                       + m.group()
-                      + (' ' if m.end() < len(line) and not line[m.end()].isspace() else ''), line)
+                      + (' ' if m.end() < len(m.string) and not m.string[m.end()].isspace() else ''), line)
         parts = re.split(r'(``[^`]+``|\*\*[^*]+\*\*|:\w+:`[^`]+`)', line)
         for j in range(0, len(parts), 2):
             parts[j] = re.sub(r'(?<!\\)\*', r'\\*', parts[j])

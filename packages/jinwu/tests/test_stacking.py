@@ -43,7 +43,7 @@ def test_lognormal_marginalization_and_upper_crossing():
     result = stack_flux_ratio([FluxRatioEvent("evt", curve, 1., x_sigma_dex=.1)],
                               [0., 1., 2., 5.], scatter_dex=.2)
     for i, r in enumerate(result.ratio[1:], 1):
-        def integrand(z):
+        def integrand(z, r=r):
             flux = r*10**(np.hypot(.1, .2)*z)
             return norm.pdf(z)*np.exp(-.5*((flux-2.)/.3)**2)
         ref = quad(integrand, -10, 10, epsabs=1e-12)[0]

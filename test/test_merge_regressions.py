@@ -1128,7 +1128,6 @@ def test_domain_exports_resolve_to_defining_modules():
     from jinwu.instruments.ep_reports import render_observation_summary
     from jinwu.integrations.xspec.fit import fit_prepared
     from jinwu.ogip.data import PhaData
-    from jinwu.ogip.io import read_pha
     from jinwu.spectral.bxa_fit import fit_prepared_bxa
     from jinwu.spectral.spectrum_prep import PreparedSpectrum
     from jinwu.spectral.upperlimit import UpperLimitObservation, source_flux_likelihood

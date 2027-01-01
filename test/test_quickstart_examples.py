@@ -128,6 +128,39 @@ def test_short_calls_accept_loaded_and_net_curves(ogip_dir):
     )
 
 
+def test_net_lc_uses_individual_bin_widths_and_clock(tmp_path):
+    from astropy.io import fits
+    from astropy.table import Table
+    import jinwu as jw
+
+    def write(name, counts, scale=1):
+        table = Table(dict(TIME=np.array([0., 1., 3.]) * scale, COUNTS=counts,
+                           TIMEDEL=np.array([1., 2., 4.]) * scale, FRACEXP=[1., .5, 1.]))
+        hdu = fits.BinTableHDU(table)
+        hdu.header.update(TIMEUNIT="ms" if scale == 1000 else "s", TIMEPIXR=0.,
+                          TIMEZERO=10. * scale, TIMESYS="TT", MJDREF=58000.)
+        path = tmp_path / name
+        hdu.writeto(path)
+        return path
+
+    src = write("on.lc", [10, 10, 40], scale=1000)
+    bkg = write("off.lc", [2, 2, 8])
+    curve = jw.net_lc(src, bkg, alpha=.5)
+    assert curve.timezero == 10.
+    np.testing.assert_allclose(curve.time, [.5, 2., 5.])
+    np.testing.assert_allclose(curve.net_rate, [9., 9., 9.])
+    np.testing.assert_allclose(curve.net_error, np.sqrt([10.5, 10.5, 42.]) / [1., 1., 4.])
+    with fits.open(bkg, mode="update") as hdus:
+        hdus[1].data["TIMEDEL"][-1] = 3.
+    with pytest.raises(ValueError, match="aligned|width"):
+        jw.net_lc(src, bkg, alpha=.5)
+    with fits.open(bkg, mode="update") as hdus:
+        hdus[1].data["TIMEDEL"][-1] = 4.
+        hdus[1].header["TIMESYS"] = "UTC"
+    with pytest.raises(ValueError, match="time references"):
+        jw.net_lc(src, bkg, alpha=.5)
+
+
 # ============================================================================
 # 合成 OGIP 小样例 / Synthetic OGIP fixtures
 # ============================================================================

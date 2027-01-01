@@ -183,7 +183,7 @@ def restframe_lightcurve(time, flux, redshift, observer_band, rest_band, *,
     k = np.broadcast_to(k, t.shape)
     _, area = _isotropic_factors(z, cosmology)
     limits = np.broadcast_to(upper_limit, t.shape)
-    if limits.dtype.kind != "b" or np.any(limits & (f <= 0)):
+    if np.ma.is_masked(upper_limit) or limits.dtype.kind != "b" or np.any(limits & (f <= 0)):
         raise ValueError("upper_limit must be boolean and upper limits must be positive")
     curve = QTable(meta={**_metadata(observer, rest, model, cosmology), "redshift": float(z)})
     curve["time_rest"] = t / (1 + z) * u.s

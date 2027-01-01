@@ -28,7 +28,8 @@ def _column_parameter_index(column_name: str) -> int | None:
 
 def _matrix(names, samples):
     names = list(names)
-    data = np.asarray(samples, dtype=float)
+    # Preserve missingness until we know which parameters the caller selected.
+    data = np.asanyarray(samples, dtype=float)
     if data.ndim != 2 or data.shape[1] != len(names):
         raise ValueError("Expected a sample matrix with one column per parameter name")
     if len(names) != len(set(names)):
@@ -96,6 +97,8 @@ def _posterior_columns(source, aliases, columns):
         if name not in raw:
             raise ValueError(f"Missing posterior column {name!r}. Available: {list(raw)}")
         x = raw[name]
+        if np.ma.is_masked(x):
+            raise ValueError(f"Missing values in posterior column {name!r}")
         # BXA's loguniform prior samples log10(x). store_chain writes the
         # transformed x to FITS but retains the log(x)__index column name.
         if sampled and name.startswith("log(") and name.endswith(")"):

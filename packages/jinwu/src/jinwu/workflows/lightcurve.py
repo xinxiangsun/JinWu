@@ -154,37 +154,62 @@ def pulse(time, intensity=None, *, baseline=0., peak_index=None, max_gap=None) -
     return pulse_shape(time, intensity, baseline=baseline, peak_index=peak_index, max_gap=max_gap)
 
 
-def _lightcurve_arrays(
-    path: Path,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, float]:
+def _lightcurve_arrays(path: Path):
+    """Read scalar ON/OFF samples, bin geometry in seconds, and the reference clock."""
+    from jinwu.io.fits import _combine_mjdref, _time_offset_seconds, _time_unit, inherit_time_header
+
     with fits.open(path, memmap=False) as hdul:
-        hdu = next(
-            item for item in hdul
-            if getattr(item, "data", None) is not None
-            and "TIME" in (getattr(item.data, "names", None) or ())
-        )
-        names = {name.upper(): name for name in hdu.data.names}
-        time = np.asarray(hdu.data[names["TIME"]], dtype=float)
-        timedel = hdu.header.get("TIMEDEL")
-        if timedel is None:
-            timedel = np.median(np.diff(time)) if len(time) > 1 else 1.0
-        width = np.full(len(time), float(timedel), dtype=float)
-        timepixr = float(hdu.header.get("TIMEPIXR", 0.5))
+        for hdu in hdul:
+            if isinstance(hdu, (fits.BinTableHDU, fits.TableHDU)):
+                names = {name.upper() for name in hdu.columns.names}
+                if "TIME" in names and names.intersection(("RATE", "COUNTS")):
+                    break
+        else:
+            raise ValueError(f"No light curve with TIME and RATE or COUNTS: {path}")
+        header = inherit_time_header(hdul[0].header, hdu.header)
+        unit = header.get("TIMEUNIT", "s")
+
+        def column(name):
+            data = np.asarray(hdu.data[name], dtype=float)
+            if data.ndim != 1 or not data.size:
+                raise ValueError(f"Expected one {name} value per time bin: {path}")
+            return data
+
+        def seconds(name):
+            return _time_unit(hdu.columns[name].unit or unit).to(u.s, column(name))
+
+        time = seconds("TIME")
+        if "TIMEDEL" in names:
+            width = seconds("TIMEDEL")
+        elif "TIMEDEL" in header:
+            width = np.full_like(time, _time_unit(unit).to(u.s, float(header["TIMEDEL"])))
+        else:
+            steps = np.diff(time)
+            if not steps.size or not np.allclose(steps, np.median(steps), rtol=1e-7, atol=1e-10):
+                raise ValueError(f"Ambiguous light curve widths, supply TIMEDEL: {path}")
+            width = np.full_like(time, np.median(steps))
+        timepixr = float(header.get("TIMEPIXR", 0.5))
+        if not 0 <= timepixr <= 1 or not np.all(np.isfinite(width) & (width > 0)):
+            raise ValueError(f"Invalid light curve TIMEPIXR or TIMEDEL: {path}")
         time = time + (0.5 - timepixr) * width
-        fractional_exposure = (
-            np.asarray(hdu.data[names["FRACEXP"]], dtype=float)
-            if "FRACEXP" in names
-            else np.ones(len(time), dtype=float)
-        )
+        timezero = float(sum(_time_offset_seconds(header)))
+        if not np.isfinite(timezero) or not np.all(np.isfinite(time)) or np.any(np.diff(time) <= 0):
+            raise ValueError(f"Expected finite and increasing light curve times: {path}")
+        fractional_exposure = column("FRACEXP") if "FRACEXP" in names else np.ones_like(time)
+        if "BINEXPOS" in names:
+            measured = seconds("BINEXPOS") / width
+            if "FRACEXP" in names and not np.allclose(measured, fractional_exposure, rtol=1e-7, atol=1e-10):
+                raise ValueError(f"BINEXPOS and FRACEXP disagree: {path}")
+            fractional_exposure = measured
         if np.any(~np.isfinite(fractional_exposure)) or np.any(
             (fractional_exposure < 0.0) | (fractional_exposure > 1.0)
         ):
             raise ValueError(f"Light curve has invalid FRACEXP values: {path}")
         effective_exposure = width * fractional_exposure
         if "RATE" in names:
-            rate = np.asarray(hdu.data[names["RATE"]], dtype=float)
+            rate = column("RATE")
             error = (
-                np.asarray(hdu.data[names["ERROR"]], dtype=float)
+                column("ERROR")
                 if "ERROR" in names
                 else np.divide(
                     np.sqrt(np.maximum(rate * effective_exposure, 0.0)),
@@ -193,8 +218,8 @@ def _lightcurve_arrays(
                     where=effective_exposure > 0,
                 )
             )
-        elif "COUNTS" in names:
-            counts = np.asarray(hdu.data[names["COUNTS"]], dtype=float)
+        else:
+            counts = column("COUNTS")
             rate = np.divide(
                 counts,
                 effective_exposure,
@@ -202,7 +227,7 @@ def _lightcurve_arrays(
                 where=effective_exposure > 0,
             )
             count_error = (
-                np.asarray(hdu.data[names["ERROR"]], dtype=float)
+                column("ERROR")
                 if "ERROR" in names else np.sqrt(np.maximum(counts, 0.0))
             )
             error = np.divide(
@@ -211,19 +236,24 @@ def _lightcurve_arrays(
                 out=np.full(len(time), np.nan),
                 where=effective_exposure > 0,
             )
-        else:
-            raise ValueError(f"Light curve has no RATE or COUNTS column: {path}")
-        timezero = float(hdu.header.get("TIMEZERO", 0.0))
-    return time, width, fractional_exposure, rate, error, timezero
+        clock = (_combine_mjdref(header), *(str(header.get(key, "")).strip().upper()
+                                          for key in ("TIMESYS", "TREFPOS", "TIMEREF")))
+    return time, width, fractional_exposure, rate, error, timezero, clock
 
 
 def build_net_lightcurve(source: str | Path, background: str | Path, *, alpha: float) -> NetLightcurve:
-    """Build a net rate curve without interpolating incompatible bins."""
+    """Subtract alpha times the OFF rate, propagating independent errors.
+
+    Files must share a clock and aligned bins. TIMEDEL may be a per-bin
+    column or a keyword. The returned bin centers and widths are in seconds.
+    """
 
     if not math.isfinite(float(alpha)) or float(alpha) <= 0:
         raise ValueError("alpha must be finite and positive")
-    st, sw, sf, sr, se, stz = _lightcurve_arrays(Path(source))
-    bt, bw, bf, br, be, btz = _lightcurve_arrays(Path(background))
+    st, sw, sf, sr, se, stz, sclock = _lightcurve_arrays(Path(source))
+    bt, bw, bf, br, be, btz, bclock = _lightcurve_arrays(Path(background))
+    if sclock != bclock:
+        raise ValueError("Source and background light curves have different time references")
     if st.shape != bt.shape or not np.allclose(st + stz, bt + btz, rtol=0, atol=1e-7):
         raise ValueError("Source and background light curves do not have aligned time bins")
     if sw.shape != bw.shape or not np.allclose(sw, bw, rtol=1e-7, atol=1e-10):

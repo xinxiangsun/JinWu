@@ -232,16 +232,15 @@ class FitResult:
                 fallback=(10, 8) if show_residuals else (10, 6),
             )
             if show_residuals:
-                fig, (ax1, ax2) = plt.subplots(
+                _, (ax1, ax2) = plt.subplots(
                     2, 1, sharex=True, **layout["figure_kwargs"],
                     gridspec_kw=layout["gridspec_kw"],
                 )
             else:
-                fig, ax1 = plt.subplots(**layout["figure_kwargs"])
+                _, ax1 = plt.subplots(**layout["figure_kwargs"])
                 ax2 = None
         else:
             ax1 = ax
-            fig = ax1.get_figure()
             ax2 = None
 
         # 数据点（对数坐标要求正数，做掩码以避免报错）
@@ -992,8 +991,6 @@ class LightcurveFitter:
         幂律指数范围统一设为 [-10, 3]，覆盖常见天体物理情况
         """
         t_min, t_max = self.time.min(), self.time.max()
-        v_min, v_max = self.value.min(), self.value.max()
-        v_range = v_max - v_min
         t_range = t_max - t_min
 
         # 振幅/归一化的通用边界：从 0 到无穷

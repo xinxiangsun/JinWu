@@ -7,17 +7,12 @@ import astropy.units as u
 from astropy.io import fits
 import numpy as np
 
-from jinwu.io.fits import inherit_time_header, mjdref_components
+from jinwu.io.fits import _time_offset_seconds, _time_unit, inherit_time_header, mjdref_components
 from jinwu.time import Time, TimeDelta
 
 
 class MissingGTI(ValueError):
     """No usable GTI extension was supplied in a readable FITS file."""
-
-
-def _time_unit(value):
-    # WXTDAS STDGTI files use the legacy "sec" spelling in TUNITn.
-    return u.s if str(value).strip().lower() == "sec" else u.Unit(value)
 
 
 def read_gti(
@@ -114,17 +109,7 @@ def read_gti_with_header(path, *, ext=None, time_format=None):
             if np.any(stops <= starts):
                 raise ValueError("STOP must be later than START in every row")
 
-            time_unit = _time_unit(default_unit)
-            offset_keys = ("TIMEOFFS", "TIMEZERO", "TIMEZERI", "TIMEZERF")
-            offset_header = hdu.header if any(key in hdu.header for key in offset_keys) else primary
-            if "TIMEOFFS" in offset_header:
-                zero = (offset_header["TIMEOFFS"], 0)
-            elif "TIMEZERI" in offset_header or "TIMEZERF" in offset_header:
-                zero = (offset_header.get("TIMEZERI", 0), offset_header.get("TIMEZERF", 0))
-            else:
-                zero = (offset_header.get("TIMEZERO", 0), 0)
-            zero_seconds = time_unit.to(u.s, np.asarray(zero, dtype=float))
-            shift = TimeDelta(*zero_seconds, format="sec")
+            shift = TimeDelta(*_time_offset_seconds(header), format="sec")
             bounds = np.array(seconds).T
             is_swift = header.get("TELESCOP", "").strip().upper() == "SWIFT"
             if is_swift and header.get("CLOCKAPP") is False:
