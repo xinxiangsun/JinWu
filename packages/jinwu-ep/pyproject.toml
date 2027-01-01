@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-ep"
-version = "0.6.0"
+version = "0.7.0"
 description = "Einstein Probe (WXT) instrument support for the jinwu analysis toolkit."
 readme = "README.md"
 license = "GPL-3.0-or-later"
@@ -13,7 +13,7 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
-    "jinwu>=0.6.0,<0.7",
+    "jinwu>=0.7.0,<0.8",
     "eptatools>=0.4,<0.6",
     "regions>=0.5",
 ]
@@ -30,7 +30,7 @@ classifiers = [
 
 [project.optional-dependencies]
 archive = ["astroquery>=0.4.12"]
-sky = ["jinwu[sky]>=0.6.0,<0.7", "requests>=2.25"]
+sky = ["jinwu[sky]>=0.7.0,<0.8", "requests>=2.25"]
 # Retained for existing installation commands.
 remote = []
 epta = ["astroquery", "requests>=2.25"]

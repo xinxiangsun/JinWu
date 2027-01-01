@@ -20,11 +20,12 @@ ax, residual = fit.plot(ylabel="Net rate (counts/s)")
 Instrument support lives in separate distributions that depend on this one
 and contribute to the same `jinwu` import namespace:
 
-- [`jinwu-ep`](https://pypi.org/project/jinwu-ep/) — Einstein Probe (WXT)
+- [`jinwu-ep`](https://pypi.org/project/jinwu-ep/) — Einstein Probe (WXT and FXT)
 - [`jinwu-swift`](https://pypi.org/project/jinwu-swift/) — Swift/BAT
 - [`jinwu-fermi`](https://pypi.org/project/jinwu-fermi/) — Fermi/GBM
-
-GECAMTools 接口由源码中的 `jinwu-gecam` 提供（`jinwu.gecam`）；官方后端需另装。
+- [`jinwu-gecam`](https://pypi.org/project/jinwu-gecam/) — GECAM (install GECAMTools separately)
+- [`jinwu-coordination`](https://pypi.org/project/jinwu-coordination/) — observation timelines and sky coverage
+- [`jinwu-gw`](https://pypi.org/project/jinwu-gw/) — gravitational-wave alerts and joint coverage
 
 当前源码的 `all` 包含日常分析依赖。Swift 开发暂缓，安装时需显式选择
 `[swift]` 或 `[all,swift]`。

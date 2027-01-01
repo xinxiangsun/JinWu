@@ -2,7 +2,7 @@ GECAMTools 接口与流程
 ========================================
 
 ``jinwu-gecam`` 提供 ``jinwu.gecam`` 命名空间，沿用共享 pipeline 的阶段、
-输入/输出指纹与 ``run(until=..., resume=...)``。当前从源码安装；
+输入/输出指纹与 ``run(until=..., resume=...)``。使用 ``python -m pip install jinwu-gecam`` 安装。
 GECAMTools ≥ 20240514 从官方发布页另装，不在导入插件时强制加载。
 
 查看警报时刻的 GRD 指向和地球遮挡

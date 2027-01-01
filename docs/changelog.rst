@@ -1,8 +1,8 @@
 Changelog
 ============
 
-未发布
-------
+v0.7.0 (2027-01-01)
+-------------------
 
 * 新增 ``import jinwu as jw``，提供 :ref:`日常调用速查 <daily-api>` 和
   :doc:`快速入门 <quickstart>`。支持从数组拟合光变、从本地 PHA 关联配套文件、
@@ -13,6 +13,9 @@ Changelog
   许可证仍为 ``GPL-3.0-or-later``。Python 3.12 及以上的文档构建工具升级至 Sphinx 9。
 * ``jw.fit_lc`` 默认用 TRF，旧拟合器仍默认用 LM。拟合结果和扫描结果可直接
   ``.plot()``。``jw.table`` 与 ``jw.export_table`` 可以直接接收光变拟合结果。
+* ``jw.net_lc`` 读取逐箱 ``TIMEDEL`` 和有效曝光，统一时间单位后核对源与背景的
+  时间参考及分箱。修正变宽时间箱净计数率和误差的计算。
+* 对后验样本、先验、似然与上下限标志中的缺失值显式报错，防止掩码下的值参与计算。
 * 新增 :doc:`usage/spectral_profiles`。复用 ``PreparedSpectrum`` 或独立的计数数组，
   联合扫描 Band、幂律、截断幂律和折断幂律，保留多段区间和未闭合端点。
 * ``prepare_ogip_spectrum`` 支持显式排除完整谱组的道号，保留原始数据和排除原因。

@@ -3,7 +3,7 @@
 
 日常分析只需记住 ``import jinwu as jw``。在 Notebook 中输入 ``jw.`` 后按
 Tab 查看补全，运行 ``help(jw.fit_lc)`` 查看参数。按任务查找函数见 :ref:`daily-api`。
-旧代码可以继续从原模块导入。以下短名需要包含本次改动的 JinWu 源码或对应的新版本。
+旧代码可以继续从原模块导入。以下短名从 JinWu 0.7.0 起提供。
 
 在仓库根目录运行 ``python docs/quickstart.py``，或在 Jupyter 新内核中执行
 ``%run docs/quickstart.py``。也可以在 VS Code 逐段运行

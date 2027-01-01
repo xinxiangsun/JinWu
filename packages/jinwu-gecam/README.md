@@ -6,17 +6,17 @@
 
 ## 安装
 
-当前为源码新增包，尚未发布：
+先安装接口包，再按需安装官方后端。
 
 ```bash
-python -m pip install -e packages/jinwu-gecam
+python -m pip install jinwu-gecam
 # 从官方发布页下载并解压源码包，然后安装其中的 zip：
 python -m pip install /path/to/gecamTools-v20240514.zip
 ```
 
 GECAMTools 的 Python 导入名是 `gecam`，与 `jinwu.gecam` 分开。
 官方后端不随本包自动安装；仅导入/发现插件不需要后端。
-后续发行时核心 extra 为 `jinwu[gecam]`，并纳入 `jinwu[all]`。
+也可用 `jinwu[gecam]` 安装，`jinwu[all]` 已包含该接口。
 
 官方来源：[任务网站](https://gecam.ihep.ac.cn/grbDataAnalysisSoftware.jhtml)、
 [源码与版本说明](https://github.com/zhangpeng-sci/GECAMTools-Public)。

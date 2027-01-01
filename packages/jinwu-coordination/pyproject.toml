@@ -4,15 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "jinwu-coordination"
-version = "0.6.0"
+version = "0.7.0"
 description = "Multi-instrument observation coordination for high-energy transients."
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
-dependencies = ["jinwu>=0.6.0,<0.7"]
+dependencies = ["jinwu>=0.7.0,<0.8"]
 
 [project.optional-dependencies]
-sky = ["jinwu[sky]>=0.6.0,<0.7"]
+sky = ["jinwu[sky]>=0.7.0,<0.8"]
 svom = ["requests>=2.25", "sgp4>=2.21"]
 
 [project.urls]

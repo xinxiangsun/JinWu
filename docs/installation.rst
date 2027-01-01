@@ -13,13 +13,13 @@ HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由
 已有的 ``import jinwu.ep``、``from jinwu.fermi import gbm`` 仍然可用。
 在打开的 Notebook 中安装插件或调整源码路径后，请重启内核再导入。
 
-当前源码的 ``jinwu-ep`` 支持远端客户端 ``eptatools`` 0.4 和 0.5 系列，导入名仍是 ``eptools``。
-PyPI 上的 0.6.0 尚无根包短名，配套 EP 包也只接受 0.4。
-要试用新入口和 0.5 客户端，可在本仓库根目录一次安装两个本地包。只做通用分析可省去第二个包。
+从 0.7.0 起，``jinwu-ep`` 支持远端客户端 ``eptatools`` 0.4 和 0.5 系列，导入名仍是 ``eptools``。
+升级时请同时更新已安装的 JinWu 插件，使核心和插件处于同一个次版本系列。
+下面以 EP 为例。只做通用分析可将 ``jinwu[ep]`` 改为 ``jinwu``。
 
 .. code-block:: bash
 
-   python -m pip install -e ./packages/jinwu -e ./packages/jinwu-ep
+   python -m pip install --upgrade 'jinwu[ep]>=0.7.0'
    python -c "import jinwu as jw; print(jw.__file__); print(jw.fit_lc)"
 
 在 Ubuntu 26.04 的 Python 3.14 环境安装 Fermi 插件时，若选择了
@@ -58,7 +58,7 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
      - ``jinwu-fermi[search]``
      - 搜索输入、响应数据库、背景和 FAR 校准样本
    * - GECAM GRD EVT
-     - ``jinwu-gecam`` / ``jinwu[gecam]`` （源码新增）
+     - ``jinwu-gecam`` / ``jinwu[gecam]``
      - 官方 GECAMTools ≥ 20240514 另装；响应生成还需 CALDB
    * - GW 接警与覆盖
      - ``jinwu-gw`` / ``jinwu[gw]``
@@ -76,7 +76,7 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
      - ``jinwu[bxa]``
      - 可导入的 PyXspec；源码要求 BXA ≥ 5
    * - 银河系与宿主消光
-     - ``jinwu[optical]`` （源码新增）
+     - ``jinwu[optical]``
      - ``dust_extinction`` 提供 F99 和 SMC Bar 曲线，见 :doc:`usage/optical`
    * - 宿主星表 / 聚类
      - ``jinwu[crossmatch]`` / ``jinwu[cluster]``
@@ -88,17 +88,17 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
 安装发布版
 ----------
 
-核心与仪器插件为独立发行包。以下以 0.6.0 为例，按需选择插件。
+核心与仪器插件为独立发行包。以下以 0.7.0 为例，按需选择插件。
 
 .. code-block:: bash
 
-   python -m pip install 'jinwu==0.6.0'
+   python -m pip install 'jinwu==0.7.0'
    # 按需选择仪器插件和 Rust 扩展
-   python -m pip install 'jinwu-ep==0.6.0'
-   python -m pip install 'jinwu-swift[ukssdc,survey]==0.6.0'
-   python -m pip install 'jinwu-fermi[search,rsp]==0.6.0'
-   python -m pip install 'jinwu-gw==0.6.0'
-   python -m pip install 'jinwurs==0.6.0'
+   python -m pip install 'jinwu-ep==0.7.0'
+   python -m pip install 'jinwu-swift[ukssdc,survey]==0.7.0'
+   python -m pip install 'jinwu-fermi[search,rsp]==0.7.0'
+   python -m pip install 'jinwu-gw==0.7.0'
+   python -m pip install 'jinwurs==0.7.0'
 
 PyPI 的实际文件决定可安装版本与平台。``jinwurs`` 的发布目标为 Linux x86_64 与
 macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展。
@@ -112,15 +112,15 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
 .. code-block:: bash
 
    # 只装四个插件及其依赖
-   conda install 'jinwu-gw>=0.6.0' jinwu-fermi jinwu-gecam jinwu-coordination
+   conda install 'jinwu-gw>=0.7.0' jinwu-fermi jinwu-gecam jinwu-coordination
    # 安装日常分析、星表、聚类、BXA 和文档依赖
-   conda install 'jinwu=0.6.0[extras=conda]'
+   conda install 'jinwu=0.7.0[extras=conda]'
 
 新版本发布后，由于索引同步需要时间，若暂时找不到，请先检查频道中是否已有该版本。
 Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免 zsh 展开方括号。
 与 pip 的 ``jinwu[all]`` 相比，这个组只少了 ``jinwurs``。
 ``conda-pypi`` 只索引纯 Python wheel，无法直接提供 Rust 扩展。需要加速时，
-完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.6.0'``。
+完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.7.0'``。
 两个组都不自动安装 Swift。
 
 从 0.5.7 起，``jinwu-fermi`` 可使用 ``astro-gdt 2.1.0`` 和 ``astro-gdt-fermi 2.1.1``。
@@ -133,7 +133,7 @@ Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免
 
 旧版 ``jinwu-gw`` 在 ``conda-pypi`` 索引中要求 ``ligo-skymap``。
 即使装有 conda-forge 的 ``ligo.skymap``，求解器也可能找不到该依赖。
-0.5.7 至 0.5.9 的 GW 覆盖报告没有该依赖。0.6.0使用 ``numpy>=2`` 和
+0.5.7 至 0.5.9 的 GW 覆盖报告没有该依赖。0.6.0 起使用 ``numpy>=2`` 和
 ``ligo.skymap>=2.5.4`` 进行天球投影与 HEALPix 重投影。
 `NumPy 2.5 <https://numpy.org/doc/stable/release/2.5.0-notes.html>`_ 移除了
 ``_add_newdoc_ufunc``。旧环境中若遇到该导入错误，请将 ``ligo.skymap``
@@ -157,7 +157,7 @@ Conda 中的 LAL 绑定可能拆分为
    conda pypi index "$PWD/wheel-channel"
    conda create -n jinwu-gw-check --solver rattler --override-channels \
        -c "file://$PWD/wheel-channel" -c conda-forge -c defaults -c conda-pypi \
-       python=3.12 pip jinwu-gw=0.6.0
+       python=3.12 pip jinwu-gw=0.7.0
    conda run -n jinwu-gw-check python -m pip check
    conda run -n jinwu-gw-check python -c "import ligo.skymap.plot, jinwu.gw"
    conda run -n jinwu-gw-check jinwu-gw plot --event S251014cn --output results/

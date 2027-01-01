@@ -13,6 +13,11 @@
 给定的误差必须为正有限值。时间箱较宽或活曝光不连续时，使用
 ``jw.fit_binned_lc(bins, model=..., gtis=...)`` 显式按曝光积分。
 
+``jw.net_lc(source, background, alpha=...)`` 要求源和背景光变的时间参考、时间箱与
+曝光比例相同。读取变宽时间箱时优先使用 ``TIMEDEL`` 列。对 ``COUNTS`` 数据，
+先按每箱有效曝光换算计数率和误差，再扣除 ``alpha`` 倍的背景计数率。
+这里的 ``alpha`` 是计数率缩放因子。两个独立测量的方差按 ``var_on + alpha**2 * var_off`` 合并。
+
 新入口默认 ``method="trf"``。复现原有 ``LightcurveFitter.fit`` 默认设置时，
 改用 ``method="lm"``。旧参数 ``absolute_sigma`` 保留兼容，两种写法都直接使用
 Astropy 返回的协方差，不因该参数再做缩放。

@@ -30,7 +30,7 @@ ax, residual = fit.plot(ylabel="Net rate (counts/s)")
 
 用 ``jw.`` 补全函数名，用 ``help(jw.fit_lc)`` 查看参数。
 [快速入门](docs/quickstart.rst)涵盖光变、能谱和 GRB 本征量。[按任务速查函数](docs/api.rst)。
-短名入口随当前源码提供，已发布的 0.6.0 尚未包含这一入口。
+从 0.7.0 起可以直接使用 ``import jinwu as jw``。升级后请重启 Notebook 内核。
 
 只装核心包就能运行上例。安装 EP 插件后可以直接用 `jw.ep.observe`，
 也可以沿用 `from jinwu.ep import observe`。`import jinwu` 不会加载仪器包。
@@ -50,9 +50,9 @@ ax, residual = fit.plot(ylabel="Net rate (counts/s)")
 在打算运行 JinWu 的 Python 环境执行：
 
 ```bash
-python -m pip install jinwu
+python -m pip install --upgrade jinwu
 # 处理 Einstein Probe WXT / FXT 数据时安装 EP 插件
-python -m pip install "jinwu[ep]"
+python -m pip install --upgrade "jinwu[ep]"
 ```
 
 多能段时滞分析支持 GBM TTE、WXT 指向产品和已分箱的 ON/OFF 计数。可独立使用普通 CCF 或多尺度 MCCF 测量时滞，再校准自动选窗后的置信区间与非零时滞检验。见[多能段时滞分析](docs/usage/spectral_lags.rst)。
@@ -64,7 +64,7 @@ python -m pip install "jinwu[ep]"
 启用 Rattler、`conda-forge` 和 `conda-pypi` 后，可以在目标环境中安装日常分析依赖。
 
 ```bash
-conda install 'jinwu=0.6.0[extras=conda]'
+conda install 'jinwu=0.7.0[extras=conda]'
 ```
 
 与 pip 的 `jinwu[all]` 相比，这个组只少了 Rust 加速包 `jinwurs`。两者都不自动安装 Swift。
