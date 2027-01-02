@@ -148,99 +148,73 @@ def readfits(path, kind: Literal['rsp2']) -> Rsp2Data: ...
 
 
 @overload
-def readfits(path, kind: Literal['arf']) -> ArfData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
-
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
-    ...
+def readfits(path, kind: Literal['arf']) -> ArfData: ...
 
 
 @overload
-def readfits(path, kind: Literal['rmf']) -> RmfData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
-
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
-    ...
+def readfits(path, kind: Literal['rmf']) -> RmfData: ...
 
 
 @overload
-def readfits(path, kind: Literal['pha']) -> PhaData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
-
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
-    ...
+def readfits(path, kind: Literal['pha']) -> PhaData: ...
 
 
 @overload
-def readfits(path, kind: Literal['lc']) -> LightcurveData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
-
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
-    ...
+def readfits(path, kind: Literal['lc']) -> LightcurveData: ...
 
 
 @overload
-def readfits(path, kind: Literal['evt']) -> EventData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
-
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
-    ...
+def readfits(path, kind: Literal['evt']) -> EventData: ...
 
 
 @overload
-def readfits(path, kind: None = ...) -> OgipData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
-
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
-    ...
+def readfits(path, kind: None = ...) -> OgipData: ...
 
 
 def readfits(path, kind: Optional[OgipKind] = None) -> OgipData:
-    """按指定或猜测类型读 OGIP / Read an OGIP product by explicit or inferred kind.
+    """通用读取入口。用 ``data = jw.readfits(path)`` 读取一份本地 OGIP FITS 产品。
 
-    path 为本地路径，kind 可为 arf/rmf/rsp/rsp2/pha/lc/evt；None 委托 guess_ogip_kind。
-    返回相应数据类，具体读入、单位与时间契约见各 reader；不自动 validate。
-    非法 kind 抛 ValueError，FITS/读取异常上抛。重载声明仅提供静态返回类型。
-    Use local path and optional arf/rmf/rsp/rsp2/pha/lc/evt kind; None delegates to guessing.
-    Return the corresponding data class using that reader's unit/time conventions,
-    without validate. Unknown kind raises ValueError; read errors propagate.
-    Overload declarations provide static return types only."""
+    Parameters
+    ----------
+    path : str or Path
+        本地文件路径，可为事件、光变、能谱或响应文件。
+    kind : {"evt", "lc", "pha", "arf", "rmf", "rsp", "rsp2"}, optional
+        省略时按文件名和 FITS 结构推断。已知类型时可以显式指定，
+        例如 ``jw.readfits(path, kind="lc")``。指定类型会选择对应的读取器，
+        不会将事件自动分箱或转换产品类型。
+
+    Returns
+    -------
+    OgipData
+        通过 ``data.kind`` 查看类型。事件、光变和通道谱分别返回 ``EventData``、
+        ``LightcurveData`` 和 ``PhaData``。有效面积、重分布矩阵、单份全响应和
+        多时段全响应分别返回 ``ArfData``、``RmfData``、``RspData`` 和 ``Rsp2Data``。
+        各字段的单位和时间原点与对应的专用读取函数相同。
+
+    Raises
+    ------
+    ValueError
+        类型名称无效或产品不符合相应读取器的要求。文件和 FITS 读取异常直接上抛。
+
+    Notes
+    -----
+    只读取指定文件，不自动加载谱的背景或响应，也不额外执行 ``validate()``。
+    只需通道边界时可用 ``jw.read_rmf(path, read_matrix=False)``。
+    普通图像或任意 FITS 扩展请用 ``astropy.io.fits``。
+
+    Examples
+    --------
+    将文件名换成自己的产品路径，先查看类型再使用对应属性。
+
+    .. code-block:: python
+
+        import jinwu as jw
+
+        data = jw.readfits("source.lc")
+        print(data.kind)
+        if data.kind == "lc":
+            print(data.time[:5], data.value[:5])
+    """
     k = kind or guess_ogip_kind(path)
     if k == 'arf':
         return read_arf(path)
@@ -260,29 +234,40 @@ def readfits(path, kind: Optional[OgipKind] = None) -> OgipData:
 
 
 def read_pha(path) -> PhaData:
-    """读取对应 OGIP 数据 / Construct OgipPhaReader and return its read() result.
+    """读取本地通道谱，返回 ``PhaData``。可用 ``pha = jw.read_pha("source.pha")``。
 
-    path 为本地文件，单位、时间和错误条件遵循该 reader；不额外 validate。
-    Use a local path with that reader's unit/time/error contract. No extra validate
-    call, network fetch or persistent reader object is returned."""
+    ``path`` 是本地 PHA 路径。先核对 ``pha.channels``、``pha.exposure``（秒）和原始列。
+    只有 RATE 列且曝光有效时，读取器会按曝光换算计数。若曝光无效，``counts``
+    可能保留计数率数值，不能作为原始 Poisson 计数。
+
+    此处只读取谱，不加载关联的背景与响应。需要准备扫描或拟合输入时用 ``jw.spectrum``。
+    """
     return OgipPhaReader(path).read()
 
 
 def read_lc(path) -> LightcurveData:
-    """读取对应 OGIP 数据 / Construct OgipLightcurveReader and return its read() result.
+    """读取本地光变，返回 ``LightcurveData``。可用 ``lc = jw.read_lc("source.lc")``。
 
-    path 为本地文件，单位、时间和错误条件遵循该 reader；不额外 validate。
-    Use a local path with that reader's unit/time/error contract. No extra validate
-    call, network fetch or persistent reader object is returned."""
+    ``path`` 是本地 FITS 路径。``lc.value`` 优先使用 RATE，否则使用 COUNTS。
+    ``lc.is_rate`` 区分这两种表示，``lc.error`` 是对应的误差，可能为 ``None``。
+    本函数不扣除背景。两份对齐的源和背景文件可交给 ``jw.net_lc``。
+
+    一般光变的 ``lc.time`` 以首个样本为零，``lc.timezero`` 包含原 TIMEZERO 和首个 TIME。
+    ``lc.absolute_time`` 已加回原点。调用时间分析函数前确认文件时间单位为秒，
+    以及该原点与触发时刻的关系。核对后可直接用 ``jw.fit_lc(lc, model="linear")``。
+    """
     return OgipLightcurveReader(path).read()
 
 
 def read_evt(path) -> EventData:
-    """读取对应 OGIP 数据 / Construct OgipEventReader and return its read() result.
+    """读取本地事件文件，返回 ``EventData``。可用 ``ev = jw.read_evt("source.evt")``。
 
-    path 为本地文件，单位、时间和错误条件遵循该 reader；不额外 validate。
-    Use a local path with that reader's unit/time/error contract. No extra validate
-    call, network fetch or persistent reader object is returned."""
+    ``path`` 是含 TIME 列的本地 FITS 文件。``ev.time`` 是相对时间，
+    ``ev.absolute_time`` 已加回时间原点，``ev.gti_exposure`` 是有效区间总时长或 ``None``。
+    比较源和背景文件前，核对时间参考、时间单位与有效区间。
+
+    读取时保留原始列，不自动按 GTI 筛选事件、校正死时间或把 PI 道号换算为能量。
+    """
     return OgipEventReader(path).read()
 
 

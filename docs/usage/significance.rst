@@ -1,9 +1,23 @@
 计数实验显著性（SNR）
 =============================================
 
-``jinwu.statistics.significance.snr`` provides five cases from Vianello (2018) and the matching
-``gv_significance`` source. The method is selected explicitly; rates and net
-counts must not be passed as ON total counts.
+用 ``jw.snr`` 时，第一项始终是源区的原始总计数，第二项取决于背景的来源。
+以下三种输入假设不同，选与测量方式一致的一种即可。
+
+.. code-block:: python
+
+   import jinwu as jw
+
+   # 源区 20 个计数，独立背景区 80 个计数，源区与背景区的缩放比为 0.1
+   print(jw.snr(20, 80, method="pp", alpha=0.1))
+   # 源区 20 个计数，源区背景的期望值已知为 8
+   print(jw.snr(20, 8, method="known"))
+   # 源区 20 个计数，拟合得到源区背景估计 8，标准差 1.5
+   print(jw.snr(20, 8, method="pg", background_error=1.5))
+
+不要先扣背景，也不要给 ``"pp"`` 的背景计数预乘 ``alpha``。
+结果默认带符号，描述给定区间的局部显著性。下表列出 Vianello (2018) 和
+``gv_significance`` 实现中的背景假设及系统误差选项。
 
 .. list-table:: Background assumptions
    :header-rows: 1

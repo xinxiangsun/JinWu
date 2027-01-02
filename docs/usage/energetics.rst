@@ -6,6 +6,15 @@ GRB 本征物理量与误差传播
 推荐传入 Astropy 物理量。裸数默认用 keV、s、:math:`\mathrm{erg\,cm^{-2}}`
 和 :math:`\mathrm{erg\,cm^{-2}\,s^{-1}}`。
 
+只有一组测量值
+--------------
+
+已知红移和观测者系谱峰，可直接用 ``jw.rest_epeak(150, redshift=2)`` 得到
+450 keV。还要计算能量时，用 :ref:`单组 Band 谱示例 <quick-energy>`。
+``jw.energetics`` 会计算能段修正并保留带外占比。如果已经独立算过修正系数
+``k``，则可以用 ``jw.eiso(fluence, z, k=k)`` 或 ``jw.liso(peak_flux, z, k=k)``。
+两者默认 ``k=1``，需确保修正与相应时段的谱形一致。
+
 从联合样本开始
 --------------
 

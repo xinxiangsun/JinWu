@@ -14,6 +14,8 @@
 
    * - 原调用
      - 日常写法
+   * - ``from jinwu.io import readfits`` 后调用 ``readfits(path)``
+     - ``jw.readfits(path)``。仍是同一函数，保留 ``kind=`` 和全部返回类型。见 :ref:`readfits-install`。
    * - ``LightcurveFitter((t, y, dy)).fit(name, fitter_method="trf")``
      - ``jw.fit_lc(t, y, dy, model=name)``。复现原有 LM 拟合加 ``method="lm"``。
    * - ``fitter.plot_fit(fit)``

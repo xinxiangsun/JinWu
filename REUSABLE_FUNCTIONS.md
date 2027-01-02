@@ -27,7 +27,7 @@
 | `jinwu.utils.compression` | `extract_all_gz_recursive` / `gunzip` | 解压 |
 | `jinwu.time` | `TimeEP` / `TimeSwift` / `TimeFermi` / `TimeGECAM` / `TimeHXMT` / `TimeMAXI` / `TimeLIGO` 等 | 任务时间系统（EP 秒、MET、卫星时间转换），禁止手工 MJDREF |
 | | `extract_time_interval` / `check_time_overlap` / `get_overlap_duration` / `compare_time_intervals` | 时间区间运算 |
-| `jinwu.io` | `readfits(path, kind)` / `read_arf/rmf/pha/lc/evt` | OGIP 读取（自动识别类型） |
+| `jinwu` / `jinwu.io` | `jw.readfits(path, kind=None)` / `read_arf/rmf/rsp/pha/lc/evt` | OGIP FITS 通用读取，`data.kind` 查看类型 |
 | | `writefits` / `write_pha/arf/rmf/lc/evt` | OGIP 写入 |
 | | `guess_ogip_kind` / `band_from_arf_bins` / `channel_mask_from_ebounds` | 类型判定、能带工具 |
 | `jinwu.integrations.xselect` | `extract_products_with_xselect` / `extract_spectrum_with_xselect` / `XSelectSession` | xselect 产品提取 |
@@ -408,3 +408,4 @@ from jinwu.spectral.fit import fit_prepared, fit_xray_models
 | `jw.spectrum` | `jinwu.spectral.spectrum_prep` | 显式能段下读取所选 PHA 的同目录关联文件并准备谱副本 | 是 |
 | `jw.scan` / `ProfileScan.plot` | `jinwu.spectral.profiles` | 标量固定、数组扫描，自动选择一维或二维剖面图 | 是 |
 | `import jinwu as jw` | `jinwu/__init__.py`、`jinwu/api.py` | [日常函数速查](docs/api.rst)，已安装的仪器包按需访问，如 `jw.ep.observe` | 是 |
+| `jw.readfits` | `packages/jinwu/src/jinwu/io/api.py` | 通用读取本地事件、光变、能谱、ARF、RMF、RSP 和 RSP2，按需加载，保留 `jinwu.io.readfits` | 是 |

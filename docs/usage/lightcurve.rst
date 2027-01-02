@@ -1,6 +1,32 @@
 光变拟合
 ============
 
+已有脉冲想先看一个完整例子，可直接打开 :ref:`拟合与残差 <quick-fit>`。
+还没决定拟合哪一种模型时，可先用 ``jw.pulse`` 测半高全宽。
+
+.. list-table:: 按数据形式选择入口
+   :header-rows: 1
+   :widths: 32 41 27
+
+   * - 手上的数据
+     - 调用
+     - 读取结果
+   * - 采样时刻、数值、标准差
+     - ``fit = jw.fit_lc(t, y, dy, model="linear")``
+     - ``fit.summary()``
+   * - 已扣背景的单脉冲光变对象
+     - ``p = jw.pulse(curve)``
+     - ``p.status``、``p.fwhm``
+   * - 对齐的源区、背景区光变文件
+     - ``net = jw.net_lc(src, bkg, alpha=scale)``
+     - ``net.net_rate``、``net.net_error``
+   * - 起止时间、观测值、两侧误差和有效曝光
+     - ``fit = jw.fit_binned_lc(bins, model=model, gtis=gtis)``
+     - ``fit.summary``、``fit.predictions``
+
+上表均先执行 ``import jinwu as jw``。``fit_lc`` 的 ``summary()`` 是方法，
+``fit_binned_lc`` 的 ``summary`` 是字典。分箱示例见 :doc:`afterglow`。
+
 从数组或已有光变拟合
 --------------------
 

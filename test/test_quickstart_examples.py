@@ -5,9 +5,8 @@ Executable Quick Start examples（AUD-05 回归）
 --- 中文说明 ---
 docs/quickstart.rst 与 docs/index.rst 的代码示例曾引用不存在的接口
 （``EnergyBand(0.3, 2.0, unit="keV")``、``ChannelBand.from_energy_band``），
-新用户照文档操作即失败（AUD-05）。本文件按教程顺序，用固定合成 OGIP
-小样例执行文档中的每个关键调用，保证示例真实可执行——不依赖真实数据、
-网络或 HEASoft。
+新用户照文档操作即失败（AUD-05）。直接运行用户下载的快速入门脚本，
+再用合成 OGIP 文件核对文件读写、能段掩码和背景扣除。无需联网或 HEASoft。
 
 覆盖教程段落：
   Part 1: Reading OGIP FITS Files（read_pha / read_lc / read_arf / readfits）
@@ -30,6 +29,7 @@ documentation stays executable.
 from __future__ import annotations
 
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 
@@ -40,6 +40,28 @@ from jinwu.ogip.base import ChannelBand, EnergyBand, RegionArea
 from jinwu.ogip.data import ArfData, LightcurveData, PhaData
 from jinwu.ogip.datasets import netdata
 from jinwu.ogip.io import read_arf, read_lc, read_pha, readfits, write_arf, write_lc, write_pha
+
+
+def test_downloaded_quickstart(tmp_path, monkeypatch):
+    """运行手册引用的脚本，验证展示值和默认不写文件的约定。"""
+    from matplotlib import pyplot as plt
+
+    source = Path(__file__).resolve().parents[1] / "docs" / "quickstart.py"
+    download = tmp_path / source.name
+    download.write_bytes(source.read_bytes())
+    monkeypatch.chdir(tmp_path)
+    with plt.rc_context():
+        demo = runpy.run_path(str(download))
+        try:
+            assert demo["pulse"].fwhm.to_value("s") == pytest.approx(3.1)
+            assert demo["fit"].success and demo["residual"] is not None
+            assert list(demo["parameters"]["parameter"]) == ["amplitude", "mean", "sigma"]
+            assert round(demo["snr"], 2) == 3.33
+            samples = demo["burst"].samples
+            assert samples["eiso"][0].to_value("erg") == pytest.approx(2.53e52, rel=0.001)
+            assert list(tmp_path.iterdir()) == [download]
+        finally:
+            plt.close(demo["ax"].figure)
 
 
 def test_root_and_api_share_public_functions():
@@ -65,7 +87,8 @@ def test_root_finds_separately_installed_plugins_without_loading_them(tmp_path):
 import sys
 sys.path[:0] = sys.argv[1:]
 import jinwu as jw
-assert not {"numpy", "astropy", "matplotlib", "jinwu.demo"}.intersection(sys.modules)
+assert "readfits" in dir(jw)
+assert not {"numpy", "astropy", "matplotlib", "jinwu.io.api", "jinwu.demo"}.intersection(sys.modules)
 assert "demo" not in jw.__all__ and not hasattr(jw, "absent_detector")
 assert jw.demo.value == 42
 from jinwu import demo
@@ -292,7 +315,10 @@ def ogip_dir(tmp_path_factory):
 # ============================================================================
 
 def test_reading_ogip_files(ogip_dir):
-    """教程第一段：read_pha / read_lc / read_arf 与 readfits 自动判型。"""
+    """通用读取函数保留原导入、自动判型与显式指定类型的语义。"""
+    import jinwu as jw
+
+    assert jw.readfits is jw.api.readfits is jw.io.readfits is readfits
     pha = read_pha(str(ogip_dir / "source.pha"))
     assert float(pha.exposure) == pytest.approx(1000.0)
     assert len(pha.channels) == _N_CH
@@ -305,8 +331,11 @@ def test_reading_ogip_files(ogip_dir):
     arf = read_arf(str(ogip_dir / "source.arf"))
     assert arf.specresp.shape == (20,)
 
-    data = readfits(str(ogip_dir / "source.pha"))
+    data = jw.readfits(ogip_dir / "source.pha")
     assert data.kind == "pha"
+    np.testing.assert_array_equal(data.channels, pha.channels)
+    np.testing.assert_array_equal(jw.readfits(ogip_dir / "source.lc").value, lc.value)
+    np.testing.assert_array_equal(jw.readfits(ogip_dir / "source.arf", kind="arf").specresp, arf.specresp)
 
 
 # ============================================================================
@@ -344,7 +373,7 @@ def test_working_with_energy_bands(ogip_dir):
 
 
 def test_index_page_energy_band_example():
-    """docs/index.rst 顶部示例：四字段 EnergyBand 构造。"""
+    """核对 OGIP 指南用于选道的四字段 EnergyBand 构造方式。"""
 
     band = EnergyBand(emin=0.3, emin_unit="keV", emax=10.0, emax_unit="keV")
     assert band.emin_unit == "keV"

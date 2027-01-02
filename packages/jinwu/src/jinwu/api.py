@@ -1,5 +1,7 @@
 """JinWu 常用分析函数。推荐 ``import jinwu as jw``，原有 ``jinwu.api`` 仍可用。
 
+读取
+    ``jw.readfits(path)`` 是通用读取入口，返回事件、光变、能谱或响应对象。
 光变
     read_lc、net_lc、fit_lc、pulse、lags、txx、snr、check_background。
 能谱
@@ -19,7 +21,7 @@ from jinwu._exports import _lazy_exports
 
 if _TYPE_CHECKING:
     from jinwu.time import Time
-    from jinwu.io.api import read_evt, read_lc, read_pha
+    from jinwu.io.api import readfits, read_evt, read_lc, read_pha
     from jinwu.io.response import read_rmf, read_arf, read_rsp
     from jinwu.workflows.lightcurve import build_net_lightcurve as net_lc, fit_lc, pulse
     from jinwu.timing.temporal_fit import fit_binned_lightcurve as fit_binned_lc
@@ -72,6 +74,7 @@ if _TYPE_CHECKING:
 _EXPORTS = {
     # 数据与光变
     "Time": "jinwu.time",
+    "readfits": "jinwu.io.api",
     "read_evt": "jinwu.io.api",
     "read_lc": "jinwu.io.api",
     "read_pha": "jinwu.io.api",

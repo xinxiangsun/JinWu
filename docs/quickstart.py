@@ -1,4 +1,4 @@
-"""JinWu 快速上手。模拟数据，可用 python docs/quickstart.py 或在 Jupyter 中 %run。"""
+"""用模拟数据运行 JinWu。可逐段执行，默认不写文件。"""
 
 # %% 在仓库内优先使用当前源码。已经安装对应版本时，只需 import jinwu as jw。
 from pathlib import Path
@@ -12,28 +12,62 @@ for root in (here, here.parent):
             sys.path.insert(0, str(src))
         break
 
+# %% 测量脉冲
 import jinwu as jw
 
-# %% 拟合净计数率。时间为秒，误差与计数率同为 ct/s。
-time = [0, 1, 2, 3, 4]
-rate = [-0.2, 1.1, 1.9, 2.8, 4.1]
-fit = jw.fit_lc(time, rate, error=0.2, model="linear")
+time = range(-5, 6)  # 相对触发时刻的秒数
+rate = [
+    0.2, -0.3, 0.5, 2.6, 5.4, 8,
+    6.4, 2.4, 1.1, 0.1, -0.4,
+]
+pulse = jw.pulse(time, rate)
+print(pulse.peak_time, pulse.fwhm)
+
+# %% 拟合与残差
+fit = jw.fit_lc(
+    time, rate,
+    error=0.3, model="gaussian",
+)
 print(fit.summary())
-parameters = jw.table(fit, units={"slope": "ct / s2", "intercept": "ct / s"})
-print(parameters)
-ax, residual = fit.plot(ylabel="Net rate (counts/s)")
+ax, residual = fit.plot(
+    ylabel="Net rate (counts/s)"
+)
 
-# %% 测量另一个已扣背景的脉冲。缺少一侧半高点时，宽度为 None。
-pulse = jw.pulse(time, [0, 2, 8, 4, 0])
-print("FWHM", pulse.fwhm, "asymmetry", pulse.asymmetry)
+# %% 生成参数表
+units = {
+    "amplitude": "ct / s",
+    "mean": "s", "sigma": "s",
+}
+parameters = jw.table(fit, units=units)
+print(parameters[
+    "parameter", "value", "unit",
+    "minus", "plus",
+])
 
-# %% 计算静止系谱峰和各向同性等效能量。输入能量为 keV，fluence 为 erg/cm²。
+# %% 独立的源区与背景区计数示例
+snr = jw.snr(
+    20, 80, method="pp", alpha=0.1
+)
+print(round(snr, 2))
+
+# %% 另一个示例，已知红移和观测谱峰
+print(jw.rest_epeak(150, redshift=2))
+print(jw.rest_duration(30, redshift=2))
+
+# %% 由能量注量和 Band 谱计算各向同性等效能量
 burst = jw.energetics(
-    redshift=2, observer_band=(10, 1000), fluence=2e-6,
+    redshift=2, observer_band=(10, 1000),
+    fluence=2e-6,
     alpha=-1, beta=-2.3, epeak=150,
 )
-print(burst.samples["epeak_rest", "eiso", "extrapolated_fraction"])
+print(burst.samples["k_correction"])
+print(burst.samples["eiso"])
+print(burst.samples["extrapolated_fraction"])
 
-# %% 审核结果后可选保存。图片可覆盖同名文件，导表默认拒绝覆盖。
-# jw.save_figure(ax.figure, "lightcurve")
-# jw.export_table(parameters, "parameters")
+# %% 按需取消注释。图片会覆盖同名文件，导表默认拒绝覆盖。
+# images = jw.save_figure(ax.figure, "results/pulse")
+# files = jw.export_table(parameters, "results/parameters")
+
+# %% 有本地 OGIP 文件时，换成实际路径再取消注释。
+# data = jw.readfits("source.lc")
+# print(data.kind)

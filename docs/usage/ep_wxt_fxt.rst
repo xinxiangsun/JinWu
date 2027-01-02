@@ -8,6 +8,57 @@ WXT normal-pointing 提供从官方事件、响应和曝光产品到报告的可
 FXT 提供目录扫描和 L2/L3 后随分析流程，使用已配对的谱和响应完成逐观测分析。
 WXT slew 的运动曝光与响应需要专门验证，不能直接套用 pointing 假设。
 
+.. _ep-local-observe:
+
+用观测号分析本地产品
+--------------------
+
+如果已经有 WXT 或 FXT 的标准产品，可以用 ``jw.ep.observe`` 组织单仪器分析。
+先安装 ``python -m pip install "jinwu[ep]"``。涉及能谱拟合时，
+同一个 Python 环境还要能导入 ``xspec``，见 :doc:`../installation`。
+只有光变或一份 PHA 时，也可直接使用核心包的 :ref:`光变 <quick-files>` 或
+:ref:`谱分析 <quick-spectrum>` 入口。
+
+下面使用示意观测号和 ICRS 十进制度坐标。替换为实际观测号、源位置和产品根目录，
+选择独立的输出目录。``cloud=False`` 只从本地查找产品及已验证的下载，不提交云端任务。
+能谱拟合可能另行查询银河系吸收柱密度。已有核实值时用 ``galactic_nh_1e22`` 指定，
+单位为 10²² cm⁻²。
+
+.. code-block:: python
+
+   import jinwu as jw
+
+   report = jw.ep.observe(
+       "00000000001", instrument="wxt",
+       ra_deg=120.0, dec_deg=20.0,
+       data_root="data/wxt", output="analysis/wxt",
+       cloud=False,
+   )
+   print(report["status"], report["report"])
+   print(report["pending"])
+   print(report["products"].keys())
+
+观测号用 11 位字符串保留前导零。WXT 有多块 CMOS 时可用 ``cmos=`` 指定，
+多个观测按观测号顺序各给一项。处理 FXT 时改为 ``instrument="fxt"``，
+更换观测号、输入和输出路径，省略 ``cmos``。流程按观测号查找 A/B 模块。
+已有的 ``from jinwu.ep import observe`` 与 ``jw.ep.observe`` 是同一函数。
+
+.. list-table:: 按返回状态继续
+   :header-rows: 1
+   :widths: 30 70
+
+   * - ``report["status"]``
+     - 下一步
+   * - ``waiting_for_input``
+     - 查看 ``pending`` 中的观测号和原因。若为 ``missing_local_products``，先核对数据根目录和缺少的产品。
+   * - ``partial``
+     - 对照 ``report`` 指向的 ``observation_result.json``，检查已生成的产品和未完成的步骤。
+   * - ``completed``
+     - 在 ``products`` 中查找产物。若请求了时间拟合，另查 ``temporal_fits`` 中各项的状态，尤其是 ``requires_review``。
+
+补齐产品后，保持原分析配置和输出目录并传 ``resume=True``。
+需要联合 WXT、FXT，或处理已分区的事件时，见 :doc:`transient_analysis`。
+
 .. _wxt-instantaneous:
 
 由姿态重建 WXT 瞬时视场
@@ -84,6 +135,8 @@ WXT slew 的运动曝光与响应需要专门验证，不能直接套用 pointin
 参考 `EP Technical Handbook <https://ep.bao.ac.cn/ep/cms/files/Cycle1/EP%20Technical%20Handbook.pdf#page=24>`_
 和 `HEASoft coordinator <https://heasarc.gsfc.nasa.gov/docs/software/lheasoft/help/coordinator.html>`_。
 与 WXTDAS 的一致性只检验坐标转换，绝对定位精度需要独立天体参考。
+
+.. _wxt-pointing-input:
 
 WXT 输入与最小运行
 ------------------
@@ -299,6 +352,8 @@ WXT 报告选项
 启用报告时，目前仅支持 ``language="zh"``。其他语言为未来实现；
 例如 ``language="en"`` 会在运行入口抛出 ``NotImplementedError``，
 不会继续生成与配置不符的中文报告。关闭报告时不检查语言。
+
+.. _fxt-spectral-input:
 
 FXT 扫描与能谱
 --------------

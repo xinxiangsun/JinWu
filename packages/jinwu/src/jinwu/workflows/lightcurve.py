@@ -102,17 +102,46 @@ def _samples(time, value, error):
 
 def fit_lc(time, value=None, error=None, *, model, p0=None, bounds=None,
            method: Literal["trf", "lm"] = "trf", **options) -> FitResult:
-    """Fit a light curve or arrays of times, values and measurement errors.
+    """拟合光变采样点。可用 ``jw.fit_lc(t, y, error, model=...)`` 或直接传光变对象。
 
-    Pass a read_lc or net_lc result, or fit_lc(t, y, error, model="linear").
-    Times are seconds. Values keep their input unit. The standard deviation
-    can be scalar or per point, in the value unit. Omitting all errors gives
-    equal unit weights. Covariance is taken directly from Astropy.
-    Common models are linear, constant, gaussian, exponential, powerlaw
-    and broken_powerlaw. This entry fits sample values, not bin averages.
-    The short form uses the bound-aware TRF fitter. For an existing LM fit
-    use method="lm". Other options go to LightcurveFitter.fit. Inspect
-    success and message.
+    Parameters
+    ----------
+    time : array-like, Quantity, LightcurveData or NetLightcurve
+        一维采样时间，裸数按秒解释。有时间单位时换算为秒。
+        也可传 ``jw.read_lc`` 或 ``jw.net_lc`` 的结果，沿用对象的时间原点并省略 ``value``。
+    value : array-like or Quantity, optional
+        与时间逐点对应的计数率、流量等。允许负测量值，所选模型须适用于这些时间点。
+    error : float, array-like or Quantity, optional
+        正且有限的标准差，可传所有点共用的标量或逐点数组，单位与观测值一致。
+        显式传入时替换对象自带的误差。两者都没有时等权拟合。
+    model : str or Fittable1DModel subclass
+        必须按名称传入。常用 ``"constant"``、``"linear"``、``"gaussian"``、
+        ``"powerlaw"``、``"broken_powerlaw"`` 和 ``"exponential"``。
+    p0, bounds : optional
+        初值和一对上下界数组，均按模型参数顺序。例如高斯为振幅、中心、标准差。
+        省略初值时由拟合器估计。
+    method : {"trf", "lm"}
+        默认 ``"trf"`` 支持边界。复现使用旧拟合器默认方法的结果时选 ``"lm"``。
+    **options
+        其余选项传给 ``LightcurveFitter.fit``。观测误差请用 ``error`` 指定。
+
+    Returns
+    -------
+    FitResult
+        先检查 ``success`` 和 ``message``。``param_names`` 与 ``params`` 顺序一致。
+        协方差沿用 Astropy 的结果，可能不可用。``plot()`` 返回主图和残差图的坐标轴。
+
+    Notes
+    -----
+    这里在采样时刻求模型值。需要对时间箱内的活曝光积分时，用 ``jw.fit_binned_lc``。
+    等权拟合的参数误差假设单位散布。向 ``jw.table`` 传 ``units`` 可标注参数单位。
+
+    Examples
+    --------
+    >>> import jinwu as jw
+    >>> fit = jw.fit_lc([0, 1, 2, 3], [0.1, 1.2, 1.9, 3.1], error=0.2, model="linear")
+    >>> fit.param_names
+    ('slope', 'intercept')
     """
     from jinwu.timing.fit import LightcurveFitter
     from jinwu.utils._units import _values
@@ -142,11 +171,35 @@ def fit_lc(time, value=None, error=None, *, model, p0=None, bounds=None,
 
 
 def pulse(time, intensity=None, *, baseline=0., peak_index=None, max_gap=None) -> PulseShape:
-    """Measure a pulse from (time, intensity) or a light curve at its stored times.
+    """从单个脉冲的采样点量出峰时和半高全宽，无需拟合模型。
 
-    Use sample centers in seconds, rates or fluxes and a matching baseline.
-    For net_lc the intensity is the net rate. A missing half-height crossing
-    gives an incomplete pulse. Set max_gap in seconds to limit interpolation.
+    Parameters
+    ----------
+    time : array-like, Quantity, LightcurveData or NetLightcurve
+        至少三个严格递增的采样时刻，裸数按秒解释。也可传 ``jw.read_lc`` 或
+        ``jw.net_lc`` 的结果，此时省略 ``intensity``，沿用对象中的时间和观测值。
+    intensity : array-like or Quantity, optional
+        逐点强度，如净计数率或流量密度。净光变对象使用 ``net_rate``。
+    baseline : float or array-like
+        与强度同单位的常数或逐点基线。默认零，适用于已经扣除背景的数据。
+    peak_index : int, optional
+        从零开始的局部峰索引。默认选择最高峰，遇到分离的等高峰时需指定一个。
+    max_gap : float or Quantity, optional
+        允许插值的最大相邻时间间隔，裸数单位为秒。默认不限制。
+
+    Returns
+    -------
+    PulseShape
+        从峰向两侧线性插值寻找最近的半高交点。上升、衰减时间及 ``fwhm`` 带秒单位。
+        任一侧缺失时 ``status`` 为 ``"incomplete"``，``fwhm`` 和 ``asymmetry`` 为
+        ``None``。不估计采样和测量误差。
+
+    Examples
+    --------
+    >>> import jinwu as jw
+    >>> p = jw.pulse([0, 1, 2, 3, 4], [0, 2, 4, 2, 0])
+    >>> print(p.peak_time, p.fwhm)
+    2.0 s 2.0 s
     """
     from jinwu.timing.morphology import pulse_shape
 
@@ -242,10 +295,28 @@ def _lightcurve_arrays(path: Path):
 
 
 def build_net_lightcurve(source: str | Path, background: str | Path, *, alpha: float) -> NetLightcurve:
-    """Subtract alpha times the OFF rate, propagating independent errors.
+    """用 ``jw.net_lc`` 从两份对齐的 FITS 光变文件计算净计数率。
 
-    Files must share a clock and aligned bins. TIMEDEL may be a per-bin
-    column or a keyword. The returned bin centers and widths are in seconds.
+    Parameters
+    ----------
+    source, background : str or Path
+        源区和背景区光变，含 ``TIME`` 和 ``RATE`` 或 ``COUNTS``。
+        时间参考、绝对箱中心、箱宽和有效曝光比例须匹配。箱宽优先读 ``TIMEDEL`` 列。
+    alpha : float
+        将背景区计数率折算到源区的正比例，需从观测和区域信息核实。
+        净率等于 ``source_rate - alpha * background_rate``。
+
+    Returns
+    -------
+    NetLightcurve
+        ``time`` 和 ``bin_width`` 分别是相对于 ``timezero`` 的箱中心和箱宽，单位为秒。
+        ``net_rate`` 和 ``net_error`` 的单位是 count/s。误差按源区和背景区独立传播。
+
+    Notes
+    -----
+    已有计数时按各箱有效曝光换算为率。该函数不自动对齐或重分箱。
+    核实曝光与误差后，可直接把结果交给 ``jw.fit_lc`` 或 ``jw.pulse``。
+    已读入的两个光变对象可用 ``jinwu.ogip.datasets.netdata`` 在计数空间处理。
     """
 
     if not math.isfinite(float(alpha)) or float(alpha) <= 0:

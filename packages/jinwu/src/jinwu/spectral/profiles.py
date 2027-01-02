@@ -282,18 +282,47 @@ def scan(
     spectra, *, model="grbm", interval=None, transmission=None, bin_transmission=None,
     arf_mode="bin", quadrature_order=8, **parameters,
 ) -> ProfileScan:
-    """Scan a spectrum or list of spectra. Scalars are fixed, arrays are axes.
+    """扫描能谱参数。标量固定参数，递增数组定义扫描轴。
 
-    For example, scan(spectra, alpha=-1.8, beta=-2.3, epeak=[1, 10, 100]).
-    Energies are observer-frame keV or energy Quantities. Each grid must be
-    strictly increasing. Axes follow keyword order. Specify every shape term:
+    Parameters
+    ----------
+    spectra : PreparedSpectrum, PreparedJointSpectrum, ScanSpectrum or sequence
+        可以直接传入 ``jw.spectrum`` 的结果。联合扫描的计数谱应独立，
+        具有相同的源谱形和归一化。先确认时间覆盖与交叉定标。
+    model : str
+        默认 Band 谱（``"grbm"`` 或 ``"band"``）。每种谱形都要给全参数。
+    interval : pair of floats, optional
+        记录共同的起止时刻（秒）。不会切分事件，也不会替换各谱的曝光。
+    transmission, bin_transmission : callable, optional
+        固定透射率，按积分节点或入射能量箱给出，二选一。默认不加吸收。
+    arf_mode, quadrature_order : optional
+        有效面积的处理方式与逐能箱积分阶数，详见 ``profile_scan``。
+    **parameters
+        能量按观测者系 keV 或能量 Quantity 给出。至少一个参数是严格递增数组，
+        轴顺序与关键字顺序一致。Band 用 ``alpha``、``beta`` 及 ``epeak`` 或 ``e0``。
+        ``cutoffpl`` 用 ``photon_index`` 及 ``epeak`` 或 ``ecut``。
+        ``powerlaw`` 用 ``photon_index``。``bknpower`` 用 ``gamma1``、``gamma2``、``ebreak``。
 
-    * band or grbm: alpha, beta, and epeak or e0.
-    * cutoffpl: photon_index and epeak or ecut.
-    * powerlaw: photon_index.
-    * bknpower: gamma1, gamma2 and ebreak.
+    Returns
+    -------
+    ProfileScan
+        每个网格点重新优化共享的非负归一化。先看 ``best_fit``、``boundary`` 和
+        ``metadata["warnings"]``。``limits`` 的端点为 ``None`` 表示该侧未闭合。
+        统计量差阈值须显式选择，不自动换算成置信度。
 
-    See profile_scan for response, absorption and shared normalization choices.
+    Examples
+    --------
+    对已准备的 ``spec`` 固定两个指数，仅扫描谱峰能量。将 ``alpha`` 也换成
+    递增数组即可做二维扫描。
+
+    .. code-block:: python
+
+        import numpy as np
+        import jinwu as jw
+
+        result = jw.scan(spec, alpha=-1.8, beta=-2.3, epeak=np.geomspace(0.1, 3000, 161))
+        print(result.best_fit, result.boundary)
+        print(result.limits(delta_stat=2.706, log=True))
     """
     model = model.lower()
     if model == "band":

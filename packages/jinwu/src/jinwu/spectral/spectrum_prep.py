@@ -631,13 +631,41 @@ def spectrum(
     response: str | Path | None = None, background: str | Path | None = None,
     arf: str | Path | None = None, instrument: str | None = None, **options,
 ) -> PreparedSpectrum:
-    """Prepare a PHA for fitting or scanning, following its local OGIP links.
+    """从本地 PHA 准备能谱副本，供 ``jw.scan`` 或 ``jw.fit_spectrum`` 重复使用。
 
-    Supply an energy band in keV or as an energy Quantity and a new or empty
-    directory. Explicit paths take precedence over RESPFILE, BACKFILE and
-    ANCRFILE. Only files beside the source PHA are followed automatically.
-    Pass other options (e.g. source_row, background_row, channel_rule)
-    as in prepare_ogip_spectrum. No fitting or regrouping is done.
+    Parameters
+    ----------
+    source : str or Path
+        源谱路径。Type II 文件要另给从 1 开始的 ``source_row``。
+    band : pair of energies
+        观测者系能段的下、上界。裸数按 keV 解释，也可传能量 Quantity。
+    outdir : str or Path
+        用于存放副本的新目录或空目录。保留原始文件和已有分组。
+    response, background, arf : str or Path, optional
+        显式路径优先。未传入时只跟随源谱头 RESPFILE、BACKFILE、ANCRFILE
+        指定的同目录文件名。跨目录请提供实际路径。全响应已含有效面积时无需另给 ARF。
+    instrument : str, optional
+        仪器名，默认从源谱读取。源谱缺少该信息时显式传入。
+    **options
+        传给 ``prepare_ogip_spectrum``，包括 ``background_row``、``channel_rule``
+        和 ``exclude_channels``。这里只准备输入，不重新分组或拟合。
+
+    Returns
+    -------
+    PreparedSpectrum
+        检查 ``ready``、``diagnostics``、``energy_range_keV`` 和配套文件路径。
+        ``ready`` 只反映准备状态，仍需核对观测、提取区域和响应是否匹配。
+
+    Examples
+    --------
+    源谱已关联同目录响应和背景时，可用以下调用。请按观测修改能段和路径。
+
+    .. code-block:: python
+
+        import jinwu as jw
+
+        spec = jw.spectrum("source.pha", band=(0.5, 4), outdir="prepared")
+        print(spec.ready, spec.diagnostics)
     """
     import astropy.units as u
     from jinwu.utils._units import _values

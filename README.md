@@ -1,39 +1,104 @@
-# JinWu：Joint Inference for high energy transient light‑curve & spectral analysis With Unifying physical modeling
+# JinWu（金乌）
 
-## 项目简介 / Project Introduction
+用 Python 分析高能瞬变的光变和能谱。已有数组或 FITS 文件，可以直接用核心包测脉宽、拟合光变、扫描谱峰、计算 GRB 本征量。按观测号处理 Einstein Probe 数据时再安装 EP 插件。
 
-金乌（JinWu）是中国古代神话中的太阳神鸟，象征着光明、能量与希望。传说中，金乌为三足乌，栖于扶桑，驾驭太阳穿行于天际，赋予万物生机。以“金乌”为名，寓意本项目致力于高能瞬变天体（如伽马暴、超新星等）的联合光变曲线与光谱物理建模与推断，探索宇宙中最明亮、最剧烈的能量释放过程。
+[快速入门](https://jinwu.readthedocs.io/en/stable/quickstart.html) · [按任务查函数](https://jinwu.readthedocs.io/en/stable/api.html#daily-api) · [仪器指南](https://jinwu.readthedocs.io/en/stable/pipelines.html) · [可运行脚本](docs/quickstart.py)
 
-本项目旨在为高能天体物理领域的研究者，提供统一、灵活且易于扩展的分析工具，支持多种物理模型、数据拟合与推断方法，促进科学交流与创新。尤其是关于EP WXT, FXT的数据处理和产品pipeline.
+**已有 FITS 文件？** 直接用 `data = jw.readfits(path)` 读取，`data.kind` 查看产品类型。见[通用读取入口](#通用读取入口)。
 
-JinWu, the Golden Crow, is a legendary solar bird in ancient Chinese mythology, symbolizing light, energy, and hope. According to legend, JinWu is a three-legged bird dwelling in Fusang, driving the sun across the sky and bringing vitality to all things. Naming this project "JinWu" reflects our dedication to joint inference and physical modeling of high-energy transients (such as gamma-ray bursts and supernovae), aiming to explore the brightest and most energetic phenomena in the universe.
+## 先用一条光变试试
 
-This project provides a unified, flexible, and extensible toolkit for researchers and enthusiasts in high-energy astrophysics, supporting various physical models, data fitting, and inference methods, and fostering scientific communication and innovation.
+在 Python 3.11 及以上的环境安装核心包。下面的示例只用模拟数据，运行时无需联网、HEASoft 或仪器插件。
 
-Especially, this repo devoting on EP/WXT&FXT data products process.
-
-## 用一条光变试试
-
-在本仓库根目录执行 ``python docs/quickstart.py``，或在 Jupyter 中执行
-``%run docs/quickstart.py``。两个入口都使用模拟数据，不需要联网或 HEASoft。
-日常分析可以从下面几行开始。
+```bash
+python -m pip install "jinwu>=0.7.1"
+```
 
 ```python
 import jinwu as jw
 
-time = [0, 1, 2, 3, 4]
-rate = [-0.2, 1.1, 1.9, 2.8, 4.1]
-fit = jw.fit_lc(time, rate, error=0.2, model="linear")
+time = range(-5, 6)  # 相对触发时刻的秒数
+rate = [0.2, -0.3, 0.5, 2.6, 5.4, 8, 6.4, 2.4, 1.1, 0.1, -0.4]
+pulse = jw.pulse(time, rate)
+print(pulse.peak_time, pulse.fwhm)
+
+fit = jw.fit_lc(time, rate, error=0.3, model="gaussian")
 print(fit.summary())
 ax, residual = fit.plot(ylabel="Net rate (counts/s)")
 ```
 
-用 ``jw.`` 补全函数名，用 ``help(jw.fit_lc)`` 查看参数。
-[快速入门](docs/quickstart.rst)涵盖光变、能谱和 GRB 本征量。[按任务速查函数](docs/api.rst)。
-从 0.7.0 起可以直接使用 ``import jinwu as jw``。升级后请重启 Notebook 内核。
+**先看数据，再看拟合。** 这条净计数率曲线的采样峰时为 0 s，半高全宽为 3.1 s。`error=0.3` 表示各点的标准差均为 0.3 count/s。高斯模型用全部样本拟合，得到的中心约为 0.084 s。图下方是观测值减模型值的残差。
 
-只装核心包就能运行上例。安装 EP 插件后可以直接用 `jw.ep.observe`，
-也可以沿用 `from jinwu.ep import observe`。`import jinwu` 不会加载仪器包。
+![模拟脉冲的高斯拟合和残差，包含触发前与负净计数率样本](docs/_static/quickstart-pulse.png)
+
+继续用同一个 `fit` 查看参数、保存图片或导表，无需重新拟合。
+
+```python
+units = {"amplitude": "ct / s", "mean": "s", "sigma": "s"}
+parameters = jw.table(fit, units=units)
+print(parameters)
+images = jw.save_figure(ax.figure, "results/pulse")
+files = jw.export_table(parameters, "results/parameters")
+```
+
+`images["png"]` 是图片路径。`files["ecsv"]`、`files["aastex"]` 和 `files["mrt"]` 分别指向参数表、论文表格和机器可读表。图片会覆盖同名文件，导表默认拒绝覆盖。
+
+在仓库根目录执行 `python docs/quickstart.py`，或在 Jupyter 中执行 `%run docs/quickstart.py`，可跑完模拟示例。脚本默认不写文件。Notebook 中可输入 `jw.` 后按 Tab 补全，或用 `help(jw.fit_lc)` 查看参数。
+
+## 通用读取入口
+
+将文件名换成本地产品路径。事件、光变、能谱和响应都可以交给 `jw.readfits`。
+
+```python
+import jinwu as jw
+
+data = jw.readfits("source.lc")
+print(data.kind)
+if data.kind == "lc":
+    print(data.time[:5], data.value[:5])
+```
+
+也可以用 `jw.readfits(path, kind="pha")` 指定类型。读取谱文件只返回谱本身，
+需要连同背景和响应一起准备时用 `jw.spectrum`。各类型的字段和时间原点见 [FITS 读写指南](docs/usage/ogip.rst)。
+
+从 0.7.1 起可直接用 `jw.readfits`。在 0.7.0 中用 `from jinwu.io import readfits` 调用同一函数。
+
+## 手上已有数据，从哪里开始
+
+| 输入 | 常用调用 | 先看什么 |
+|---|---|---|
+| 本地 OGIP FITS 产品 | `data = jw.readfits(path)` | `data.kind` 和相应的数据字段 |
+| 已扣背景的光变文件 | `lc = jw.read_lc("net.lc")` | [时间、计数或计数率、误差](docs/usage/ogip.rst) |
+| 对齐的源、背景光变 | `net = jw.net_lc(src, bkg, alpha=scale)` | [净计数率与传播误差](docs/usage/lightcurve.rst) |
+| 源、背景事件 | `dur = jw.txx(src_evt, background=bkg_evt, alpha=scale)` | [T90、起止时间与误差状态](docs/usage/duration.rst) |
+| 已有 PHA 和响应 | `spec = jw.spectrum(pha, band=(0.5, 4), outdir="prep")` | [配套文件、能段和准备诊断](docs/usage/spectral.rst) |
+| 准备好的独立计数谱 | `scan = jw.scan(spec, alpha=-1, beta=-2.3, epeak=grid)` | [最优点、搜索边界与区间](docs/usage/spectral_profiles.rst) |
+| 红移、谱形和能量注量 | `jw.energetics(...)` | [静止系谱峰、各向同性等效能量与带外占比](docs/usage/energetics.rst) |
+
+表中路径、能段、谱形和网格须按数据指定。`net_lc` 的 `alpha` 缩放背景计数率，`txx` 的 `alpha` 缩放背景计数。`scan` 的 `alpha` 是 Band 谱低能指数。
+
+### 已有 GRB 测量值
+
+```python
+import jinwu as jw
+
+print(jw.rest_epeak(150, redshift=2))    # 450 keV
+print(jw.rest_duration(30, redshift=2))  # 10 s
+burst = jw.energetics(
+    redshift=2, observer_band=(10, 1000), fluence=2e-6,
+    alpha=-1, beta=-2.3, epeak=150,
+)
+print(burst.samples["k_correction", "eiso", "extrapolated_fraction"])
+```
+
+上例的能量注量为观测者系 10–1000 keV 内的 2×10⁻⁶ erg/cm²，目标为静止系 1–10000 keV。输入是单组模拟值。要传播不确定度，可以传入逐行配对的后验样本，再看 `burst.summary()`。
+
+### 需要仪器功能
+
+安装 `jinwu[ep]` 后，用 `jw.ep.observe` 从观测号和坐标分析 WXT 或 FXT 产品。安装 `jinwu[fermi]` 后，用 `jw.fermi.gbm` 进入 GBM。`import jinwu as jw` 按需加载各子包，仍支持 `from jinwu.ep import observe` 等独立导入。已打开的 Notebook 在安装或升级后请重启内核。
+
+- [WXT / FXT 本地观测分析](docs/usage/ep_wxt_fxt.rst) · [Fermi GBM](docs/usage/fermi_gbm.rst) · [GECAM](docs/usage/gecam.rst)
+- [联合能谱](docs/usage/spectral.rst) · [光谱时滞](docs/usage/spectral_lags.rst) · [多仪器覆盖](docs/usage/gw_coverage.rst)
 
 ## 安装前置条件
 
@@ -64,7 +129,7 @@ python -m pip install --upgrade "jinwu[ep]"
 启用 Rattler、`conda-forge` 和 `conda-pypi` 后，可以在目标环境中安装日常分析依赖。
 
 ```bash
-conda install 'jinwu=0.7.0[extras=conda]'
+conda install 'jinwu=0.7.1[extras=conda]'
 ```
 
 与 pip 的 `jinwu[all]` 相比，这个组只少了 Rust 加速包 `jinwurs`。两者都不自动安装 Swift。
@@ -172,6 +237,12 @@ pip install "jinwu[cluster]"     # 聚类分析 (pandas/seaborn/scikit-learn)
 pip install "jinwu[rust]"        # Rust 加速重采样 (jinwurs)
 pip install "jinwu[docs]"        # 文档构建
 ```
+
+## 关于 JinWu
+
+JinWu 的名字取自中国神话中的太阳神鸟「金乌」，英文全称为 Joint Inference for high energy transient light-curve & spectral analysis With Unifying physical modeling。
+
+JinWu is a Python toolkit for high-energy transient light curves and spectra, with dedicated workflows for Einstein Probe WXT and FXT observations. Start with the core package and add the instrument support you need.
 
 ## License / 许可证
 

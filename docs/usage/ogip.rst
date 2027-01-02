@@ -1,20 +1,114 @@
 OGIP 数据、读写与变换
 =====================
 
-选择对象
-------------
+.. _readfits-guide:
 
-``read_pha``、``read_arf``、``read_rmf``、``read_lc``、``read_evt`` 返回对应 dataclass；
-``readfits`` 根据 FITS 内容自动判断类型。对象保留文件路径、header 与 OGIP 元数据。
-``LightcurveDataset``、``SpectrumDataset`` 与 ``JointDataset`` 用于组合源、背景与分析信息。
+通用读取入口 jw.readfits
+------------------------
+
+读取一份本地 OGIP FITS 产品时，用 ``jw.readfits(path)`` 即可。
+结果是对应的数据对象，``data.kind`` 给出类型。以下各段都使用本地产品，
+请先替换文件名。顶层入口的版本说明见 :ref:`readfits-install`。
 
 .. code-block:: python
 
-   from jinwu.io import readfits, read_pha, read_rmf
-   obj = readfits('source.pha')
-   pha = read_pha('source.pha')
-   rmf = read_rmf('source.rmf')
-   print(obj.kind, pha.exposure, pha.channels.shape)
+   import jinwu as jw
+
+   data = jw.readfits("source.pha")
+   print(data.kind)
+   if data.kind == "pha":
+       print(data.exposure, len(data.channels))
+
+``kind`` 默认留空。程序按文件名和 FITS 结构推断产品类型，响应还会检查矩阵数量、
+分类和面积单位。已知类型时可以直接传 ``kind``，例如读取名为 ``source.fits`` 的事件表，
+使用 ``jw.readfits("source.fits", kind="evt")``。该参数选择读取器，不做格式转换。
+
+.. list-table:: 从返回类型找到常用字段
+   :header-rows: 1
+   :widths: 22 28 50
+
+   * - ``data.kind``
+     - 返回对象
+     - 常用字段
+   * - ``"evt"`` 事件
+     - ``EventData``
+     - ``time``、``timezero``、``gti_start``、``gti_stop``
+   * - ``"lc"`` 光变
+     - ``LightcurveData``
+     - ``time``、``value``、``error``、``is_rate``
+   * - ``"pha"`` 通道谱
+     - ``PhaData``
+     - ``channels``、``counts``、``rate``、``exposure``
+   * - ``"arf"`` 有效面积
+     - ``ArfData``
+     - ``energ_lo``、``energ_hi``、``specresp``
+   * - ``"rmf"`` 重分布矩阵
+     - ``RmfData``
+     - ``channel``、``e_min``、``e_max``
+   * - ``"rsp"`` 单份全响应
+     - ``RspData``
+     - ``channel``、``energ_lo``、``energ_hi``、``dense_matrix``
+   * - ``"rsp2"`` 多时段全响应
+     - ``Rsp2Data``
+     - ``data[0]`` 是第一份响应，``tstart``、``tstop`` 给出各时段边界
+
+同样的类型对应同一个读取器。``jw.readfits(path, kind="lc")`` 和 ``jw.read_lc(path)``
+均返回光变对象。只需读取响应头和通道边界时，使用专用的
+``jw.read_rmf(path, read_matrix=False)`` 可以避免载入矩阵。
+
+**读取范围。** 类型推断优先识别 ``.arf``、``.pha`` 和 ``.pi`` 等后缀。
+文件名与内容不一致时，先核对扩展和列名再指定类型。普通图像和自定义 FITS 表可用
+``astropy.io.fits``。读取函数不会自动运行 ``validate()``、扣除背景或检查多文件配对。
+读到对象后还要核实文件中的时间原点、单位和曝光，缺少的可选字段可能为 ``None``。
+
+已知产品类型时
+--------------
+
+专用函数与通用入口可以混用。下面的变量供本页后续例子使用。
+只读取自己需要的文件即可。
+
+.. code-block:: python
+
+   import jinwu as jw
+
+   event = jw.read_evt("source.evt")
+   curve = jw.read_lc("source.lc")
+   pha = jw.read_pha("source.pha")
+   rmf = jw.read_rmf("source.rmf", read_matrix=False)
+   arf = jw.read_arf("source.arf")
+   print(pha.exposure, len(pha.channels))
+   print(curve.timezero, curve.time[:5], curve.value[:5])
+
+只读源谱时不会跟随文件头加载背景或响应。要将它们准备好用于拟合或扫描，
+从 :ref:`jw.spectrum <quick-spectrum>` 开始。要组合多个文件和分析信息，
+可以使用 ``LightcurveDataset``、``SpectrumDataset`` 与 ``JointDataset``。
+
+从两个文件或两个光变对象扣背景
+--------------------------------
+
+两份文件具有相同的时间参考、分箱和曝光比例时，``jw.net_lc`` 返回净计数率及其误差。
+若已经读成光变对象，可用 ``netdata`` 在计数空间相减。以下两种写法按需选择。
+
+.. code-block:: python
+
+   import jinwu as jw
+
+   net = jw.net_lc("source.lc", "background.lc", alpha=0.1)
+   print(net.timezero, net.net_rate[:5], net.net_error[:5])
+
+.. code-block:: python
+
+   from jinwu.ogip.datasets import netdata
+
+   src = jw.read_lc("source.lc")
+   bkg = jw.read_lc("background.lc")
+   combined = netdata(src, bkg)
+   print(combined.timezero, combined.value[:5])
+
+``alpha=0.1`` 只是从背景区到源区的计数率比例示例。``netdata`` 默认从区域和曝光
+信息推导计数比例，也可显式传 ``ratio=``。曝光不同时要分别核对两种比例。
+比较两条结果前还要统一时间零点、有效时间、计数与计数率的约定。
+已扣除的背景不要再扣一次。见 :doc:`time_gti` 与 :doc:`lightcurve`。
 
 响应与区域缩放
 --------------
@@ -30,11 +124,12 @@ ARF 提供有效面积。``read_rsp`` 读取已包含有效面积的单个 RSP/D
 
 .. code-block:: python
 
-   from jinwu.io import read_rsp, read_rsp2, write_rsp
+   import jinwu as jw
+   from jinwu.io import write_rsp
 
-   rsp = read_rsp("source.rsp")
+   rsp = jw.readfits("source.rsp")
    write_rsp(rsp, "response-copy.rsp")
-   gbm_responses = read_rsp2("gbm.rsp2")
+   gbm_responses = jw.readfits("gbm.rsp2")
    first_response = gbm_responses[0]
 
 ``RspData.fold`` 接收与入射能量格点逐 bin 对齐的积分光子通量
@@ -44,8 +139,27 @@ GBM 的时段选择与曝光加权由其 pipeline 执行，拟合入口接收选
 工具见 :func:`jinwu.ogip.validation.check_response_compatibility` 与
 :func:`jinwu.io.channel_mask_from_ebounds`。
 
-源/背景关系依赖 EXPOSURE、BACKSCAL、AREASCAL 与区域定义。
-``netdata`` 提供源减背景与误差传播，不能代替不同时间网格、GTI 或曝光图的科学核验。
+PHA 没有 EBOUNDS 时，可从匹配的 RMF 取通道边界。沿用上面的 ``pha`` 和 ``rmf``，
+下例为观测者系 0.3–2 keV 的通道选择示意。
+
+.. code-block:: python
+
+   import numpy as np
+   from jinwu.io import channel_mask_from_ebounds
+   from jinwu.ogip.base import EnergyBand
+
+   band = EnergyBand(emin=0.3, emin_unit="keV", emax=2.0, emax_unit="keV")
+   ebounds = pha.ebounds
+   if ebounds is None:
+       if any(x is None for x in (rmf.channel, rmf.e_min, rmf.e_max)):
+           raise ValueError("需要带 EBOUNDS 的匹配响应")
+       ebounds = (rmf.channel, rmf.e_min, rmf.e_max)
+   if not np.array_equal(ebounds[0], pha.channels):
+       raise ValueError("PHA 与 EBOUNDS 通道顺序不一致，应先按编号映射")
+   mask = channel_mask_from_ebounds(ebounds, band)
+
+掩码与 EBOUNDS 的通道顺序一致。ARF 的入射能量网格不能替代探测器通道边界。
+源和背景的关系还取决于 EXPOSURE、BACKSCAL、AREASCAL 与区域定义。
 曝光不均匀的 WXT 区域处理见 :doc:`ep_wxt_fxt`。
 
 轻量 DS9 区域读取器保留 ``-circle`` 等排除区域，并在包含区域的并集后扣除它们。

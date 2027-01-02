@@ -58,15 +58,31 @@ def _lightcurve_parameters(fit):
 
 
 def parameter_table(parameters, *, units=None):
-    """Return an Astropy table from a JinWu fit record or named measurements.
+    """把拟合结果或测量值整理成一行一个参数的 Astropy 表。
 
-    Supply a successful light-curve FitResult, a BinnedLightcurveFit or its
-    summary, a saved spectral fit including its parameters and settings,
-    or a mapping from names to scalars, Quantities or records.
-    Records support value, unit, error (symmetric or minus/plus distances),
-    limit ('upper' or 'lower'), confidence and status. The units mapping
-    sets output units. For XSPEC use the complete fit so failed profiles
-    and links are recognized. No limit is inferred from a fit boundary.
+    Parameters
+    ----------
+    parameters : FitResult, BinnedLightcurveFit or mapping
+        ``jw.fit_lc`` 的成功结果、分箱拟合结果或其摘要、XSPEC 拟合字典，
+        也可传参数名到数值、Quantity 或测量记录的映射。
+        记录支持 ``value``、``unit``、``error``、``limit``、``confidence`` 和 ``status``。
+        XSPEC 请传完整拟合字典，以保留区间失败、固定及关联信息。
+    units : mapping, optional
+        以参数名指定输出单位。对裸数给出其实际单位，带单位的量会转换到指定单位。
+
+    Returns
+    -------
+    astropy.table.Table
+        ``minus`` 和 ``plus`` 是误差幅度。不可用时保留掩码，另查 ``status``。
+        ``kind`` 区分点估计和显式给出的上下限，不从拟合触边推断上限。
+
+    Examples
+    --------
+    >>> import jinwu as jw
+    >>> table = jw.table({"duration": {"value": 3.1, "error": (0.2, 0.4)}},
+    ...                  units={"duration": "s"})
+    >>> print(table["minus"][0], table["plus"][0])
+    0.2 0.4
     """
     if not isinstance(parameters, Mapping):
         parameters = _lightcurve_parameters(parameters)
@@ -164,12 +180,16 @@ def _mrt(table, caption):
 
 def export_parameter_table(parameters, base, *, caption="Fitted parameters", label="tab:parameters",
                            units=None, digits=4, formats=("aastex", "ecsv", "mrt"), overwrite=False):
-    """Write AASTeX deluxetable*, full precision ECSV and an AAS MRT.
+    """一次写出 AASTeX、ECSV 和 MRT，返回格式名到文件路径的字典。
 
-    Accept parameter_table inputs or its returned table. Base is a path
-    stem without extension. Only the printed values use digits. Give
-    literal caption text and a LaTeX label. Supply paper title and authors
-    in the MRT header at submission. Return a mapping of formats to paths.
+    ``parameters`` 接受 ``jw.table`` 的输入或结果表。已成表时沿用表中单位，
+    请勿再传 ``units``。``base`` 是不含扩展名的文件名前缀。
+    默认写入 ``.tex``、``.ecsv``、``.mrt``，任一目标已存在时会拒绝覆盖。
+    只需一份表可用 ``files = jw.export_table(fit, "results/fit", formats="ecsv")``，
+    通过 ``files["ecsv"]`` 获取路径。确认可替换旧文件后再用 ``overwrite=True``。
+
+    ``digits`` 控制显示精度，ECSV 保留原始数值精度。``caption`` 为单行纯文字，
+    ``label`` 是 LaTeX 表格标签。提交 MRT 前请补充文题和作者。
     """
     if isinstance(parameters, Table):
         if units or not set(_COLUMNS).issubset(parameters.colnames):

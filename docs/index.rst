@@ -1,85 +1,77 @@
 JinWu 使用手册
 ==============
 
-**从观测产品到可追溯的光变、能谱与统计推断。**
+用 JinWu 读取 FITS、测脉宽、拟合光变和能谱、计算 GRB 本征量。
+已有文件时用 :ref:`通用读取入口 <readfits-guide>` ``data = jw.readfits(path)``。
+没有观测数据也可以 :doc:`安装核心包 <installation>`，先试一条模拟光变。
 
-第一次使用可从 :doc:`quickstart` 开始。日常分析只需 ``import jinwu as jw``，
-然后按 :ref:`任务速查 <daily-api>` 选择函数。
+.. literalinclude:: quickstart.py
+   :language: python
+   :start-after: # %% 测量脉冲
+   :end-before: # %% 拟合与残差
 
-JinWu（金乌）为高能瞬变分析提供统一的数据对象、时间处理、统计接口和仪器流程。
-本手册覆盖当前 |release| 版本，包括 WXT、Swift BAT/XRT、Fermi GBM、GW 覆盖，
-以及有符号净计数时标、计数实验 SNR 和 Haar MVT。工作区功能不等同于已发布 wheel；安装时请核对版本。
+采样峰时为 **0 秒**，半高全宽为 **3.1 秒**。
+用同一组数据调用 ``jw.fit_lc`` 即可拟合、画残差、导出参数表。
+
+:doc:`快速入门 <quickstart>` · :download:`下载脚本 <quickstart.py>` · :ref:`函数速查 <daily-api>`
+
+从手上的数据开始
+----------------
 
 .. container:: jinwu-start-grid
 
    .. container:: jinwu-start-card
 
-      **第一次使用**
+      **数组或光变文件**
 
-      :doc:`installation` → :doc:`quickstart`：选择依赖，理解数据与单位。
+      用 ``jw.readfits`` 读文件，``jw.pulse`` 测脉宽，``jw.fit_lc`` 拟合。
+      有源区和背景区文件时，先用 ``jw.net_lc``。
 
-   .. container:: jinwu-start-card
-
-      **已有观测数据**
-
-      :doc:`pipelines`：按仪器选择输入、运行入口、阶段与产物。
+      :ref:`读光变和扣背景 <quick-files>` · :ref:`拟合与导表 <quick-fit>`
 
    .. container:: jinwu-start-card
 
-      **需要一个分析方法**
+      **事件或分能段计数**
 
-      :doc:`user_guide`：时间、背景、时标、拟合、上限与绘图。
+      用 ``jw.txx`` 量 T50 / T90，``jw.snr`` 算计数显著性，
+      ``jw.lags`` 量能段间的时滞。
+
+      :ref:`显著性示例 <quick-snr>` · :doc:`时标 <usage/duration>` · :doc:`时滞 <usage/spectral_lags>`
 
    .. container:: jinwu-start-card
 
-      **查询具体接口**
+      **PHA 谱和响应**
 
-      :doc:`api`：按定义模块查看参数、返回值、单位和源码。
+      用 ``jw.spectrum`` 准备一次，交给 ``jw.scan``
+      扫描谱峰，或用 ``jw.fit_spectrum`` 调用 XSPEC。
 
-选择适合的起点
---------------
+      :ref:`准备与扫描 <quick-spectrum>` · :doc:`XSPEC 拟合 <usage/spectral>`
 
-.. list-table::
-   :header-rows: 1
-   :widths: 25 45 30
+   .. container:: jinwu-start-card
 
-   * - 你要做什么
-     - 起点
-     - 主要依赖
-   * - 读 FITS、处理时间或绘制光变
-     - :doc:`usage/ogip`、:doc:`usage/time_gti`、:doc:`usage/visualization`
-     - 核心 jinwu
-   * - T50/T90、计数显著性或光变拟合
-     - :doc:`usage/duration`、:doc:`usage/significance`、:doc:`usage/lightcurve`
-     - 按方法准备 ON/OFF 与曝光
-   * - XSPEC 或 BXA 能谱分析
-     - :doc:`usage/spectral`、:doc:`usage/bxa_fitting`
-     - HEASoft / PyXspec；BXA 可选
-   * - 联合约束谱峰、检查区间是否闭合
-     - :doc:`usage/spectral_profiles`
-     - 核心 jinwu，固定 XSPEC 吸收可选
-   * - GRB 本征物理量、多事件叠加或经验关系
-     - :doc:`usage/energetics`、:doc:`usage/stacking`、:doc:`usage/relations`
-     - 核心 jinwu，按方法准备测量、似然或成对后验
-   * - 暗暴、高红移候选或余辉分析
-     - :doc:`usage/optical`、:doc:`usage/afterglow`
-     - 默认消光曲线使用 ``jinwu[optical]``
-   * - 脉冲与背景检查、比较流程或导表
-     - :doc:`usage/transient_diagnostics`、:doc:`usage/results`
-     - 核心 jinwu
-   * - WXT、Swift、GBM 或 GW 数据处理
-     - :doc:`pipelines`
-     - 对应仪器包与任务依赖
-   * - 分解 X 射线吸收的元素贡献
-     - :doc:`usage/absorption_budget`
-     - HEASoft / PyXspec 与吸收模型数据
+      **红移、谱形或后验样本**
 
-本版本的能力边界
+      用 ``jw.rest_epeak`` 换算谱峰，``jw.energetics``
+      计算能段修正、各向同性等效能量和光度。
+
+      :ref:`单次测量 <quick-energy>` · :doc:`联合样本与误差传播 <usage/energetics>`
+
+按观测号处理数据
 ----------------
 
-读取成功、拟合结束或文件存在都不足以验证科学结论。流程保留
-needs_review、误差失败、背景校准不足与数据缺失等状态。
-:doc:`known_issues` 说明影响使用的已知限制；:doc:`overview` 区分完整流程、公共接口和实验功能。
+装好 ``jinwu[ep]`` 后可用 :ref:`jw.ep.observe <ep-local-observe>` 处理 WXT 或 FXT 本地产品。
+Fermi GBM、GECAM、Swift 和 GW 也有各自的 :doc:`仪器入口 <pipelines>`。
+只做通用分析时，用核心包即可。详见 :doc:`installation`。
+
+更多分析
+--------
+
+* :doc:`光学消光与暗暴 <usage/optical>` · :doc:`余辉起始与闭合关系 <usage/afterglow>` · :doc:`脉冲、谱演化和背景稳健性 <usage/transient_diagnostics>`
+* :doc:`上限 <usage/upperlimits>` · :doc:`多事件叠加 <usage/stacking>` · :doc:`GRB 经验关系 <usage/relations>` · :doc:`吸收成分 <usage/absorption_budget>`
+* :doc:`结果比较与论文表格 <usage/results>` · :doc:`绘图 <usage/visualization>` · :doc:`全部分析指南 <user_guide>`
+
+采用结果前检查时间参考、能段、背景和误差状态。遇到 ``needs_review``、
+部分完成或数据缺失时，请查看 :doc:`流程与能力范围 <overview>` 和 :doc:`known_issues`。
 
 .. toctree::
    :maxdepth: 2

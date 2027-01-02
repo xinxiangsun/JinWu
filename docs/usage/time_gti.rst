@@ -4,13 +4,23 @@
 任务时间
 ------------
 
-使用注册的任务格式转换 MET；EP 的入口如下：
+使用注册的任务格式转换 MET。以下模拟 EP 的任务秒，直接用核心包即可。
 
 .. code-block:: python
 
-   from jinwu.time import Time, mission_time_format, time_from_mission_seconds
-   t = Time(100.0, format='ep')
+   import jinwu as jw
+
+   t = jw.Time(100.0, format="ep")
    print(t.utc.isot)
+
+已经知道相对触发时刻的秒数时，先确定该触发的任务时刻。
+``jw.Time`` 转换时间表示，不能据此判定文件是否已经完成时钟或质心校正。
+批量处理不同任务时也可按任务名称查询对应格式。
+
+.. code-block:: python
+
+   from jinwu.time import mission_time_format, time_from_mission_seconds
+
    print(mission_time_format('EP'))
    assert time_from_mission_seconds('unknown', 100.0) is None
 

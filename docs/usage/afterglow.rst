@@ -27,6 +27,10 @@
    print(peak.fit.summary["parameters"], peak.fit.summary["chi_square"])
    print(smooth_peak_time(100*u.s, 3., -1., smoothness=1.))
 
+如果已经用 ``fit = jw.fit_binned_lc(bins, model="smoothly_broken_powerlaw")``
+完成拟合，直接用 ``peak = jw.afterglow_peak(fit)`` 复用该结果。有效时间区间
+``gtis`` 应在拟合时传入。可用 ``jw.table(peak.fit)`` 查看分箱拟合参数。
+
 默认按曝光积分拟合平滑折断幂律，固定平滑度 :math:`k=1`。
 JinWu 用带符号的时间幂指数，初期 :math:`a>0`，后期 :math:`b<0`。
 平滑折断幂律的最大值位于

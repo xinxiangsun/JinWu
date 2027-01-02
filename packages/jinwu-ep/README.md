@@ -6,8 +6,11 @@ discovery, WXT pointing-mode data reduction orchestration, event/light-curve
 products and spectral extraction helpers.
 
 ```bash
-python -m pip install -e ./packages/jinwu -e './packages/jinwu-ep[epta]'
+python -m pip install "jinwu[ep]>=0.7.1"
 ```
+
+For local products, start with [`jw.ep.observe`](https://jinwu.readthedocs.io/en/stable/usage/ep_wxt_fxt.html#ep-local-observe).
+Install `jinwu-ep[epta]` for the optional catalogue queries below.
 
 Import the normal-pointing workflow as
 `from jinwu.ep.wxt import WXTPointingInput, WXTPointingPipeline`.
@@ -93,26 +96,20 @@ TA 复用已生成的 WXT 工作区和 FXT 谱，在指定输出目录生成汇�
 
 ## 按观测号运行
 
-在包含本次工作树的 `hea` 环境中安装入口和两个包：
-
-```bash
-conda activate hea
-python -m pip install -e ./packages/jinwu -e ./packages/jinwu-ep
-```
-
-`observe` 从指定的数据目录定位观测，自动把能谱拟合、计数和通量光变写入输出目录。
-在使用 `hea` Python 内核的 Jupyter Notebook 中，直接导入并运行：
+`jw.ep.observe` 从指定的数据目录定位观测，将能谱拟合、计数和通量光变写入输出目录。
+将示例中的观测号、坐标和路径换成自己的值。`cloud=False` 只使用本地产品。
 
 ```python
-from jinwu.ep import observe
+import jinwu as jw
 
-result = observe(
+result = jw.ep.observe(
     "00000000001",
     instrument="wxt",
     ra_deg=120.0,
     dec_deg=20.0,
     data_root="/path/to/archive",
     output="analysis/EP-example",
+    cloud=False,
     spectral_models=["powerlaw_fixed_gal", "powerlaw_free_nh"],
     lightcurve_model="broken_powerlaw",
     observable="flux",
@@ -120,7 +117,7 @@ result = observe(
 result["status"], result["products"], result["temporal_fits"]
 ```
 
-`observe()` 返回与 `observation_result.json` 同内容的字典，`result["report"]` 提供其路径。
+也可以直接 `from jinwu.ep import observe`。`observe()` 返回与 `observation_result.json` 同内容的字典，`result["report"]` 提供其路径。
 本地缺数据或任务暂停时，可查看 `result["pending"]`。
 在终端用同一流程执行同样的分析时，使用另一个输出目录：
 

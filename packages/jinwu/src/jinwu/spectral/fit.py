@@ -66,23 +66,40 @@ def fit_spectral(
     model: str | None = None,
     **kwargs: Any,
 ):
-    """Unified entry point that routes a prepared fit to the selected method.
+    """用 ``jw.fit_spectrum`` 拟合已准备的谱，需要可用的 PyXspec 环境。
 
-    The effective ``method`` resolves, from highest to lowest priority, as:
-    explicit ``method`` argument > ``settings.method`` >
-    :func:`jinwu.settings.get_fit_settings`.  Routing:
+    ``prepared`` 可传 ``jw.spectrum`` 的结果、联合谱或已准备谱的序列。
+    ``model`` 为 XSPEC 表达式，``outdir`` 指定产物目录。例中柱密度是示意值，
+    单位为 10²² cm⁻²，请按实际视线修改。
 
-    - ``"mle"``   -> :func:`fit_prepared` (returns its result ``dict``).
-    - ``"chain"`` -> :func:`fit_prepared` then :func:`run_xspec_chain` on the
-      still-loaded XSPEC session; the :class:`XspecChainResult` is attached under
-      ``result["xspec_chain"]`` and the ``dict`` is returned.
-    - ``"bxa"``   -> :func:`jinwu.spectral.bxa_fit.fit_prepared_bxa` (imported lazily);
-      returns a ``BXAFitResult``.
+    .. code-block:: python
 
-    Give an XSPEC expression as ``model`` or the original ``model_name``.
-    ``kwargs`` are forwarded to the underlying fit function.  Chain-specific
-    options are supplied via ``chain_path`` / ``chain_kwargs`` so they never
-    collide with ``fit_prepared`` arguments.
+        import jinwu as jw
+
+        fit = jw.fit_spectrum(
+            spec, model="tbabs*powerlaw", method="mle", outdir="fit",
+            galactic_nh_1e22=0.05, stat_method="cstat",
+        )
+        print(fit["statistics"])
+        print(jw.table(fit))
+
+    先核对实际统计量、残差和误差状态。``model`` 和原有 ``model_name`` 任选一个。
+    方法优先使用显式指定的 ``method``，随后是 ``settings.method``，最后是
+    :func:`jinwu.settings.get_fit_settings` 中的设置。
+
+    Returns
+    -------
+    dict or BXAFitResult
+        ``"mle"`` 返回拟合字典。``"chain"`` 在拟合后的 XSPEC 会话中运行链，
+        将 ``XspecChainResult`` 放在字典的 ``"xspec_chain"`` 键下。
+        ``"bxa"`` 需要额外的 BXA 环境，返回 ``BXAFitResult``。
+
+    Notes
+    -----
+    拟合阶段的关键字传递给对应后端。链路径和选项分别用 ``chain_path``、
+    ``chain_kwargs`` 传入。详见 :func:`jinwu.integrations.xspec.fit.fit_prepared`、
+    :func:`jinwu.integrations.xspec.fit.run_xspec_chain` 和
+    :func:`jinwu.spectral.bxa_fit.fit_prepared_bxa`。
     """
     if settings is not None and not isinstance(settings, FitConfig):
         raise TypeError("settings must be a FitConfig instance or None")

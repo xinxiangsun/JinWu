@@ -121,14 +121,27 @@ def liso(peak_flux, redshift, k=1, *, cosmology=Planck18):
 
 
 def restframe_epeak(epeak, redshift):
-    """Convert an observed nu-Fnu peak energy (default keV) to rest-frame keV."""
+    """将观测者系 νFν 谱峰能量换算到静止系，返回带 keV 单位的量。
+
+    ``epeak`` 可以是按 keV 表示的正数、数组或能量 Quantity。
+    如果手上只有 Band 谱的 ``e0`` 和指数，请把谱形和测量值传给 ``jw.energetics``。
+
+    >>> import jinwu as jw
+    >>> print(jw.rest_epeak(150, redshift=2))
+    450.0 keV
+    """
     return _values(epeak, u.keV, "epeak", positive=True) * (1 + _redshift(redshift)) * u.keV
 
 
 def restframe_duration(duration, redshift):
-    """Correct an observed duration (default s) for time dilation, returning s.
+    """按红移校正观测时长的时间膨胀，返回带秒单位的量。
 
-    This does not remeasure a duration in a different spectral band.
+    ``duration`` 可以是按秒表示的正数、数组或时间 Quantity。
+    此调用保留原测量的观测能段，不重新提取事件或测量其他能段的持续时间。
+
+    >>> import jinwu as jw
+    >>> print(jw.rest_duration(30, redshift=2))
+    10.0 s
     """
     return _values(duration, u.s, "duration", positive=True) / (1 + _redshift(redshift)) * u.s
 
@@ -287,43 +300,62 @@ def _draws(posterior, columns, fixed, redshift, duration):
 def energetics(posterior=None, *, redshift=None, observer_band, rest_band=_REST_BAND,
                duration=None, columns=None, fixed=None, cosmology=Planck18,
                **measurements) -> EnergeticsResult:
-    """Calculate GRB energetics from named measurements or aligned posterior draws.
+    """由单组 GRB 测量值或成对后验样本计算能段修正、能量和光度。
+
+    已有能量注量时用 ``fluence``，平均能量通量用 ``flux``，峰值能量通量用
+    ``peak_flux``。``observer_band`` 为测量能段，``rest_band`` 为静止系目标能段。
+    只需红移换算时可直接用 ``jw.rest_epeak`` 或 ``jw.rest_duration``。
 
     Parameters
     ----------
-    posterior : dict, astropy.table.Table, fit result or pathlib.Path, optional
-        Named columns, JinWu XSPEC/BXA result, UltraNest results, CHAIN FITS,
-        or BXA equal_weighted_post.txt / weighted_post.txt. Rows stay paired.
-        Supply a built-in shape from `k_correction` and at least one of ``fluence``
-        (erg/cm²), ``flux``, ``log10_flux`` (XSPEC lg10Flux), ``peak_flux``
-        (erg/cm²/s), or native XSPEC ``norm`` (photon density normalization).
+    posterior : mapping, Table, fit result, str or pathlib.Path, optional
+        列名到测量值的字典、表格、JinWu 的 XSPEC 链或 BXA 结果，也可以传
+        ``chain.fits``、``equal_weighted_post.txt`` 或 ``weighted_post.txt`` 路径。
+        每一行是一组联合样本，谱形、通量和红移应保持配对。
     redshift : float or array, optional
-        Fixed value or a draw aligned with each row. Defaults to the redshift column.
+        固定红移或逐行红移。默认取样本的红移列。
     observer_band, rest_band : pair of energies
-        Observer normalization band and rest target band in keV. The target
-        defaults to 1–10000 keV. Use an unabsorbed incident spectrum.
-    duration : float or astropy.units.Quantity, optional
-        Observer duration in seconds or a column of draws. Multiplies mean
-        flux to obtain fluence only when fluence is absent. Never scales peak flux.
+        观测者系的能量通量或注量所在能段、静止系的目标能段。裸数为 keV。
+        目标默认 1–10000 keV。请使用同一时段的入射谱形与去吸收测量值。
+    duration : float, array or Quantity, optional
+        观测者系时长（秒）。仅在没有 ``fluence`` 时与平均通量相乘求注量。
+        不用于缩放峰值通量。
     columns : mapping, optional
-        Select fields explicitly, e.g. ``{"photon_index": "PhoIndex__7",
-        "log10_flux": "lg10Flux__6"}``. Weight is still read if present.
+        读取后验时显式指定物理量与原列名的对应关系，例如
+        ``{"log10_flux": "lg10Flux__6", "photon_index": "PhoIndex__7"}``。
+        若存在样本权重仍会读取。
     fixed : mapping, optional
-        Additional parameters missing from the chain, e.g. frozen Band indices.
-    cosmology : Astropy cosmology
-        Luminosity distance model, default Planck18.
+        补入后验中缺少的参数，例如拟合时冻结的 Band 谱指数。
+    cosmology : astropy.cosmology.Cosmology
+        计算光度距离的宇宙学模型，默认 Planck18。
     **measurements
-        Instead of a posterior, pass named fields directly, for example
-        ``energetics(redshift=2, observer_band=(10, 1000), fluence=2e-6,
-        alpha=-1., beta=-2.3, epeak=150)``. Aligned arrays stay paired.
+        省略 ``posterior`` 时用关键字直接给出 ``jw.kcorr`` 支持的谱形和测量值。
+        至少提供能量注量 ``fluence``（erg/cm²）、平均通量 ``flux``、峰值通量
+        ``peak_flux``（均为 erg/cm²/s）或 XSPEC 默认光子谱归一化 ``norm``。
+        支持以 10 为底的 ``log10_flux`` 和 ``log10_peak_flux``。
 
     Returns
     -------
     EnergeticsResult
-        Samples include k, extrapolated energy fraction and the quantities
-        supported by the inputs. ``luminosity`` uses mean flux, ``liso`` uses
-        peak flux and ``eiso`` uses fluence. The same spectrum applies to all
-        supplied amplitudes. Use separate calls for different spectral windows.
+        ``samples`` 是带单位的表，保留修正系数和输入所支持的输出列。
+        ``eiso`` 使用能量注量，``luminosity`` 使用平均通量，``liso`` 使用峰值通量。
+        一次调用只用一套谱形，峰值谱和时间积分谱不同时请分两次调用。
+
+    Examples
+    --------
+    输入一个模拟的 Band 谱和观测者系 10–1000 keV 的能量注量（erg/cm²）。
+
+    >>> import jinwu as jw
+    >>> burst = jw.energetics(
+    ...     redshift=2, observer_band=(10, 1000), fluence=2e-6,
+    ...     alpha=-1, beta=-2.3, epeak=150,
+    ... )
+    >>> print(burst.samples["epeak_rest"][0])
+    450.0 keV
+
+    ``burst.samples["eiso"]`` 带 erg 单位。``extrapolated_fraction`` 是目标能段中
+    依赖观测带外外推的能量比例。输入单组值时只得到点估计，有联合抽样时再用
+    ``burst.summary()`` 读取各列分位数。
     """
     if posterior is None:
         if columns is not None:

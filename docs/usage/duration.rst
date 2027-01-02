@@ -18,13 +18,22 @@ semantics, rather than preserving the old algorithm as a migration.
 
 .. code-block:: python
 
-   from jinwu.timing.timescale import txx
-   result = txx(
+   import jinwu as jw
+
+   result = jw.txx(
        'source.evt', background='background.evt', alpha=alpha,
        percent=(0.5, 0.9), nmc=0, seed=42,
        cumulative_mode='adaptive',
    )
-   print(result['t90'], result['t100'])
+   print(result["t90_tstart"], result["t90_tstop"])
+   print(result["t90"], result["t90_error_status"])
+   if result["t90_error_status"] == "ok":
+       print(result["t90_err"])
+
+``t90_tstart`` 和 ``t90_tstop`` 给出交点所在的时间坐标，``t90`` 是两者之差，单位为秒。
+先核对源和背景的时钟，以及 ``t100_tstart``、``t100_tstop`` 给出的分析窗口，再读误差。
+``unresolved_koshut_crossings`` 表示未能确定完整的条件误差，保留其状态和缺失值。
+``jw.pulse`` 量的是相对峰值的半高全宽，与依赖累计净计数的 T90 用途不同。
 
 ``nmc=0`` 关闭 bootstrap 诊断，不关闭条件 Koshut 误差计算。
 检查具体字段的状态与诊断；不能把这个无 bootstrap 的调用当作完整的不确定度校准。

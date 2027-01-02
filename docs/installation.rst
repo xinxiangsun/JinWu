@@ -4,7 +4,35 @@
 先选择要运行的分析
 ------------------
 
-核心包负责 FITS、时间、统计与绘图；仪器包共用 ``jinwu`` namespace。
+只想跑 :doc:`quickstart` 的脉宽、光变拟合和 GRB 示例时，在终端安装核心包即可。
+
+.. code-block:: bash
+
+   python -m pip install "jinwu>=0.7.1"
+   python -c "import jinwu as jw; print(jw.rest_epeak(150, redshift=2))"
+
+显示 ``450.0 keV`` 表示当前解释器能调用根包短名。若在 Notebook 中安装，
+用 ``%pip install "jinwu>=0.7.1"``，重启内核后再导入。
+
+.. _readfits-install:
+
+检查顶层 jw.readfits
+--------------------
+
+从 0.7.1 起，核心包直接提供 :ref:`通用读取入口 <readfits-guide>` ``jw.readfits(path)``。
+不用安装仪器插件。可在运行分析的环境中检查导入是否成功。
+
+.. code-block:: bash
+
+   python -c "import jinwu as jw; print(jw.readfits is jw.io.readfits)"
+
+输出 ``True`` 表示两个名字指向同一读取函数。
+若仍在使用 0.7.0，用 ``from jinwu.io import readfits`` 和 ``readfits(path)`` 即可。
+
+选择仪器插件
+------------
+
+核心包负责 FITS、时间、统计与绘图。仪器包共享 ``jinwu`` 命名空间。
 各包当前源码版本为 |release|，声明 Python ≥ 3.11，本手册的构建环境为 Python 3.12。
 HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由普通 pip 安装代替。
 
@@ -19,7 +47,7 @@ HEASoft、PyXspec、任务校准库与外部任务程序按流程配置，不由
 
 .. code-block:: bash
 
-   python -m pip install --upgrade 'jinwu[ep]>=0.7.0'
+   python -m pip install --upgrade 'jinwu[ep]>=0.7.1'
    python -c "import jinwu as jw; print(jw.__file__); print(jw.fit_lc)"
 
 在 Ubuntu 26.04 的 Python 3.14 环境安装 Fermi 插件时，若选择了
@@ -88,17 +116,17 @@ Swift 相关开发暂缓，仅在显式指定 ``jinwu[swift]`` 或 ``jinwu-swift
 安装发布版
 ----------
 
-核心与仪器插件为独立发行包。以下以 0.7.0 为例，按需选择插件。
+核心与仪器插件为独立发行包。以下以 0.7.1 为例，按需选择插件。
 
 .. code-block:: bash
 
-   python -m pip install 'jinwu==0.7.0'
+   python -m pip install 'jinwu==0.7.1'
    # 按需选择仪器插件和 Rust 扩展
-   python -m pip install 'jinwu-ep==0.7.0'
-   python -m pip install 'jinwu-swift[ukssdc,survey]==0.7.0'
-   python -m pip install 'jinwu-fermi[search,rsp]==0.7.0'
-   python -m pip install 'jinwu-gw==0.7.0'
-   python -m pip install 'jinwurs==0.7.0'
+   python -m pip install 'jinwu-ep==0.7.1'
+   python -m pip install 'jinwu-swift[ukssdc,survey]==0.7.1'
+   python -m pip install 'jinwu-fermi[search,rsp]==0.7.1'
+   python -m pip install 'jinwu-gw==0.7.1'
+   python -m pip install 'jinwurs==0.7.1'
 
 PyPI 的实际文件决定可安装版本与平台。``jinwurs`` 的发布目标为 Linux x86_64 与
 macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展。
@@ -112,15 +140,15 @@ macOS arm64；其他平台可使用 Python 实现，或自行构建 Rust 扩展�
 .. code-block:: bash
 
    # 只装四个插件及其依赖
-   conda install 'jinwu-gw>=0.7.0' jinwu-fermi jinwu-gecam jinwu-coordination
+   conda install 'jinwu-gw>=0.7.1' jinwu-fermi jinwu-gecam jinwu-coordination
    # 安装日常分析、星表、聚类、BXA 和文档依赖
-   conda install 'jinwu=0.7.0[extras=conda]'
+   conda install 'jinwu=0.7.1[extras=conda]'
 
 新版本发布后，由于索引同步需要时间，若暂时找不到，请先检查频道中是否已有该版本。
 Conda 用 ``[extras=conda]`` 选择依赖组。给整个规格加引号可避免 zsh 展开方括号。
 与 pip 的 ``jinwu[all]`` 相比，这个组只少了 ``jinwurs``。
 ``conda-pypi`` 只索引纯 Python wheel，无法直接提供 Rust 扩展。需要加速时，
-完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.7.0'``。
+完成 Conda 安装后可在同一环境运行 ``python -m pip install --only-binary=:all: 'jinwurs==0.7.1'``。
 两个组都不自动安装 Swift。
 
 从 0.5.7 起，``jinwu-fermi`` 可使用 ``astro-gdt 2.1.0`` 和 ``astro-gdt-fermi 2.1.1``。
@@ -157,7 +185,7 @@ Conda 中的 LAL 绑定可能拆分为
    conda pypi index "$PWD/wheel-channel"
    conda create -n jinwu-gw-check --solver rattler --override-channels \
        -c "file://$PWD/wheel-channel" -c conda-forge -c defaults -c conda-pypi \
-       python=3.12 pip jinwu-gw=0.7.0
+       python=3.12 pip jinwu-gw=0.7.1
    conda run -n jinwu-gw-check python -m pip check
    conda run -n jinwu-gw-check python -c "import ligo.skymap.plot, jinwu.gw"
    conda run -n jinwu-gw-check jinwu-gw plot --event S251014cn --output results/

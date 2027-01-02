@@ -401,27 +401,33 @@ class RmfWriter(_OgipWriter):
 
 
 def read_arf(path) -> ArfData:
-    """读取对应 OGIP 数据 / Construct OgipArfReader and return its read() result.
+    """读取本地 ARF，返回 ``ArfData``。例如 ``arf = jw.read_arf("source.arf")``。
 
-    path 为本地文件，单位、时间和错误条件遵循该 reader；不额外 validate。
-    Use a local path with that reader's unit/time/error contract. No extra validate
-    call, network fetch or persistent reader object is returned."""
+    ``arf.energ_lo``、``arf.energ_hi`` 是入射光子能量上下界，``arf.specresp`` 是
+    对应的有效面积。裸数沿用文件单位。配合 RMF 使用时核对入射能量网格，
+    选探测器通道时查看 RMF 的 EBOUNDS。
+    """
     return OgipArfReader(path).read()
 
 
 def read_rmf(path: str | Path, *, read_matrix: bool = True) -> RmfData:
-    """读取本地 RMF/RSP / Read a local RMF/RSP file.
+    """读取本地响应，返回 ``RmfData``。默认载入矩阵。
 
-    默认读取完整响应。设 read_matrix=False 时只读头和 EBOUNDS，通道和
-    能量边界仍由 channel、e_min、e_max 返回，能量单位沿用 FITS 文件。
-    Set read_matrix=False for channel bounds and headers without the matrix.
-    Missing EBOUNDS gives None for channel, e_min and e_max in either mode.
+    仅查通道边界可用 ``rmf = jw.read_rmf("source.rmf", read_matrix=False)``。
+    ``rmf.channel``、``rmf.e_min`` 和 ``rmf.e_max`` 按 EBOUNDS 的通道顺序返回，
+    能量单位沿用 FITS 文件。缺少 EBOUNDS 时这三项均为 ``None``。
+    若要折叠已含有效面积的单份 RSP，请用 ``jw.read_rsp``。
     """
     return OgipRmfReader(path).read(read_matrix=read_matrix)
 
 
 def read_rsp(path: str | Path, *, read_matrix: bool = True) -> RspData:
-    """Read one area-inclusive matrix in cm² and its energy grids in keV."""
+    """读取一份已含有效面积的响应，返回 ``RspData``。
+
+    用 ``rsp = jw.read_rsp("source.rsp")`` 读取响应矩阵（cm²）及能量网格（keV）。
+    ``read_matrix=False`` 适合只查通道信息，调用 ``rsp.fold`` 时需要完整矩阵。
+    多个时段的矩阵请用 ``jinwu.io.read_rsp2`` 读取，再按观测时段选择。
+    """
     return RspReader(path).read(read_matrix=read_matrix)
 
 
