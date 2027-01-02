@@ -45,12 +45,13 @@ from jinwu.ogip.io import read_arf, read_lc, read_pha, readfits, write_arf, writ
 def test_downloaded_quickstart(tmp_path, monkeypatch):
     """运行手册引用的脚本，验证展示值和默认不写文件的约定。"""
     from matplotlib import pyplot as plt
+    from jinwu.plotting.plotstyle import style_context
 
     source = Path(__file__).resolve().parents[1] / "docs" / "quickstart.py"
     download = tmp_path / source.name
     download.write_bytes(source.read_bytes())
     monkeypatch.chdir(tmp_path)
-    with plt.rc_context():
+    with style_context():
         demo = runpy.run_path(str(download))
         try:
             assert demo["pulse"].fwhm.to_value("s") == pytest.approx(3.1)
